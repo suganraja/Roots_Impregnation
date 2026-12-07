@@ -3,6 +3,9 @@
 Pure logic: no OpenCV, no YOLO, no DB. It consumes per-frame basket detections (already tracked) with a
 real timestamp and emits events through a `Sink`. All durations are computed from event timestamps.
 
+
+
+irfnvionorgvnovnjjnobgjnobgvnbgnbgvbgvgbon
 Key rules
 - A batch is created only when a *loaded_basket* track is confirmed fully inside the first zone.
 - Entry: >= enter_fraction of the box inside the polygon for enter_confirm_s of continuous sightings.

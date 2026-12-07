@@ -14,6 +14,7 @@ from ..core.config import get_settings
 def _fernet() -> Fernet:
     key = get_settings().camera_encryption_key.encode("ascii")
     return Fernet(key)
+    # hello this edited 
 
 
 def encrypt_camera_password(password: str) -> str:
