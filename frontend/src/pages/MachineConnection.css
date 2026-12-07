@@ -1,0 +1,1825 @@
+.machine-connection-page {
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  color: #202020;
+}
+
+.machine-connection-page * { box-sizing: border-box; }
+
+.mc-overview,
+.mc-registry-panel,
+.mc-details-panel,
+.mc-info-panel {
+  border: 1px solid #e5e7eb;
+  border-radius: 15px;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(23, 23, 23, .035);
+}
+
+.mc-overview { padding: 21px; }
+
+.mc-section-heading,
+.mc-panel-heading,
+.mc-data-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.mc-section-heading { margin-bottom: 19px; }
+
+.mc-eyebrow {
+  display: block;
+  margin-bottom: 5px;
+  color: #e85d04;
+  font-size: 9px;
+  font-weight: 850;
+  letter-spacing: 1.25px;
+}
+
+.mc-section-heading h2,
+.mc-panel-heading h2,
+.mc-data-heading h3 {
+  margin: 0;
+  color: #171717;
+  font-size: 18px;
+  font-weight: 850;
+  letter-spacing: -.3px;
+}
+
+.mc-section-heading p,
+.mc-panel-heading p {
+  margin: 5px 0 0;
+  color: #777777;
+  font-size: 11px;
+}
+
+.mc-primary-button,
+.mc-secondary-button,
+.mc-test-button {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, transform .18s ease;
+}
+
+.mc-primary-button {
+  background: #e85d04;
+  color: #ffffff;
+}
+.mc-primary-button:hover:not(:disabled) { background: #c94b00; transform: translateY(-1px); }
+.mc-primary-button:disabled,
+.mc-test-button:disabled { opacity: .5; cursor: not-allowed; }
+.mc-primary-button > span { font-size: 16px; }
+
+.mc-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mc-stat-card {
+  min-width: 0;
+  padding: 15px 16px;
+  border: 1px solid #e8e8e8;
+  border-top: 3px solid #e85d04;
+  border-radius: 11px;
+  background: #ffffff;
+}
+.mc-stat-online { border-top-color: #6a994e; }
+.mc-stat-disconnected { border-top-color: #ffba08; }
+.mc-stat-unconfigured { border-top-color: #a3a3a3; }
+
+.mc-stat-label {
+  display: block;
+  color: #777777;
+  font-size: 9px;
+  font-weight: 850;
+  letter-spacing: .75px;
+}
+.mc-stat-card strong {
+  display: block;
+  margin-top: 11px;
+  color: #171717;
+  font-size: 29px;
+  font-weight: 850;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.mc-stat-note {
+  display: block;
+  margin-top: 7px;
+  color: #858585;
+  font-size: 9px;
+}
+.mc-overview-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid #eeeeee;
+  color: #858585;
+  font-size: 9px;
+}
+.mc-overview-footer b { color: #333333; }
+.mc-overview-footer > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+.mc-dot { width: 7px; height: 7px; border-radius: 50%; }
+.mc-dot-orange { background: #e85d04; }
+
+.mc-workspace {
+  display: grid;
+  grid-template-columns: minmax(260px, .78fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.mc-registry-panel,
+.mc-details-panel { min-width: 0; padding: 17px; }
+
+.mc-panel-heading { margin-bottom: 15px; }
+.mc-panel-heading h2 { font-size: 15px; }
+.mc-count-chip {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  border: 1px solid #f2d5c3;
+  border-radius: 999px;
+  background: #fff7f1;
+  color: #a94308;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.mc-search {
+  display: flex;
+  min-height: 37px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+}
+.mc-search:focus-within {
+  border-color: #e85d04;
+  box-shadow: 0 0 0 3px rgba(232, 93, 4, .08);
+}
+.mc-search > span { color: #999999; font-size: 19px; }
+.mc-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #202020;
+  font-size: 10px;
+}
+.mc-search input::placeholder { color: #a1a1a1; }
+.mc-search button {
+  border: 0;
+  background: transparent;
+  color: #777777;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.mc-filter-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 12px 0;
+  padding: 4px;
+  border: 1px solid #eeeeee;
+  border-radius: 8px;
+  background: #f8f8f8;
+}
+.mc-filter-list button {
+  flex: 1;
+  min-height: 27px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #777777;
+  font-size: 8px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.mc-filter-list button.mc-filter-active { background: #171717; color: #ffffff; }
+
+.mc-machine-list { display: flex; flex-direction: column; gap: 7px; }
+.mc-machine-item {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 9px;
+  border: 1px solid #e9e9e9;
+  border-radius: 9px;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease;
+}
+.mc-machine-item:hover { border-color: #efb18c; background: #fffaf6; }
+.mc-machine-item.mc-machine-selected { border-color: #e85d04; background: #fff7f1; }
+.mc-machine-icon {
+  display: flex;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: #fff0e5;
+  color: #e85d04;
+  font-size: 13px;
+  font-weight: 900;
+}
+.mc-machine-details { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.mc-machine-details strong {
+  overflow: hidden;
+  color: #222222;
+  font-size: 10px;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-machine-details small {
+  overflow: hidden;
+  color: #888888;
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-status-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  max-width: 100px;
+  padding: 5px 6px;
+  border-radius: 999px;
+  font-size: 7px;
+  font-weight: 850;
+  overflow-wrap: anywhere;
+}
+.mc-status-badge i { width: 5px; height: 5px; flex: 0 0 5px; border-radius: 50%; background: currentColor; }
+.mc-status-online { background: #edf5e8; color: #527d38; }
+.mc-status-disconnected { background: #fff6dc; color: #946900; }
+.mc-status-not_configured { background: #f1f1f1; color: #666666; }
+
+.mc-list-empty {
+  display: flex;
+  min-height: 110px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #888888;
+  font-size: 10px;
+  text-align: center;
+}
+.mc-list-empty strong { color: #333333; }
+.mc-registry-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 13px;
+  padding-top: 11px;
+  border-top: 1px solid #eeeeee;
+  color: #888888;
+  font-size: 9px;
+}
+
+.mc-profile-heading { margin-bottom: 18px; }
+.mc-active-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 850;
+  white-space: nowrap;
+}
+.mc-active-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.mc-active { background: #edf5e8; color: #527d38; }
+.mc-inactive { background: #f1f1f1; color: #777777; }
+
+.mc-form-section { padding: 15px 0; border-top: 1px solid #eeeeee; }
+.mc-form-section-title { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.mc-section-number {
+  display: flex;
+  width: 27px;
+  height: 27px;
+  flex: 0 0 27px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: #fff0e5;
+  color: #e85d04;
+  font-size: 10px;
+  font-weight: 900;
+}
+.mc-form-section-title strong { display: block; color: #252525; font-size: 11px; font-weight: 850; }
+.mc-form-section-title small { display: block; margin-top: 3px; color: #888888; font-size: 9px; }
+
+.mc-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+.mc-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
+.mc-field-full { grid-column: 1 / -1; }
+.mc-field > span { color: #555555; font-size: 8px; font-weight: 850; letter-spacing: .7px; }
+.mc-field > span b { color: #e85d04; }
+.mc-field input,
+.mc-field select {
+  width: 100%;
+  min-height: 37px;
+  padding: 0 10px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  outline: 0;
+  background: #ffffff;
+  color: #252525;
+  font-size: 10px;
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.mc-field input:focus,
+.mc-field select:focus {
+  border-color: #e85d04;
+  box-shadow: 0 0 0 3px rgba(232, 93, 4, .08);
+}
+.mc-field input::placeholder { color: #a0a0a0; }
+.mc-field > small { color: #898989; font-size: 8px; line-height: 1.5; }
+
+.mc-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 0;
+  border-top: 1px solid #eeeeee;
+}
+.mc-toggle { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.mc-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.mc-toggle-track {
+  position: relative;
+  width: 31px;
+  height: 18px;
+  flex: 0 0 31px;
+  border-radius: 999px;
+  background: #cccccc;
+  transition: background .18s ease;
+}
+.mc-toggle-track::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  content: "";
+  transition: transform .18s ease;
+}
+.mc-toggle input:checked + .mc-toggle-track { background: #e85d04; }
+.mc-toggle input:checked + .mc-toggle-track::after { transform: translateX(13px); }
+.mc-toggle input:focus-visible + .mc-toggle-track { outline: 3px solid rgba(232, 93, 4, .2); }
+.mc-toggle strong { display: block; color: #333333; font-size: 9px; }
+.mc-toggle small { display: block; margin-top: 3px; color: #888888; font-size: 8px; }
+.mc-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
+.mc-secondary-button { border-color: #dedede; background: #ffffff; color: #444444; }
+.mc-secondary-button:hover { border-color: #e85d04; background: #fff7f1; }
+
+.mc-connection-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 13px;
+  margin: 3px 0 18px;
+  padding: 13px;
+  border: 1px solid #f0dfd4;
+  border-radius: 10px;
+  background: #fffaf6;
+}
+.mc-connection-panel strong { display: block; color: #252525; font-size: 11px; }
+.mc-connection-panel p { margin: 4px 0 0; color: #858585; font-size: 9px; line-height: 1.5; }
+.mc-test-button { flex: 0 0 auto; background: #171717; color: #ffffff; }
+.mc-test-button:hover:not(:disabled) { background: #333333; }
+
+.mc-data-section { padding-top: 15px; border-top: 1px solid #eeeeee; }
+.mc-data-heading { margin-bottom: 12px; }
+.mc-data-heading h3 { font-size: 13px; }
+.mc-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #eeeeee; border-radius: 9px; }
+.mc-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 9px; }
+.mc-table th {
+  padding: 10px;
+  background: #171717;
+  color: #ffffff;
+  font-size: 8px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.mc-table td { padding: 10px; border-top: 1px solid #eeeeee; color: #555555; white-space: nowrap; }
+.mc-table tbody tr:hover { background: #fffaf6; }
+.mc-value-cell { color: #222222 !important; font-weight: 800; }
+.mc-quality-badge {
+  display: inline-block;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: #f1f1f1;
+  color: #555555;
+  font-size: 8px;
+  font-weight: 800;
+}
+.mc-data-empty {
+  display: flex;
+  min-height: 120px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 15px;
+  border: 1px dashed #dedede;
+  border-radius: 9px;
+  background: #fcfcfc;
+  text-align: center;
+}
+.mc-empty-symbol { color: #e85d04; font-size: 22px; }
+.mc-data-empty strong { color: #333333; font-size: 10px; }
+.mc-data-empty p { max-width: 420px; margin: 0; color: #888888; font-size: 9px; line-height: 1.5; }
+
+.mc-logs-section { margin-top: 16px; }
+.mc-log-list { display: flex; flex-direction: column; }
+.mc-log-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 2px; border-top: 1px solid #eeeeee; }
+.mc-log-level {
+  flex: 0 0 55px;
+  padding: 5px 4px;
+  border-radius: 5px;
+  background: #f1f1f1;
+  color: #555555;
+  font-size: 8px;
+  font-weight: 850;
+  text-align: center;
+}
+.mc-log-warning { background: #fff6dc; color: #946900; }
+.mc-log-error { background: #fff0ed; color: #a53627; }
+.mc-log-info { background: #fff0e5; color: #a94308; }
+.mc-log-content { min-width: 0; flex: 1; }
+.mc-log-content strong { display: block; color: #333333; font-size: 9px; }
+.mc-log-content p { margin: 3px 0; overflow-wrap: anywhere; color: #666666; font-size: 9px; line-height: 1.5; }
+.mc-log-content small { color: #999999; font-size: 8px; }
+.mc-log-empty { min-height: 90px; }
+
+.mc-info-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 15px 17px;
+  border-color: #f0dfd4;
+  background: #fffaf6;
+  box-shadow: none;
+}
+.mc-info-icon {
+  display: flex;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #fff0e5;
+  color: #e85d04;
+  font-size: 12px;
+  font-weight: 900;
+}
+.mc-info-panel strong { color: #292929; font-size: 10px; font-weight: 850; }
+.mc-info-panel p { margin: 4px 0 0; color: #777777; font-size: 9px; line-height: 1.6; }
+
+@media (max-width: 1100px) {
+  .mc-workspace { grid-template-columns: minmax(230px, .75fr) minmax(0, 1.5fr); }
+  .mc-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 760px) {
+  .machine-connection-page { gap: 14px; }
+  .mc-workspace { grid-template-columns: 1fr; }
+  .mc-overview, .mc-registry-panel, .mc-details-panel { padding: 14px; }
+  .mc-section-heading { align-items: flex-start; }
+  .mc-section-heading h2 { font-size: 16px; }
+  .mc-filter-list button { font-size: 8px; }
+}
+
+@media (max-width: 480px) {
+  .mc-section-heading { flex-direction: column; }
+  .mc-section-heading > button { width: 100%; }
+  .mc-stats-grid { gap: 8px; }
+  .mc-stat-card { padding: 12px; }
+  .mc-stat-card strong { font-size: 25px; }
+  .mc-stat-label { font-size: 8px; }
+  .mc-overview-footer { flex-direction: column; }
+  .mc-form-grid { grid-template-columns: 1fr; }
+  .mc-field-full { grid-column: auto; }
+  .mc-form-footer { align-items: flex-start; flex-direction: column; }
+  .mc-form-actions { width: 100%; }
+  .mc-form-actions button { flex: 1; }
+  .mc-connection-panel { align-items: flex-start; flex-direction: column; }
+  .mc-test-button { width: 100%; }
+  .mc-profile-heading { align-items: flex-start; flex-direction: column; }
+}
+
+/* MACHINE CONNECTION - DIRECTORY SPACE UTILIZATION AND READABILITY */
+.machine-connection-page .mc-filter-list {
+  gap: 6px;
+  margin: 13px 0;
+  padding: 5px;
+}
+.machine-connection-page .mc-filter-list button {
+  min-height: 34px;
+  padding: 5px 9px;
+  color: #4b4b4b;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.machine-connection-page .mc-filter-list button.mc-filter-active {
+  background: #171717;
+  color: #ffffff;
+}
+.machine-connection-page .mc-machine-details strong { font-size: 13px; }
+.machine-connection-page .mc-machine-details small {
+  font-size: 11px;
+  line-height: 1.5;
+}
+.machine-connection-page .mc-status-badge { font-size: 10px; }
+.machine-connection-page .mc-list-empty {
+  min-height: 86px;
+  padding: 16px 10px;
+}
+.machine-connection-page .mc-preparation-guide {
+  margin-top: 17px;
+  padding: 15px 13px;
+  border: 1px solid #eeeeee;
+  border-radius: 12px;
+  background: #fffaf6;
+}
+.machine-connection-page .mc-preparation-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.machine-connection-page .mc-preparation-icon {
+  display: flex;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: #e85d04;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+}
+.machine-connection-page .mc-preparation-heading h3 {
+  margin: 3px 0;
+  color: #202020;
+  font-size: 14px;
+  font-weight: 750;
+}
+.machine-connection-page .mc-preparation-heading p {
+  margin: 0;
+  color: #777777;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.machine-connection-page .mc-preparation-step {
+  display: flex;
+  gap: 10px;
+  padding: 11px 0;
+  border-top: 1px solid #eee4dc;
+}
+.machine-connection-page .mc-preparation-number {
+  display: flex;
+  flex: 0 0 27px;
+  width: 27px;
+  height: 27px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #f1d1bd;
+  color: #e85d04;
+  font-size: 10px;
+  font-weight: 800;
+}
+.machine-connection-page .mc-preparation-step strong {
+  display: block;
+  color: #292929;
+  font-size: 12px;
+  font-weight: 700;
+}
+.machine-connection-page .mc-preparation-step p {
+  margin: 4px 0 0;
+  color: #666666;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.machine-connection-page .mc-preparation-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 7px;
+  padding: 11px;
+  border-left: 3px solid #f48c06;
+  border-radius: 6px;
+  background: #ffffff;
+}
+.machine-connection-page .mc-preparation-note strong {
+  color: #8a4b08;
+  font-size: 11px;
+}
+.machine-connection-page .mc-preparation-note span {
+  color: #666666;
+  font-size: 10px;
+  line-height: 1.5;
+}
+@media (max-width: 760px) {
+  .machine-connection-page .mc-filter-list button {
+    min-height: 36px;
+    font-size: 11px;
+  }
+  .machine-connection-page .mc-preparation-guide {
+    margin-top: 14px;
+  }
+}
+
+/* =========================================================
+   MACHINE CONNECTION - RCPL V11 READABILITY REDESIGN
+   Scoped CSS overrides only. Existing functionality preserved.
+   ========================================================= */
+
+.machine-connection-page {
+  font-family: Arial, sans-serif !important;
+  color: #312B1E;
+  font-size: 14px;
+}
+
+.machine-connection-page * {
+  font-family: Arial, sans-serif;
+  box-sizing: border-box;
+}
+
+.machine-connection-page h1,
+.machine-connection-page h2,
+.machine-connection-page h3,
+.machine-connection-page h4 {
+  color: #312B1E;
+  line-height: 1.3;
+  letter-spacing: -0.2px;
+}
+
+.machine-connection-page h2 {
+  font-size: 23px;
+  font-weight: 700;
+}
+
+.machine-connection-page h3 {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.machine-connection-page p {
+  line-height: 1.55;
+}
+
+.machine-connection-page button {
+  font-size: 13px;
+  font-weight: 700;
+  min-height: 40px;
+  border-radius: 8px;
+  transition: background-color .18s ease, border-color .18s ease;
+}
+
+.machine-connection-page input,
+.machine-connection-page select,
+.machine-connection-page textarea {
+  min-height: 43px;
+  padding: 10px 12px;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+  color: #312B1E;
+  background: #FFFFFF;
+  border: 1px solid #E2CEAE;
+  border-radius: 8px;
+}
+
+.machine-connection-page input:focus,
+.machine-connection-page select:focus,
+.machine-connection-page textarea:focus {
+  outline: 2px solid rgba(252, 92, 2, .18);
+  border-color: #FC5C02;
+}
+
+.machine-connection-page label {
+  color: #312B1E;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.machine-connection-page .mc-overview-heading,
+.machine-connection-page .mc-registry-panel,
+.machine-connection-page .mc-details-panel {
+  min-width: 0;
+}
+
+.machine-connection-page .mc-overview-heading {
+  margin-bottom: 18px;
+}
+
+.machine-connection-page .mc-overview-heading h2 {
+  margin-bottom: 6px;
+  font-size: 23px;
+}
+
+.machine-connection-page .mc-overview-heading p {
+  color: #7C6B51;
+  font-size: 14px;
+}
+
+.machine-connection-page .mc-overview-heading .mc-eyebrow {
+  display: none !important;
+}
+
+.machine-connection-page .mc-stats,
+.machine-connection-page .mc-stat-grid,
+.machine-connection-page .mc-overview-stats {
+  gap: 14px;
+}
+
+.machine-connection-page .mc-stat-card {
+  min-height: 112px;
+  padding: 17px;
+  background: #FFFFFF;
+  border: 1px solid #E2CEAE;
+  border-radius: 12px;
+  box-shadow: 0 3px 12px rgba(49, 43, 30, .05);
+}
+
+.machine-connection-page .mc-stat-card strong,
+.machine-connection-page .mc-stat-card .mc-stat-value {
+  color: #312B1E;
+  font-size: 29px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.machine-connection-page .mc-stat-card span,
+.machine-connection-page .mc-stat-card label {
+  color: #7C6B51;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.machine-connection-page .mc-workspace,
+.machine-connection-page .mc-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, .88fr) minmax(0, 1.8fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.machine-connection-page .mc-registry-panel,
+.machine-connection-page .mc-details-panel {
+  padding: 20px;
+  background: #FFFFFF;
+  border: 1px solid #E2CEAE;
+  border-radius: 13px;
+  box-shadow: 0 4px 16px rgba(49, 43, 30, .055);
+}
+
+.machine-connection-page .mc-registry-panel h2,
+.machine-connection-page .mc-details-panel h2 {
+  font-size: 19px;
+  font-weight: 750;
+}
+
+.machine-connection-page .mc-registry-panel h3,
+.machine-connection-page .mc-details-panel h3 {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.machine-connection-page .mc-registry-panel p,
+.machine-connection-page .mc-details-panel p {
+  color: #7C6B51;
+  font-size: 13px;
+}
+
+.machine-connection-page .mc-machine-list {
+  gap: 10px;
+}
+
+.machine-connection-page .mc-machine-list > *,
+.machine-connection-page .mc-machine-item {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #E2CEAE;
+  border-radius: 10px;
+  background: #FFFFFF;
+}
+
+.machine-connection-page .mc-machine-item:hover {
+  border-color: #FC5C02;
+}
+
+.machine-connection-page .mc-machine-item strong,
+.machine-connection-page .mc-machine-item h4 {
+  color: #312B1E;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.machine-connection-page .mc-machine-item small,
+.machine-connection-page .mc-machine-item span {
+  font-size: 11px;
+}
+
+.machine-connection-page .mc-details-panel form {
+  gap: 16px;
+}
+
+.machine-connection-page .mc-details-panel fieldset,
+.machine-connection-page .mc-form-section {
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid #E2CEAE;
+  border-radius: 10px;
+}
+
+.machine-connection-page .mc-details-panel fieldset legend,
+.machine-connection-page .mc-form-section h3 {
+  color: #312B1E;
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.machine-connection-page .mc-details-panel button,
+.machine-connection-page .mc-registry-panel button {
+  padding: 9px 14px;
+}
+
+.machine-connection-page button[class*="primary"],
+.machine-connection-page .mc-primary-button {
+  color: #FFFFFF;
+  background: #FC5C02;
+  border: 1px solid #FC5C02;
+}
+
+.machine-connection-page button[class*="primary"]:hover,
+.machine-connection-page .mc-primary-button:hover {
+  background: #D94D00;
+}
+
+.machine-connection-page button[class*="secondary"],
+.machine-connection-page .mc-secondary-button {
+  color: #312B1E;
+  background: #E2CEAE;
+  border: 1px solid #CBB48F;
+}
+
+.machine-connection-page button:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.machine-connection-page table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.machine-connection-page th {
+  padding: 11px 12px;
+  color: #FFFFFF;
+  background: #312B1E;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.machine-connection-page td {
+  padding: 11px 12px;
+  color: #312B1E;
+  border-bottom: 1px solid #E2CEAE;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.machine-connection-page .mc-connection-test,
+.machine-connection-page .mc-telemetry,
+.machine-connection-page .mc-logs {
+  min-width: 0;
+  margin-top: 18px;
+}
+
+.machine-connection-page .mc-connection-test {
+  padding: 15px;
+  background: #F8F3EA;
+  border: 1px solid #E2CEAE;
+  border-radius: 10px;
+}
+
+.machine-connection-page .mc-connection-test h3 {
+  color: #312B1E;
+  font-size: 16px;
+}
+
+.machine-connection-page .mc-connection-test p {
+  color: #7C6B51;
+  font-size: 13px;
+}
+
+/* Keep the real backend connection limitation visible and readable. */
+.machine-connection-page .mc-info,
+.machine-connection-page .mc-notice,
+.machine-connection-page [class*="warning"] {
+  line-height: 1.55;
+  font-size: 13px;
+}
+
+/* Responsive layout */
+@media (max-width: 1100px) {
+  .machine-connection-page .mc-workspace,
+  .machine-connection-page .mc-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .machine-connection-page .mc-registry-panel,
+  .machine-connection-page .mc-details-panel {
+    padding: 15px;
+  }
+
+  .machine-connection-page h2 {
+    font-size: 21px;
+  }
+
+  .machine-connection-page .mc-stat-card {
+    min-height: 100px;
+    padding: 13px;
+  }
+
+  .machine-connection-page table {
+    min-width: 540px;
+  }
+
+  .machine-connection-page .mc-telemetry,
+  .machine-connection-page .mc-logs {
+    overflow-x: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .machine-connection-page {
+    font-size: 13px;
+  }
+
+  .machine-connection-page .mc-registry-panel,
+  .machine-connection-page .mc-details-panel {
+    padding: 12px;
+  }
+
+  .machine-connection-page h2 {
+    font-size: 19px;
+  }
+
+  .machine-connection-page h3 {
+    font-size: 16px;
+  }
+
+  .machine-connection-page input,
+  .machine-connection-page select,
+  .machine-connection-page textarea {
+    width: 100%;
+    min-height: 42px;
+  }
+}
+
+/* =========================================================
+   MACHINE CONNECTION - FINAL READABILITY AND LAYOUT
+   Preserve existing application logic and functionality
+   ========================================================= */
+
+.machine-connection-page {
+  font-family: Arial, sans-serif;
+  color: #312B1E;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.machine-connection-page .mc-workspace {
+  grid-template-columns: minmax(320px, 0.9fr) minmax(0, 1.6fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.machine-connection-page .mc-registry-panel,
+.machine-connection-page .mc-details-panel {
+  min-width: 0;
+  border-color: #E2CEAE;
+  border-radius: 14px;
+  background: #FFFFFF;
+}
+
+.machine-connection-page .mc-registry-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.machine-connection-page .mc-registry-panel h2,
+.machine-connection-page .mc-details-panel h2 {
+  font-size: 23px;
+  line-height: 1.3;
+  font-weight: 750;
+  color: #312B1E;
+}
+
+.machine-connection-page .mc-registry-panel h3,
+.machine-connection-page .mc-details-panel h3 {
+  font-size: 17px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #312B1E;
+}
+
+.machine-connection-page .mc-registry-panel p,
+.machine-connection-page .mc-details-panel p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: #625744;
+}
+
+.machine-connection-page .mc-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  color: #7C6B51;
+}
+
+.machine-connection-page .mc-machine-item small,
+.machine-connection-page .mc-machine-item span {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.machine-connection-page .mc-details-panel label,
+.machine-connection-page .mc-registry-panel label {
+  font-size: 13px;
+  font-weight: 650;
+  color: #312B1E;
+}
+
+.machine-connection-page .mc-details-panel input,
+.machine-connection-page .mc-details-panel select,
+.machine-connection-page .mc-details-panel textarea,
+.machine-connection-page .mc-registry-panel input,
+.machine-connection-page .mc-registry-panel select {
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #CBB48F;
+  border-radius: 8px;
+  color: #312B1E;
+  background: #FFFFFF;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+}
+
+.machine-connection-page .mc-details-panel input:focus,
+.machine-connection-page .mc-details-panel select:focus,
+.machine-connection-page .mc-details-panel textarea:focus,
+.machine-connection-page .mc-registry-panel input:focus {
+  outline: 2px solid rgba(252, 92, 2, .2);
+  border-color: #FC5C02;
+}
+
+.machine-connection-page .mc-details-panel button,
+.machine-connection-page .mc-registry-panel button {
+  min-height: 40px;
+  font-family: Arial, sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 8px;
+}
+
+.machine-connection-page .mc-data-section {
+  min-width: 0;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #E2CEAE;
+}
+
+.machine-connection-page .mc-data-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.machine-connection-page .mc-data-heading h3 {
+  margin-top: 3px;
+  font-size: 17px;
+}
+
+.machine-connection-page .mc-count-chip {
+  font-size: 12px;
+  font-weight: 700;
+  color: #7C6B51;
+  background: #F5EEE2;
+  border: 1px solid #E2CEAE;
+  border-radius: 20px;
+  padding: 5px 10px;
+}
+
+.machine-connection-page .mc-logs-section {
+  width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  padding: 16px 0 0;
+  border-top: 1px solid #E2CEAE;
+}
+
+.machine-connection-page .mc-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  max-height: 430px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.machine-connection-page .mc-log-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px;
+  border: 1px solid #E2CEAE;
+  border-radius: 9px;
+  background: #FFFCF7;
+}
+
+.machine-connection-page .mc-log-level {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 750;
+  padding: 4px 7px;
+  border-radius: 5px;
+}
+
+.machine-connection-page .mc-log-content {
+  min-width: 0;
+  flex: 1;
+}
+
+.machine-connection-page .mc-log-content strong {
+  display: block;
+  color: #312B1E;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.machine-connection-page .mc-log-content p {
+  margin: 4px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.machine-connection-page .mc-log-content small {
+  display: block;
+  color: #7C6B51;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.machine-connection-page .mc-data-empty {
+  padding: 17px;
+  border: 1px dashed #CBB48F;
+  border-radius: 9px;
+  background: #FFFCF7;
+}
+
+.machine-connection-page .mc-data-empty strong {
+  font-size: 13px;
+  color: #312B1E;
+}
+
+.machine-connection-page .mc-data-empty p {
+  margin-top: 5px;
+  font-size: 12px;
+}
+
+.machine-connection-page .mc-info-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 17px 19px;
+  border: 1px solid #E2CEAE;
+  border-left: 4px solid #FC5C02;
+  border-radius: 10px;
+  background: #F8F3EA;
+}
+
+.machine-connection-page .mc-info-panel strong {
+  display: block;
+  color: #312B1E;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.machine-connection-page .mc-info-panel p {
+  margin-top: 5px;
+  color: #625744;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.machine-connection-page table {
+  font-family: Arial, sans-serif;
+  font-size: 13px;
+}
+
+.machine-connection-page th {
+  font-size: 12px;
+  padding: 12px;
+}
+
+.machine-connection-page td {
+  font-size: 13px;
+  padding: 12px;
+}
+
+@media (max-width: 1100px) {
+  .machine-connection-page .mc-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .machine-connection-page .mc-log-list {
+    max-height: 360px;
+  }
+}
+
+@media (max-width: 760px) {
+  .machine-connection-page .mc-workspace {
+    gap: 14px;
+  }
+
+  .machine-connection-page .mc-registry-panel,
+  .machine-connection-page .mc-details-panel {
+    padding: 14px;
+  }
+
+  .machine-connection-page .mc-registry-panel h2,
+  .machine-connection-page .mc-details-panel h2 {
+    font-size: 21px;
+  }
+
+  .machine-connection-page .mc-log-item {
+    padding: 9px;
+  }
+}
+
+@media (max-width: 480px) {
+  .machine-connection-page {
+    font-size: 13px;
+  }
+
+  .machine-connection-page .mc-registry-panel,
+  .machine-connection-page .mc-details-panel {
+    padding: 12px;
+  }
+
+  .machine-connection-page .mc-data-heading {
+    align-items: flex-start;
+  }
+
+  .machine-connection-page .mc-log-item {
+    gap: 7px;
+  }
+}
+/* COMPACT MACHINE CONNECTION LAYOUT */
+.machine-connection-page .mc-overview {
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.machine-connection-page .mc-section-heading {
+  margin-bottom: 14px;
+}
+
+.machine-connection-page .mc-stats-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.machine-connection-page .mc-stat-card {
+  min-height: 90px;
+  padding: 13px 15px;
+}
+
+.machine-connection-page .mc-stat-note {
+  display: none;
+}
+
+.machine-connection-page .mc-workspace {
+  grid-template-columns: minmax(280px, .85fr) minmax(0, 1.65fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.machine-connection-page .mc-registry-panel,
+.machine-connection-page .mc-details-panel {
+  padding: 16px;
+  gap: 12px;
+}
+
+.machine-connection-page .mc-panel-heading {
+  margin-bottom: 10px;
+}
+
+.machine-connection-page .mc-registry-footer,
+.machine-connection-page .mc-preparation-guide {
+  display: none !important;
+}
+
+.machine-connection-page .mc-list-empty,
+.machine-connection-page .mc-data-empty {
+  padding: 12px;
+  min-height: 0;
+}
+
+.machine-connection-page .mc-data-empty p {
+  display: none;
+}
+
+.machine-connection-page .mc-logs-section,
+.machine-connection-page .mc-data-section {
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.machine-connection-page .mc-info-panel {
+  margin-top: 12px;
+  padding: 10px 14px;
+  gap: 9px;
+}
+
+.machine-connection-page .mc-info-panel strong {
+  font-size: 13px;
+}
+
+.machine-connection-page .mc-info-panel p {
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.machine-connection-page .mc-connection-panel {
+  margin-top: 12px;
+  padding: 12px;
+}
+
+.machine-connection-page .mc-connection-panel p {
+  display: none;
+}
+
+.machine-connection-page .mc-form-section {
+  padding: 12px;
+}
+
+.machine-connection-page .mc-form-section-title {
+  margin-bottom: 10px;
+}
+
+@media (max-width: 1100px) {
+  .machine-connection-page .mc-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .machine-connection-page .mc-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .machine-connection-page .mc-stats-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* FINAL MACHINE CONNECTION - BALANCED ENTERPRISE LAYOUT */
+.machine-connection-page {
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  color: #312B1E;
+}
+
+.machine-connection-page .mc-overview {
+  padding: 16px;
+  margin: 0;
+  border: 1px solid #E2CEAE;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.machine-connection-page .mc-section-heading {
+  justify-content: flex-end;
+  margin: 0 0 12px;
+}
+
+.machine-connection-page .mc-stats-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.machine-connection-page .mc-stat-card {
+  min-height: 84px;
+  padding: 12px 14px;
+  border: 1px solid #E2CEAE;
+  border-top: 3px solid #FC5C02;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.machine-connection-page .mc-stat-label {
+  font-size: 12px;
+  letter-spacing: .3px;
+  color: #7C6B51;
+}
+
+.machine-connection-page .mc-stat-card strong {
+  margin-top: 7px;
+  font-size: 26px;
+  color: #312B1E;
+}
+
+.machine-connection-page .mc-stat-note {
+  display: none;
+}
+
+.machine-connection-page .mc-workspace {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.88fr) minmax(0, 1.62fr);
+  align-items: stretch;
+  gap: 16px;
+}
+
+.machine-connection-page .mc-registry-panel,
+.machine-connection-page .mc-details-panel {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #E2CEAE;
+  border-radius: 12px;
+  background: #FFFFFF;
+  box-shadow: none;
+}
+
+.machine-connection-page .mc-registry-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 100%;
+}
+
+.machine-connection-page .mc-details-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.machine-connection-page .mc-panel-heading {
+  align-items: center;
+  margin: 0 0 4px;
+  gap: 10px;
+}
+
+.machine-connection-page .mc-panel-heading h2 {
+  font-size: 19px;
+  line-height: 1.3;
+  font-weight: 700;
+  color: #312B1E;
+}
+
+.machine-connection-page .mc-panel-heading p,
+.machine-connection-page .mc-eyebrow {
+  display: none;
+}
+
+.machine-connection-page .mc-count-chip {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+
+.machine-connection-page .mc-search {
+  min-height: 42px;
+  border-color: #CBB48F;
+}
+
+.machine-connection-page .mc-search input {
+  min-width: 0;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+}
+
+.machine-connection-page .mc-filter-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.machine-connection-page .mc-filter-list button {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.machine-connection-page .mc-machine-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 110px;
+}
+
+.machine-connection-page .mc-list-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 110px;
+  padding: 16px;
+  border: 1px dashed #CBB48F;
+  border-radius: 9px;
+  background: #FFFCF7;
+  color: #7C6B51;
+  font-size: 13px;
+  text-align: center;
+}
+
+.machine-connection-page .mc-machine-item {
+  min-width: 0;
+  padding: 11px;
+  border-radius: 9px;
+}
+
+.machine-connection-page .mc-machine-details strong {
+  font-size: 14px;
+}
+
+.machine-connection-page .mc-machine-details small,
+.machine-connection-page .mc-status-badge {
+  font-size: 12px;
+}
+
+.machine-connection-page .mc-logs-section,
+.machine-connection-page .mc-data-section {
+  width: 100%;
+  min-width: 0;
+  margin: 4px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px solid #E2CEAE;
+}
+
+.machine-connection-page .mc-data-heading {
+  margin-bottom: 10px;
+}
+
+.machine-connection-page .mc-data-heading h3 {
+  font-size: 16px;
+}
+
+.machine-connection-page .mc-log-list {
+  max-height: 260px;
+  gap: 7px;
+}
+
+.machine-connection-page .mc-log-item {
+  padding: 9px;
+}
+
+.machine-connection-page .mc-log-content strong {
+  font-size: 13px;
+}
+
+.machine-connection-page .mc-log-content p {
+  font-size: 12px;
+}
+
+.machine-connection-page .mc-log-content small {
+  font-size: 11px;
+}
+
+.machine-connection-page .mc-profile-heading {
+  justify-content: space-between;
+}
+
+.machine-connection-page .mc-form-section {
+  margin: 0;
+  padding: 13px;
+  border: 1px solid #E2CEAE;
+  border-radius: 10px;
+  background: #FFFCF7;
+}
+
+.machine-connection-page .mc-form-section-title {
+  margin: 0 0 11px;
+}
+
+.machine-connection-page .mc-form-section-title strong {
+  font-size: 15px;
+}
+
+.machine-connection-page .mc-form-section-title small {
+  font-size: 12px;
+}
+
+.machine-connection-page .mc-form-grid {
+  gap: 12px;
+}
+
+.machine-connection-page .mc-field {
+  min-width: 0;
+  gap: 6px;
+}
+
+.machine-connection-page .mc-field > span {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.machine-connection-page .mc-field input,
+.machine-connection-page .mc-field select {
+  width: 100%;
+  min-height: 42px;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+}
+
+.machine-connection-page .mc-field > small {
+  font-size: 11px;
+}
+
+.machine-connection-page .mc-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.machine-connection-page .mc-toggle strong {
+  font-size: 13px;
+}
+
+.machine-connection-page .mc-toggle small {
+  font-size: 11px;
+}
+
+.machine-connection-page .mc-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.machine-connection-page .mc-form-actions button,
+.machine-connection-page .mc-connection-panel button,
+.machine-connection-page .mc-primary-button {
+  min-height: 40px;
+  padding: 8px 14px;
+  font-family: Arial, sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.machine-connection-page .mc-connection-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #E2CEAE;
+  border-radius: 10px;
+  background: #F8F3EA;
+}
+
+.machine-connection-page .mc-connection-panel strong {
+  font-size: 14px;
+}
+
+.machine-connection-page .mc-connection-panel p {
+  display: none;
+}
+
+.machine-connection-page .mc-data-empty {
+  padding: 14px;
+  text-align: center;
+}
+
+.machine-connection-page .mc-data-empty p {
+  display: none;
+}
+
+.machine-connection-page .mc-info-panel {
+  margin: 0;
+  padding: 11px 14px;
+  border: 1px solid #E2CEAE;
+  border-left: 4px solid #FC5C02;
+  border-radius: 10px;
+  background: #F8F3EA;
+}
+
+.machine-connection-page .mc-info-panel strong {
+  font-size: 13px;
+}
+
+.machine-connection-page .mc-info-panel p {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+@media (max-width: 1050px) {
+  .machine-connection-page .mc-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .machine-connection-page .mc-registry-panel {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 700px) {
+  .machine-connection-page .mc-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .machine-connection-page .mc-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .machine-connection-page .mc-form-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .machine-connection-page .mc-form-actions {
+    width: 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .machine-connection-page .mc-overview,
+  .machine-connection-page .mc-registry-panel,
+  .machine-connection-page .mc-details-panel {
+    padding: 11px;
+  }
+
+  .machine-connection-page .mc-stats-grid {
+    gap: 8px;
+  }
+
+  .machine-connection-page .mc-stat-card {
+    padding: 10px;
+  }
+}

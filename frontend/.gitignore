@@ -1,0 +1,20 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.vite/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Temporary files and logs
+*.log
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store
+
+# Frontend staging backups
+STAGING_SOURCE_BACKUPS/

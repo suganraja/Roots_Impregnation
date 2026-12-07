@@ -1,0 +1,21 @@
+# Python 3.10 - 3.12. Install torch first (see README) - CPU or CUDA build as suits the PC.
+ultralytics>=8.3.0
+opencv-python-headless>=4.8
+numpy>=1.26
+lap>=0.5.12
+scipy
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy>=2.0
+pydantic-settings>=2.2
+python-multipart
+openpyxl>=3.1
+aiofiles
+pytest
+httpx
+
+pwdlib[argon2]>=0.4.0
+PyJWT>=2.8.0
+reportlab>=4.0        # PDF reports
+cryptography>=42.0.0
+onvif-zeep>=0.2.12

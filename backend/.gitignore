@@ -1,0 +1,33 @@
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+
+# Local database, uploads, backups, and generated data
+data/
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+*.mp4
+*.avi
+
+# Private model weights
+models/*.pt
+models/*.onnx
+
+# Temporary files and logs
+*.log
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store

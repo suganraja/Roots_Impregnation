@@ -1,0 +1,110 @@
+.session-report {
+  color: #202020;
+}
+.session-report-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 22px 24px;
+  background: #171717;
+  border: 1px solid #171717;
+  border-radius: 14px;
+  color: #fff;
+}
+.session-report-heading {
+  min-width: 220px;
+}
+.session-report-eyebrow {
+  display: block;
+  margin-bottom: 7px;
+  color: #ffb36f;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+.session-report-heading h2 {
+  margin: 0;
+  color: #fff;
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+.session-report-heading p {
+  margin: 5px 0 0;
+  color: #d1d5db;
+  font-size: 14px;
+}
+.session-report-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.session-report-download {
+  min-height: 38px;
+  padding: 9px 13px;
+  border: 1px solid #555;
+  border-radius: 8px;
+  background: #292929;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, transform .18s ease;
+}
+.session-report-download:hover:not(:disabled) {
+  border-color: #f48c06;
+  background: #38302a;
+  transform: translateY(-1px);
+}
+.session-report-download.primary {
+  border-color: #e85d04;
+  background: #e85d04;
+}
+.session-report-download.primary:hover:not(:disabled) {
+  border-color: #c94b00;
+  background: #c94b00;
+}
+.session-report-download:disabled {
+  cursor: wait;
+  opacity: .58;
+}
+.session-report-metrics > div {
+  min-height: 86px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+}
+.session-report-metrics > div:first-child {
+  border-top: 3px solid #e85d04;
+}
+.session-report-metrics > div:nth-child(2) {
+  border-top: 3px solid #6a994e;
+}
+.session-report-metrics > div:nth-child(3) {
+  border-top: 3px solid #ffba08;
+}
+.session-report .card {
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(0,0,0,.035);
+}
+@media (max-width: 640px) {
+  .session-report-toolbar {
+    align-items: flex-start;
+    padding: 18px;
+  }
+  .session-report-downloads {
+    width: 100%;
+  }
+  .session-report-download {
+    flex: 1 1 auto;
+  }
+}
+
+.session-report,
+.session-report * {
+  font-family: Arial, sans-serif;
+}

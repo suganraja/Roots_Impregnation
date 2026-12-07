@@ -1,0 +1,107 @@
+from contextlib import contextmanager
+from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.orm import sessionmaker
+from ..core.config import get_settings
+from .models import Base
+from . import models_ext  # noqa: F401  (registers the additive module tables on Base)
+from . import global_live_models  # noqa: F401 (registers Global LIVE tables on Base)
+
+_engine = None
+_Session = None
+
+
+def init_db(url: str | None = None):
+    """(Re)initialise the engine. Tests pass their own URL."""
+    global _engine, _Session
+    url = url or get_settings().database_url
+    if url.startswith("sqlite"):          # fresh install: data folder illaiyaa irundha create pannu
+        from sqlalchemy.engine import make_url
+        db_file = make_url(url).database
+        if db_file and db_file != ":memory:":
+            import os
+            os.makedirs(os.path.dirname(os.path.abspath(db_file)), exist_ok=True)
+    kw = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {}
+    _engine = create_engine(url, future=True, **kw)
+    if url.startswith("sqlite"):
+        @event.listens_for(_engine, "connect")
+        def _pragma(conn, _):
+            cur = conn.cursor()
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.close()
+    Base.metadata.create_all(_engine)
+    _migrate(_engine)
+    _protect_audit(_engine)
+    _Session = sessionmaker(_engine, expire_on_commit=False, future=True)
+    return _engine
+
+
+def _migrate(engine):
+    """Tiny forward-only migration: add the Batch-ID columns to a database created by an older version."""
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
+
+    # Camera connection fields are additive; legacy RTSP data and camera IDs remain untouched.
+    if "cameras" in tables:
+        camera_cols = {c["name"] for c in insp.get_columns("cameras")}
+        camera_additions = {
+            "ip_address": "VARCHAR(255)",
+            "username": "VARCHAR(120)",
+            "password_encrypted": "TEXT",
+            "onvif_port": "INTEGER",
+            "last_tested_at": "DATETIME",
+            "last_test_status": "VARCHAR(30)",
+            "last_test_error": "TEXT",
+        }
+        with engine.begin() as c:
+            for column, sql_type in camera_additions.items():
+                if column not in camera_cols:
+                    c.execute(text(f"ALTER TABLE cameras ADD COLUMN {column} {sql_type}"))
+
+    if "batches" not in tables:
+        return
+    cols = {c["name"] for c in insp.get_columns("batches")}
+    with engine.begin() as c:
+        if "group_id" not in cols:
+            c.execute(text("ALTER TABLE batches ADD COLUMN group_id VARCHAR(40)"))
+            c.execute(text("CREATE INDEX IF NOT EXISTS ix_batches_group_id ON batches (group_id)"))
+        if "basket_no" not in cols:
+            c.execute(text("ALTER TABLE batches ADD COLUMN basket_no INTEGER DEFAULT 1"))
+        if "session_id" not in cols:
+            c.execute(text("ALTER TABLE batches ADD COLUMN session_id VARCHAR(40) REFERENCES analysis_sessions(id)"))
+            c.execute(text("CREATE INDEX IF NOT EXISTS ix_batches_session_id ON batches (session_id)"))
+        if "video_job_id" not in cols:
+            c.execute(text("ALTER TABLE batches ADD COLUMN video_job_id VARCHAR(40) REFERENCES video_jobs(id)"))
+            c.execute(text("CREATE INDEX IF NOT EXISTS ix_batches_video_job_id ON batches (video_job_id)"))
+
+
+def _protect_audit(engine):
+    """Audit log append-only: SQLite triggers block UPDATE and DELETE on audit_logs (protected audit records)."""
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as c:
+        c.execute(text("CREATE TRIGGER IF NOT EXISTS audit_logs_no_update BEFORE UPDATE ON audit_logs "
+                       "BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END"))
+        c.execute(text("CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete BEFORE DELETE ON audit_logs "
+                       "BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END"))
+
+
+def get_engine():
+    if _engine is None:
+        init_db()
+    return _engine
+
+
+@contextmanager
+def session_scope():
+    if _Session is None:
+        init_db()
+    s = _Session()
+    try:
+        yield s
+        s.commit()
+    except Exception:
+        s.rollback()
+        raise
+    finally:
+        s.close()

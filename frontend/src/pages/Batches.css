@@ -1,0 +1,1730 @@
+﻿.batch-management-page {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  min-width: 0;
+  color: #202020;
+}
+
+.batch-management-page .bm-overview,
+.batch-management-page .bm-filter-panel,
+.batch-management-page .bm-table-shell,
+.batch-management-page .bm-report-table > .card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  box-shadow: 0 3px 12px rgba(23, 23, 23, .045);
+}
+
+.bm-overview,
+.bm-filter-panel {
+  padding: 20px;
+}
+
+.bm-overview-heading,
+.bm-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.bm-eyebrow {
+  display: block;
+  margin-bottom: 5px;
+  color: #e85d04;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.15px;
+}
+
+.bm-overview-heading h2,
+.bm-section-heading h2 {
+  margin: 0;
+  color: #171717;
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.bm-section-heading p {
+  margin: 5px 0 0;
+  color: #737373;
+  font-size: 12px;
+}
+
+.bm-live-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #555555;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bm-live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #6a994e;
+  box-shadow: 0 0 0 4px rgba(106, 153, 78, .12);
+  animation: bm-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes bm-pulse {
+  50% { box-shadow: 0 0 0 7px rgba(106, 153, 78, .04); }
+}
+
+.bm-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.bm-stat-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid #e8e8e8;
+  border-top: 3px solid #171717;
+  border-radius: 11px;
+  background: #ffffff;
+  transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+}
+
+.bm-stat-card:hover {
+  transform: translateY(-3px);
+  border-color: #e85d04;
+  box-shadow: 0 7px 18px rgba(232, 93, 4, .10);
+}
+
+.bm-stat-orange { border-top-color: #e85d04; }
+.bm-stat-green { border-top-color: #6a994e; }
+
+.bm-stat-label {
+  color: #666666;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.bm-stat-value {
+  margin-top: 9px;
+  color: #171717;
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.bm-stat-orange .bm-stat-value { color: #e85d04; }
+.bm-stat-green .bm-stat-value { color: #6a994e; }
+
+.bm-stat-note {
+  margin-top: 7px;
+  color: #888888;
+  font-size: 11px;
+}
+
+.bm-filter-grid {
+  display: grid;
+  grid-template-columns: minmax(190px, 1.5fr) repeat(4, minmax(125px, 1fr));
+  gap: 14px;
+  align-items: end;
+}
+
+.bm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.bm-field > span {
+  color: #444444;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.bm-field input,
+.bm-field select {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  box-sizing: border-box;
+  padding: 0 11px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  outline: none;
+  background: #ffffff;
+  color: #242424;
+  font-size: 12px;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+
+.bm-field input:focus,
+.bm-field select:focus {
+  border-color: #e85d04;
+  box-shadow: 0 0 0 3px rgba(232, 93, 4, .11);
+}
+
+.bm-clear-button,
+.bm-export-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 15px;
+  border: 1px solid #e85d04;
+  border-radius: 8px;
+  background: #fff0e5;
+  color: #c94b00;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background .2s ease, color .2s ease, transform .2s ease, box-shadow .2s ease;
+}
+
+.bm-clear-button:hover,
+.bm-export-button:hover {
+  transform: translateY(-1px);
+  background: #e85d04;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(232, 93, 4, .18);
+}
+
+.bm-batch-section,
+.bm-visit-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bm-record-count {
+  flex-shrink: 0;
+  padding: 7px 11px;
+  border: 1px solid #f2c19f;
+  border-radius: 20px;
+  background: #fff8f2;
+  color: #c94b00;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.bm-table-shell {
+  overflow: hidden;
+}
+
+.bm-table-scroll,
+.bm-report-table {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.bm-batch-table,
+.bm-journey-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  text-align: left;
+}
+
+.bm-batch-table th,
+.bm-journey-table th {
+  padding: 13px 15px;
+  border-bottom: 1px solid #e8e8e8;
+  background: #fafafa;
+  color: #555555;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .45px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.bm-batch-table td,
+.bm-journey-table td {
+  padding: 13px 15px;
+  border-bottom: 1px solid #eeeeee;
+  color: #444444;
+  white-space: nowrap;
+}
+
+.bm-batch-table tbody tr:last-child td,
+.bm-journey-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.bm-batch-table tbody tr:hover,
+.bm-journey-table tbody tr:hover {
+  background: #fff8f2;
+}
+
+.bm-id-cell {
+  color: #c94b00 !important;
+  font-family: ui-monospace, monospace;
+  font-weight: 750;
+}
+
+.bm-duration-cell {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bm-empty-cell {
+  padding: 30px 15px !important;
+  color: #777777 !important;
+  text-align: center;
+  white-space: normal !important;
+}
+
+.bm-report-table > .card {
+  overflow-x: auto;
+}
+
+.bm-detail-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(0, 0, 0, .48);
+  animation: bm-fade-in .18s ease;
+}
+
+.bm-detail-panel {
+  width: min(680px, 100%);
+  height: 100%;
+  overflow-y: auto;
+  padding: 24px;
+  box-sizing: border-box;
+  background: #ffffff;
+  box-shadow: -10px 0 35px rgba(0, 0, 0, .15);
+  animation: bm-slide-in .24s ease;
+}
+
+@keyframes bm-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes bm-slide-in {
+  from { transform: translateX(35px); }
+  to { transform: translateX(0); }
+}
+
+.bm-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #eeeeee;
+}
+
+.bm-detail-title {
+  margin: 0;
+  color: #171717;
+  font-family: ui-monospace, monospace;
+  font-size: 19px;
+  font-weight: 800;
+}
+
+.bm-close-button {
+  display: inline-flex;
+  min-width: 76px;
+  padding: 0 14px;
+  height: 38px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #333333;
+  font-size: 19px;
+  cursor: pointer;
+  transition: background .2s ease, color .2s ease, border-color .2s ease;
+}
+
+.bm-close-button:hover {
+  border-color: #e85d04;
+  background: #fff0e5;
+  color: #c94b00;
+}
+
+.bm-detail-panel > .bm-detail-header + * {
+  margin-top: 18px;
+}
+
+.bm-detail-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.bm-detail-meta > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #eeeeee;
+  border-radius: 9px;
+  background: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.bm-detail-meta .label,
+.bm-detail-meta span {
+  color: #777777;
+  font-size: 11px;
+}
+
+.bm-detail-meta b,
+.bm-detail-meta strong {
+  color: #252525;
+  font-size: 12px;
+}
+
+.bm-journey-table {
+  margin-top: 16px;
+}
+
+.bm-detail-panel > div > div > div.font-semibold {
+  margin-top: 20px;
+  color: #171717;
+}
+
+.bm-detail-panel ul {
+  margin-top: 9px;
+  overflow: hidden;
+  border: 1px solid #e9e9e9;
+  border-radius: 9px;
+}
+
+.bm-detail-panel ul li {
+  padding: 11px 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.bm-detail-panel ul li:last-child {
+  border-bottom: 0;
+}
+
+.bm-error {
+  min-width: 0;
+}
+
+@media (max-width: 1100px) {
+  .bm-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bm-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bm-search-field { grid-column: span 2; }
+}
+
+@media (max-width: 650px) {
+  .bm-overview,
+  .bm-filter-panel { padding: 14px; }
+  .bm-overview-heading,
+  .bm-section-heading { align-items: flex-start; flex-wrap: wrap; }
+  .bm-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .bm-stat-card { padding: 13px; }
+  .bm-stat-value { font-size: 25px; }
+  .bm-filter-grid { grid-template-columns: minmax(0, 1fr); }
+  .bm-search-field { grid-column: auto; }
+  .bm-detail-panel { padding: 16px; }
+  .bm-detail-meta { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bm-stat-card,
+  .bm-clear-button,
+  .bm-export-button,
+  .bm-detail-backdrop,
+  .bm-detail-panel,
+  .bm-live-dot {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+/* BATCH MANAGEMENT - DEDICATED REPORT TABLE */
+.batch-management-page .bm-report-card > .card {
+  border: 0;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: none;
+  overflow-x: auto;
+}
+
+.batch-management-page .bm-report-card table {
+  width: 100%;
+  min-width: 1120px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: auto;
+}
+
+.batch-management-page .bm-report-card thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 15px 14px;
+  background: #171717;
+  color: #ffffff;
+  border-bottom: 3px solid #e85d04;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .45px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.batch-management-page .bm-report-card tbody td {
+  padding: 13px 14px;
+  border-bottom: 1px solid #eeeeee;
+  color: #333333;
+  background: #ffffff;
+  font-size: 12px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.batch-management-page .bm-report-card tbody tr {
+  transition: background .18s ease;
+}
+
+.batch-management-page .bm-report-card tbody tr:hover td {
+  background: #fff4eb;
+}
+
+.batch-management-page .bm-report-card tbody tr.cursor-pointer {
+  cursor: pointer;
+}
+
+.batch-management-page .bm-report-card tbody tr.border-t-2 td {
+  border-top: 2px solid #f0d4c2;
+}
+
+.batch-management-page .bm-report-card tbody td:first-child,
+.batch-management-page .bm-report-card tbody td:nth-child(2) {
+  color: #b94a00;
+  font-weight: 700;
+}
+
+.batch-management-page .bm-report-card tbody td:nth-child(4),
+.batch-management-page .bm-report-card tbody td:nth-child(5),
+.batch-management-page .bm-report-card tbody td:nth-child(6),
+.batch-management-page .bm-report-card tbody td:nth-child(7) {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-management-page .bm-report-card tbody td[colspan="9"] {
+  padding: 36px 18px;
+  color: #777777;
+  text-align: center;
+  white-space: normal;
+  font-size: 13px;
+}
+
+.batch-management-page .bm-report-card tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+
+
+/* INDIVIDUAL BATCH REPORT VIEWER */
+.bm-batch-id-button {
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
+  color: #252525;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: #c8c8c8;
+  text-underline-offset: 4px;
+}
+.bm-batch-id-button:hover {
+  color: #000000;
+  text-decoration-color: #555555;
+}
+
+.bm-batch-report-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.bm-batch-report-window {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #ffffff;
+  color: #222222;
+  overflow: hidden;
+}
+
+.bm-batch-report-header {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  min-height: 88px;
+  padding: 13px 26px;
+  background: #ffffff;
+  border-bottom: 1px solid #dedede;
+}
+
+.bm-batch-report-brand {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  min-width: 0;
+  background: #ffffff;
+}
+
+.bm-batch-report-brand img {
+  display: block;
+  flex: 0 0 auto;
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.bm-batch-report-brand h2 {
+  margin: 0;
+  color: #171717;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: .35px;
+  line-height: 1.35;
+}
+
+.bm-batch-report-brand p {
+  margin: 5px 0 0;
+  color: #666666;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .8px;
+}
+
+.bm-batch-report-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bm-batch-report-header-actions button {
+  min-height: 36px;
+  padding: 8px 13px;
+  border: 1px solid #d5d5d5;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #252525;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease;
+}
+
+.bm-batch-report-header-actions button:hover:not(:disabled) {
+  background: #f4f4f4;
+  border-color: #a9a9a9;
+}
+
+.bm-batch-report-header-actions button:disabled {
+  cursor: wait;
+  opacity: .55;
+}
+
+.bm-batch-report-header-actions .bm-batch-report-close {
+  margin-left: 5px;
+  border-color: #bdbdbd;
+  color: #222222;
+}
+
+.bm-batch-report-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 24px 18px 42px;
+  background: #ffffff;
+}
+
+.bm-batch-report-paper {
+  box-sizing: border-box;
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto;
+  padding: 17mm 16mm;
+  background: #ffffff;
+  color: #222222;
+  border: 1px solid #e1e1e1;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .045);
+}
+
+.bm-batch-report-title {
+  padding: 0 0 19px;
+  text-align: center;
+  border-bottom: 1px solid #d8d8d8;
+}
+
+.bm-batch-report-title p {
+  margin: 0 0 9px;
+  color: #666666;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+}
+
+.bm-batch-report-title h1 {
+  margin: 0 0 9px;
+  color: #171717;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: .7px;
+}
+
+.bm-batch-report-title > strong {
+  color: #333333;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 13px;
+}
+
+.bm-batch-report-section {
+  margin-top: 25px;
+  break-inside: auto;
+}
+
+.bm-batch-report-section > h2 {
+  margin: 0 0 13px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid #d8d8d8;
+  color: #252525;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .65px;
+}
+
+.bm-batch-report-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 22px;
+}
+
+.bm-batch-report-info-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.bm-batch-report-info-grid span {
+  color: #777777;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.bm-batch-report-info-grid strong {
+  color: #222222;
+  font-size: 12px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.bm-batch-report-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bm-batch-report-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 67px;
+  padding: 12px;
+  border: 1px solid #dedede;
+  border-radius: 5px;
+  background: #ffffff;
+}
+
+.bm-batch-report-summary span {
+  color: #666666;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.bm-batch-report-summary strong {
+  color: #171717;
+  font-size: 21px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.bm-batch-report-basket {
+  margin: 0 0 19px;
+  padding: 13px;
+  border: 1px solid #dedede;
+  border-radius: 5px;
+  background: #ffffff;
+  break-inside: avoid;
+}
+
+.bm-batch-report-basket-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 13px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.bm-batch-report-basket-heading strong {
+  color: #222222;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+}
+
+.bm-batch-report-basket-heading span {
+  color: #555555;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.bm-batch-report-table-wrap {
+  width: 100%;
+  margin-top: 14px;
+  overflow-x: auto;
+}
+
+.bm-batch-report-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #ffffff;
+  font-size: 10px;
+}
+
+.bm-batch-report-table-wrap th,
+.bm-batch-report-table-wrap td {
+  padding: 8px 7px;
+  border: 1px solid #dedede;
+  color: #333333;
+  text-align: left;
+  vertical-align: top;
+}
+
+.bm-batch-report-table-wrap th {
+  background: #ffffff;
+  color: #222222;
+  font-size: 9px;
+  font-weight: 750;
+}
+
+.bm-batch-report-table-wrap td {
+  overflow-wrap: anywhere;
+}
+
+.bm-batch-report-journey,
+.bm-batch-report-events {
+  margin-bottom: 13px;
+  padding: 12px;
+  border: 1px solid #dedede;
+  border-radius: 5px;
+  background: #ffffff;
+  break-inside: avoid;
+}
+
+.bm-batch-report-journey > strong,
+.bm-batch-report-events > strong {
+  color: #222222;
+  font-size: 11px;
+}
+
+.bm-batch-report-journey p {
+  margin: 9px 0;
+  color: #333333;
+  font-size: 12px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.bm-batch-report-journey > span {
+  color: #666666;
+  font-size: 10px;
+}
+
+.bm-batch-report-events ul {
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-batch-report-events li {
+  display: grid;
+  grid-template-columns: minmax(125px, .9fr) minmax(100px, .7fr) 55px minmax(0, 2fr);
+  gap: 9px;
+  padding: 8px 0;
+  border-top: 1px solid #e7e7e7;
+  color: #444444;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.bm-batch-report-events li b {
+  color: #222222;
+}
+
+.bm-batch-report-events > p {
+  margin: 9px 0 0;
+  color: #777777;
+  font-size: 11px;
+}
+
+.bm-batch-report-message,
+.bm-batch-report-error {
+  width: min(210mm, 100%);
+  margin: 30px auto;
+  padding: 18px;
+  border: 1px solid #dedede;
+  background: #ffffff;
+  color: #333333;
+  text-align: center;
+}
+
+.bm-batch-report-error {
+  color: #333333;
+  border-color: #bdbdbd;
+}
+
+@media (max-width: 1050px) {
+  .bm-batch-report-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .bm-batch-report-header-actions {
+    justify-content: flex-start;
+  }
+  .bm-batch-report-paper {
+    width: min(210mm, 100%);
+  }
+}
+
+@media (max-width: 650px) {
+  .bm-batch-report-header {
+    padding: 12px;
+  }
+  .bm-batch-report-brand img {
+    width: 46px;
+    height: 46px;
+  }
+  .bm-batch-report-brand h2 {
+    font-size: 13px;
+  }
+  .bm-batch-report-brand p {
+    font-size: 8px;
+    letter-spacing: .35px;
+  }
+  .bm-batch-report-header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .bm-batch-report-header-actions button {
+    width: 100%;
+    margin: 0;
+  }
+  .bm-batch-report-scroll {
+    padding: 12px 8px 24px;
+  }
+  .bm-batch-report-paper {
+    width: 100%;
+    min-height: 0;
+    padding: 22px 14px;
+    box-shadow: none;
+  }
+  .bm-batch-report-title h1 {
+    font-size: 17px;
+  }
+  .bm-batch-report-info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bm-batch-report-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bm-batch-report-events li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
+@media print {
+  .bm-batch-report-overlay {
+    position: static;
+    display: block;
+    overflow: visible;
+  }
+  .bm-batch-report-window {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+  .bm-batch-report-header {
+    display: none;
+  }
+  .bm-batch-report-scroll {
+    overflow: visible;
+    padding: 0;
+  }
+  .bm-batch-report-paper {
+    width: 210mm;
+    min-height: 0;
+    margin: 0;
+    padding: 15mm;
+    border: 0;
+    box-shadow: none;
+  }
+  .bm-batch-report-basket,
+  .bm-batch-report-journey,
+  .bm-batch-report-events {
+    break-inside: avoid;
+  }
+}
+
+/* BATCH REPORT TABLE ID BUTTON */
+/* BATCH REPORT TABLE ID BUTTON */
+.batch-management-page .rt-batch-id-button {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: #343434;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: #c7c7c7;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: color .18s ease, text-decoration-color .18s ease;
+}
+
+.batch-management-page .rt-batch-id-button:hover {
+  color: #111111;
+  text-decoration-color: #555555;
+}
+
+.batch-management-page .rt-batch-id-button:focus-visible {
+  outline: 2px solid #777777;
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+.batch-management-page .rt-batch-id-button.is-repeat {
+  color: #777777;
+  font-weight: 500;
+}
+
+.batch-management-page .rt-batch-id-button.is-repeat:hover {
+  color: #222222;
+}
+
+
+/* BATCH MANAGEMENT - ZONE SETUP STYLE REPORT BUTTON ANIMATION */
+.batch-management-page .rt-batch-id-button,
+.batch-management-page .rt-batch-id-button.is-repeat,
+.batch-management-page .bm-batch-id-button,
+.bm-batch-report-header-actions button:not(.bm-batch-report-close) {
+  border: 1px solid #e85d04 !important;
+  border-radius: 7px;
+  background: #fff0e5 !important;
+  color: #c94b00 !important;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    color .2s ease,
+    background-color .2s ease,
+    border-color .2s ease,
+    box-shadow .2s ease,
+    transform .2s ease;
+}
+
+/* Orange hover */
+.batch-management-page .rt-batch-id-button:hover,
+.batch-management-page .rt-batch-id-button.is-repeat:hover,
+.batch-management-page .bm-batch-id-button:hover,
+.bm-batch-report-header-actions button:not(.bm-batch-report-close):hover:not(:disabled) {
+  border-color: #c94b00 !important;
+  background: #e85d04 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 12px rgba(232, 93, 4, 0.2);
+  transform: translateY(-1px);
+}
+
+/* Click / press feedback */
+.batch-management-page .rt-batch-id-button:active,
+.batch-management-page .bm-batch-id-button:active,
+.bm-batch-report-header-actions button:not(.bm-batch-report-close):active:not(:disabled) {
+  background: #c94b00 !important;
+  transform: scale(.98);
+}
+
+/* Keyboard accessibility */
+.batch-management-page .rt-batch-id-button:focus-visible,
+.batch-management-page .bm-batch-id-button:focus-visible,
+.bm-batch-report-header-actions button:not(.bm-batch-report-close):focus-visible {
+  outline: 3px solid rgba(232, 93, 4, 0.25);
+  outline-offset: 2px;
+}
+
+/* Respect reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  .batch-management-page .rt-batch-id-button,
+  .batch-management-page .bm-batch-id-button,
+  .bm-batch-report-header-actions button:not(.bm-batch-report-close) {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* =========================================================
+   BATCH MANAGEMENT — V11 ENTERPRISE REDESIGN
+   Scoped CSS overrides — functionality remains unchanged
+   ========================================================= */
+
+.batch-management-page {
+  --bm-orange: #FC5C02;
+  --bm-cream: #E2CEAE;
+  --bm-taupe: #7C6B51;
+  --bm-espresso: #312B1E;
+  --bm-border: #E8E1D8;
+  --bm-muted: #756D63;
+  width: 100%;
+  min-width: 0;
+  gap: 24px;
+  color: var(--bm-espresso);
+  font-family: Arial, sans-serif;
+}
+
+.batch-management-page *,
+.bm-detail-backdrop *,
+.bm-batch-report-overlay * {
+  font-family: Arial, sans-serif;
+  box-sizing: border-box;
+}
+
+.batch-management-page .bm-overview,
+.batch-management-page .bm-filter-panel,
+.batch-management-page .bm-table-shell,
+.batch-management-page .bm-report-table > .card {
+  background: #FFFFFF;
+  border: 1px solid var(--bm-border);
+  border-radius: 16px;
+  box-shadow: 0 4px 18px rgba(49, 43, 30, 0.055);
+}
+
+.batch-management-page .bm-overview,
+.batch-management-page .bm-filter-panel {
+  padding: 24px;
+}
+
+.batch-management-page .bm-overview-heading,
+.batch-management-page .bm-section-heading {
+  margin-bottom: 22px;
+  align-items: center;
+  gap: 16px;
+}
+
+.batch-management-page .bm-overview-heading h2,
+.batch-management-page .bm-section-heading h2,
+.batch-management-page .bm-overview-heading h3,
+.batch-management-page .bm-section-heading h3 {
+  color: var(--bm-espresso);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 0;
+}
+
+.batch-management-page .bm-eyebrow {
+  color: var(--bm-taupe);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  line-height: 1.5;
+  margin-bottom: 6px;
+}
+
+.batch-management-page .bm-live-indicator {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* Overview cards */
+.batch-management-page .bm-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.batch-management-page .bm-stat-card {
+  position: relative;
+  min-width: 0;
+  padding: 21px;
+  background: #FFFFFF;
+  border: 1px solid var(--bm-border);
+  border-radius: 14px;
+  box-shadow: 0 2px 9px rgba(49, 43, 30, 0.035);
+  transition: border-color .2s ease, box-shadow .2s ease, transform .2s ease;
+}
+
+.batch-management-page .bm-stat-card:hover {
+  border-color: var(--bm-cream);
+  box-shadow: 0 6px 18px rgba(49, 43, 30, 0.08);
+  transform: translateY(-2px);
+}
+
+.batch-management-page .bm-stat-label {
+  color: var(--bm-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.batch-management-page .bm-stat-value {
+  color: var(--bm-espresso);
+  font-size: clamp(25px, 2.2vw, 32px);
+  font-weight: 700;
+  line-height: 1.2;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+
+.batch-management-page .bm-stat-note {
+  color: var(--bm-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 7px;
+}
+
+.batch-management-page .bm-stat-orange {
+  border-top: 3px solid var(--bm-orange);
+}
+
+.batch-management-page .bm-stat-green {
+  border-top: 3px solid var(--bm-taupe);
+}
+
+/* Filters */
+.batch-management-page .bm-filter-panel {
+  display: grid;
+  gap: 20px;
+}
+
+.batch-management-page .bm-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: end;
+  gap: 16px;
+}
+
+.batch-management-page .bm-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+}
+
+.batch-management-page .bm-field label {
+  color: var(--bm-espresso);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.batch-management-page .bm-field input,
+.batch-management-page .bm-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  color: var(--bm-espresso);
+  background: #FFFFFF;
+  border: 1px solid #D9D0C5;
+  border-radius: 9px;
+  font-size: 14px;
+  outline: none;
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+
+.batch-management-page .bm-field input:focus,
+.batch-management-page .bm-field select:focus {
+  border-color: var(--bm-orange);
+  box-shadow: 0 0 0 3px rgba(252, 92, 2, 0.12);
+}
+
+.batch-management-page .bm-export-button {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 17px;
+  color: #FFFFFF;
+  background: var(--bm-orange);
+  border: 1px solid var(--bm-orange);
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background .2s ease, box-shadow .2s ease;
+}
+
+.batch-management-page .bm-export-button:hover {
+  background: #E95000;
+  box-shadow: 0 4px 12px rgba(252, 92, 2, 0.2);
+}
+
+/* Batch table */
+.batch-management-page .bm-table-shell,
+.batch-management-page .bm-report-table > .card {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.batch-management-page .bm-table-shell {
+  padding: 20px;
+}
+
+.batch-management-page .bm-batch-table,
+.batch-management-page .bm-journey-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 14px;
+}
+
+.batch-management-page .bm-batch-table th,
+.batch-management-page .bm-journey-table th {
+  padding: 14px 15px;
+  color: var(--bm-espresso);
+  background: #F5F0E9;
+  border-bottom: 1px solid var(--bm-border);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.batch-management-page .bm-batch-table td,
+.batch-management-page .bm-journey-table td {
+  padding: 14px 15px;
+  color: #403A32;
+  border-bottom: 1px solid #EEE9E2;
+  font-size: 13px;
+  line-height: 1.5;
+  vertical-align: middle;
+}
+
+.batch-management-page .bm-batch-table tbody tr:hover,
+.batch-management-page .bm-journey-table tbody tr:hover {
+  background: #FCF8F3;
+}
+
+.batch-management-page .bm-batch-table tbody tr:last-child td,
+.batch-management-page .bm-journey-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.batch-management-page .bm-batch-id-button {
+  color: var(--bm-orange);
+  background: transparent;
+  border: 0;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.batch-management-page .bm-batch-id-button:hover {
+  color: #C94700;
+  text-decoration: underline;
+}
+
+/* ReportTable */
+.batch-management-page .bm-report-table {
+  min-width: 0;
+}
+
+.batch-management-page .bm-report-table > .card {
+  padding: 20px;
+}
+
+.batch-management-page .bm-report-table table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.batch-management-page .bm-report-table th {
+  padding: 13px 14px;
+  color: var(--bm-espresso);
+  background: #F5F0E9;
+  border-bottom: 1px solid var(--bm-border);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.batch-management-page .bm-report-table td {
+  padding: 13px 14px;
+  color: #403A32;
+  border-bottom: 1px solid #EEE9E2;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.batch-management-page .bm-report-table tbody tr:hover {
+  background: #FCF8F3;
+}
+
+/* Basket detail modal */
+.bm-detail-backdrop {
+  padding: 22px;
+  background: rgba(29, 25, 20, 0.62);
+  backdrop-filter: blur(3px);
+}
+
+.bm-detail-panel {
+  width: min(900px, 100%);
+  max-height: calc(100vh - 44px);
+  overflow: auto;
+  background: #FFFFFF;
+  border: 1px solid var(--bm-border);
+  border-radius: 17px;
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.25);
+}
+
+.bm-detail-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 20px 24px;
+  background: #FFFFFF;
+  border-bottom: 1px solid var(--bm-border);
+}
+
+.bm-detail-header h2,
+.bm-detail-header h3 {
+  color: var(--bm-espresso);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.bm-detail-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+  padding: 20px 24px;
+}
+
+.bm-detail-panel table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.bm-detail-panel th {
+  color: var(--bm-espresso);
+  background: #F5F0E9;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bm-detail-panel th,
+.bm-detail-panel td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--bm-border);
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Individual batch report */
+.bm-batch-report-overlay {
+  padding: 20px;
+  background: rgba(29, 25, 20, 0.68);
+  backdrop-filter: blur(3px);
+}
+
+.bm-batch-report-window {
+  width: min(1100px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  background: #F5F3EF;
+  border: 1px solid var(--bm-border);
+  border-radius: 17px;
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.28);
+}
+
+.bm-batch-report-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 16px 22px;
+  background: #FFFFFF;
+  border-bottom: 1px solid var(--bm-border);
+}
+
+.bm-batch-report-header-actions {
+  gap: 10px;
+}
+
+.bm-batch-report-header-actions button {
+  min-height: 38px;
+  padding: 9px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.bm-batch-report-paper {
+  width: min(100%, 960px);
+  margin: 22px auto;
+  padding: 34px;
+  color: var(--bm-espresso);
+  background: #FFFFFF;
+  border: 1px solid #E8E1D8;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(49, 43, 30, 0.06);
+}
+
+.bm-batch-report-paper h1,
+.bm-batch-report-paper h2,
+.bm-batch-report-paper h3 {
+  color: var(--bm-espresso);
+  line-height: 1.35;
+}
+
+.bm-batch-report-paper h1 {
+  font-size: 25px;
+  font-weight: 700;
+}
+
+.bm-batch-report-paper h2 {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.bm-batch-report-paper h3 {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.bm-batch-report-paper p,
+.bm-batch-report-paper span,
+.bm-batch-report-paper td {
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.bm-batch-report-paper table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.bm-batch-report-paper th {
+  color: var(--bm-espresso);
+  background: #F5F0E9;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.bm-batch-report-paper th,
+.bm-batch-report-paper td {
+  padding: 10px 12px;
+  border: 1px solid var(--bm-border);
+  vertical-align: top;
+}
+
+.bm-batch-report-paper section {
+  margin-top: 22px;
+}
+
+/* Focus accessibility */
+.batch-management-page button:focus-visible,
+.batch-management-page a:focus-visible,
+.bm-detail-panel button:focus-visible,
+.bm-batch-report-window button:focus-visible {
+  outline: 3px solid rgba(252, 92, 2, 0.3);
+  outline-offset: 3px;
+}
+
+/* Tablet */
+@media (max-width: 1050px) {
+  .batch-management-page .bm-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .batch-management-page .bm-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bm-batch-report-paper {
+    padding: 25px;
+  }
+}
+
+/* Mobile */
+@media (max-width: 640px) {
+  .batch-management-page {
+    gap: 16px;
+  }
+
+  .batch-management-page .bm-overview,
+  .batch-management-page .bm-filter-panel {
+    padding: 16px;
+    border-radius: 12px;
+  }
+
+  .batch-management-page .bm-overview-heading,
+  .batch-management-page .bm-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .batch-management-page .bm-overview-heading h2,
+  .batch-management-page .bm-section-heading h2,
+  .batch-management-page .bm-overview-heading h3,
+  .batch-management-page .bm-section-heading h3 {
+    font-size: 18px;
+  }
+
+  .batch-management-page .bm-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .batch-management-page .bm-stat-card {
+    padding: 15px;
+  }
+
+  .batch-management-page .bm-stat-label {
+    font-size: 12px;
+  }
+
+  .batch-management-page .bm-stat-value {
+    font-size: 24px;
+  }
+
+  .batch-management-page .bm-filter-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 13px;
+  }
+
+  .batch-management-page .bm-table-shell,
+  .batch-management-page .bm-report-table > .card {
+    padding: 12px;
+    overflow-x: auto;
+  }
+
+  .batch-management-page .bm-batch-table,
+  .batch-management-page .bm-journey-table,
+  .batch-management-page .bm-report-table table {
+    min-width: 650px;
+  }
+
+  .bm-detail-backdrop,
+  .bm-batch-report-overlay {
+    padding: 8px;
+  }
+
+  .bm-detail-panel,
+  .bm-batch-report-window {
+    max-height: calc(100vh - 16px);
+    border-radius: 12px;
+  }
+
+  .bm-detail-meta {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 15px;
+  }
+
+  .bm-detail-header {
+    padding: 15px;
+  }
+
+  .bm-batch-report-header {
+    padding: 12px;
+  }
+
+  .bm-batch-report-header-actions {
+    flex-wrap: wrap;
+  }
+
+  .bm-batch-report-paper {
+    margin: 10px auto;
+    padding: 15px;
+    border-radius: 8px;
+  }
+
+  .bm-batch-report-paper h1 {
+    font-size: 20px;
+  }
+
+  .bm-batch-report-paper h2 {
+    font-size: 16px;
+  }
+
+  .bm-batch-report-paper table {
+    min-width: 520px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .batch-management-page *,
+  .bm-detail-panel *,
+  .bm-batch-report-window * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* END BATCH MANAGEMENT V11 REDESIGN */
