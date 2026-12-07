@@ -18,7 +18,7 @@ data/
 *.sqlite3
 *.db
 *.db-*
-*.mp4
+
 *.avi
 
 # Private model weights
