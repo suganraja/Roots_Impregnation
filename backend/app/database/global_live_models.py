@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 from sqlalchemy import (
@@ -96,3 +96,22 @@ class GlobalIdentityReview(Base):
     resolution: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class GlobalLiveZoneConfig(Base):
+    """Camera-wise Global LIVE zone polygons (CAM-01 Z1,Z2 / CAM-02 Z3 / CAM-03 Z4 / CAM-04 Z5 / CAM-05 Z6,Z7).
+    Legacy zone_configs (Video Analysis) is NOT touched. Columns match the table already in the DB."""
+    __tablename__ = "global_live_zone_configs"
+    __table_args__ = (UniqueConstraint("camera_id", "zone_id"),)
+
+    pk: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id"))
+    zone_id: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(80))
+    process: Mapped[str] = mapped_column(String(80), default="")
+    seq: Mapped[int] = mapped_column(Integer)
+    color: Mapped[str] = mapped_column(String(9), default="#22c55e")
+    points: Mapped[list] = mapped_column(JSON)
+    frame_width: Mapped[int] = mapped_column(Integer)
+    frame_height: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

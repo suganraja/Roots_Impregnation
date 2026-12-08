@@ -1,7 +1,7 @@
 # Implementation & validation report
 
 ## Verified in this environment (Linux sandbox, CPU only)
-* `best.pt` loads once; class mapping equals `{0 crane_hook, 1 empty_basket, 2 loaded_basket}` (checked at startup and in tests).
+* `best.pt` loads once; class mapping equals `{0 loaded_basket, 1 empty_basket}` (checked at startup and in tests).
 * `pytest`: 28 tests pass (zone geometry, state machine, API, persistence, Excel, upload rules, camera disconnect, real-model detection on the sample clip).
 * Frontend `npm run build` succeeds.
 * Real sample video (150 s, 1918x1028) processed end-to-end through the HTTP API: chunked upload -> zones -> analysis (748 frames at 5 fps, ~7 fps on CPU) -> annotated video -> Excel. Output in `sample_data/test_output/`.

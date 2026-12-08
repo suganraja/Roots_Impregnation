@@ -15,6 +15,11 @@ uv run scripts/create_super_admin.py
 
 The admin creation command is only for first-time setup. Keep `.env` and database files private.
 
+Camera previews use independent RTSP-to-MJPEG workers. Optional `.env` tuning keys are
+`CAMERA_PREVIEW_FPS` (default 5), `CAMERA_PREVIEW_WIDTH` (640), `CAMERA_OPEN_TIMEOUT_MS`
+and `CAMERA_READ_TIMEOUT_MS` (both 5000), `CAMERA_JPEG_QUALITY` (75), and
+`CAMERA_RECONNECT_MAX_S` (15).
+
 Start the backend from `backend/`:
 
 ```bash

@@ -51,7 +51,7 @@ Request flow: browser → `/api/*` (session cookie) → dependency `get_current_
 Zone sequence (fixed): **Z1 VIP → Z2 Drain Tank 1 → Z3 Drain Tank 2 → Z4 Cold Water Tank → Batch Completed**.
 
 Batch creation (only when ALL true):
-- Loaded basket (YOLO class 2) detected inside Z1
+- Loaded basket (YOLO class 0) detected inside Z1
 - ≥ 80% zone-entry overlap
 - Confirmed for at least 2 seconds
 
@@ -59,7 +59,7 @@ Batch ID format: `RCPL-YYYYMMDD-NNNN`
 
 Batch statuses: ACTIVE (green) | NEEDS_REVIEW (yellow) | COMPLETED (blue) | INCOMPLETE (red)
 
-YOLO classes: 0 = Crane Hook (supplementary evidence), 1 = Empty Basket (detection only, no batch), 2 = Loaded Basket (main tracking object).
+YOLO classes: 0 = Loaded Basket (main tracking object), 1 = Empty Basket (detection only, no batch).
 
 Tracking reliability rules:
 - Basket disappearance is NOT automatically a zone exit; hidden baskets keep their batch identity

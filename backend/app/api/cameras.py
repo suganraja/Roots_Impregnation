@@ -4,15 +4,16 @@ from __future__ import annotations
 from datetime import datetime
 from urllib.parse import urlsplit
 
-import cv2
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..core.config import get_settings
 from ..database.models import Camera
 from ..database.session import session_scope
 from ..services.camera_stream import (
+    camera_stream_manager,
     encrypt_camera_password,
-    resolve_camera_stream,
     validate_camera_address,
     validate_onvif_port,
 )
@@ -135,7 +136,6 @@ def put_camera(cid: str, body: CameraBody):
                 raise HTTPException(422, "Camera username cannot be empty")
             c.password_encrypted = encrypted
             c.onvif_port = validate_onvif_port(body.onvif_port or c.onvif_port or 80)
-            c.rtsp_url = None
             c.last_test_status = None
             c.last_tested_at = None
             c.last_test_error = None
@@ -145,28 +145,9 @@ def put_camera(cid: str, body: CameraBody):
             c.last_tested_at = None
             c.last_test_error = None
 
-        return _cam_dict(c)
-
-
-def grab_live_frame(cid: str):
-    with session_scope() as s:
-        c = s.get(Camera, cid)
-        if c is None:
-            raise HTTPException(404, "Camera not found")
-        source = resolve_camera_stream(c)
-
-    cap = None
-    try:
-        cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
-        if not cap.isOpened():
-            raise HTTPException(502, "Camera stream could not be opened")
-        ok, frame = cap.read()
-        if not ok or frame is None:
-            raise HTTPException(502, "Camera stream opened but no frame was received")
-        return frame
-    finally:
-        if cap is not None:
-            cap.release()
+        result = _cam_dict(c)
+    camera_stream_manager.stop(cid)
+    return result
 
 
 def _record_test(cid: str, status: str, error: str | None = None):
@@ -181,7 +162,9 @@ def _record_test(cid: str, status: str, error: str | None = None):
 @router.post("/{cid}/test")
 def test_camera(cid: str):
     try:
-        frame = grab_live_frame(cid)
+        settings = get_settings()
+        timeout = (3 * settings.camera_open_timeout_ms + settings.camera_read_timeout_ms) / 1000 + 2
+        _, width, height = camera_stream_manager.get_or_start(cid).snapshot(timeout)
     except HTTPException as exc:
         safe_error = str(exc.detail)
         _record_test(cid, "FAILED", safe_error)
@@ -191,24 +174,68 @@ def test_camera(cid: str):
         raise HTTPException(502, "Camera connection test failed")
 
     _record_test(cid, "ONLINE", None)
-    return dict(ok=True, width=frame.shape[1], height=frame.shape[0])
+    return dict(ok=True, width=width, height=height)
 
 
 @router.get("/{cid}/snapshot")
 def camera_snapshot(cid: str):
-    frame = grab_live_frame(cid)
-    ok, jpg = cv2.imencode(".jpg", frame)
-    if not ok:
-        raise HTTPException(500, "Could not encode camera snapshot")
+    with session_scope() as s:
+        camera = s.get(Camera, cid)
+        if camera is None:
+            raise HTTPException(404, "Camera not found")
+        configured = bool(camera.ip_address and camera.username and camera.password_encrypted) or bool(camera.rtsp_url)
+        if not configured:
+            raise HTTPException(400, "Camera is not configured")
+    settings = get_settings()
+    timeout = (3 * settings.camera_open_timeout_ms + settings.camera_read_timeout_ms) / 1000 + 2
+    jpg, width, height = camera_stream_manager.get_or_start(cid).snapshot(timeout)
     return Response(
-        jpg.tobytes(),
+        jpg,
         media_type="image/jpeg",
         headers={
-            "X-Frame-Width": str(frame.shape[1]),
-            "X-Frame-Height": str(frame.shape[0]),
+            "Cache-Control": "no-store",
+            "X-Frame-Width": str(width),
+            "X-Frame-Height": str(height),
             "Access-Control-Expose-Headers": "X-Frame-Width, X-Frame-Height",
         },
     )
+
+
+@router.get("/{cid}/stream")
+def camera_live_stream(cid: str):
+    with session_scope() as s:
+        camera = s.get(Camera, cid)
+        if camera is None:
+            raise HTTPException(404, "Camera not found")
+        configured = bool(camera.ip_address and camera.username and camera.password_encrypted) or bool(camera.rtsp_url)
+        if not configured:
+            raise HTTPException(400, "Camera is not configured")
+
+    stream = camera_stream_manager.get_or_start(cid)
+    return StreamingResponse(
+        stream.mjpeg(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/{cid}/live-status")
+def camera_live_status(cid: str):
+    with session_scope() as s:
+        camera = s.get(Camera, cid)
+        if camera is None:
+            raise HTTPException(404, "Camera not found")
+        configured = bool(camera.ip_address and camera.username and camera.password_encrypted) or bool(camera.rtsp_url)
+    if not configured:
+        return {
+            "camera_id": cid,
+            "status": "OFFLINE",
+            "error": "Camera is not configured",
+            "last_frame_at": None,
+            "width": None,
+            "height": None,
+        }
+    return camera_stream_manager.status(cid)
 
 
 @router.get("/{cid}/zones")

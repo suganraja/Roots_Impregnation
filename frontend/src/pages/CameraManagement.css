@@ -383,14 +383,26 @@
   background: currentColor;
 }
 
-.cm-status-configured {
+.cm-status-configured,
+.cm-status-connecting {
+  background: #fff6dc;
+  color: #946900;
+}
+
+.cm-status-online {
   background: #edf5e8;
   color: #527d38;
 }
 
-.cm-status-missing {
-  background: #fff6dc;
-  color: #946900;
+.cm-status-reconnecting {
+  background: #fff0dc;
+  color: #a45b12;
+}
+
+.cm-status-offline,
+.cm-status-error {
+  background: #fde9e7;
+  color: #a33b32;
 }
 
 .cm-preview {
@@ -414,6 +426,7 @@
 .cm-preview-fallback {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -423,6 +436,41 @@
   text-align: center;
   color: #c3c3c3;
 }
+
+.cm-preview-online {
+  display: none;
+}
+
+.cm-stream-status {
+  position: absolute;
+  z-index: 2;
+  top: 9px;
+  right: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 999px;
+  background: rgba(15, 15, 15, .78);
+  color: #e5e5e5;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .5px;
+}
+
+.cm-stream-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.cm-stream-online { color: #9ce5a4; }
+.cm-stream-reconnecting { color: #ffd166; }
+.cm-stream-offline { color: #ff9a8b; }
+.cm-stream-error { color: #ff6b6b; }
+.cm-stream-connecting { color: #a9c8ff; }
 
 .cm-preview-glyph {
   display: flex;
@@ -1116,14 +1164,26 @@
   font-size: 11px;
 }
 
-.camera-management-page .cm-status-configured {
+.camera-management-page .cm-status-configured,
+.camera-management-page .cm-status-connecting {
+  background: #F8F0DE;
+  color: #80602B;
+}
+
+.camera-management-page .cm-status-online {
   background: #F0F3E9;
   color: #52643D;
 }
 
-.camera-management-page .cm-status-missing {
-  background: #F8F0DE;
-  color: #80602B;
+.camera-management-page .cm-status-reconnecting {
+  background: #FFF0DC;
+  color: #A45B12;
+}
+
+.camera-management-page .cm-status-offline,
+.camera-management-page .cm-status-error {
+  background: #FDE9E7;
+  color: #A33B32;
 }
 
 .camera-management-page .cm-preview {
@@ -1674,6 +1734,96 @@
   min-height: 190px;
 }
 
+.camera-management-page .cm-preview-expand-button {
+  position: absolute;
+  z-index: 4;
+  top: 10px;
+  left: 10px;
+  display: inline-flex;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px !important;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .72);
+  border-radius: 9px;
+  background: rgba(15, 15, 15, .78);
+  color: #FFFFFF;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .18s ease, background .18s ease, transform .18s ease;
+}
+
+.camera-management-page .cm-camera-card:hover .cm-preview-expand-button,
+.camera-management-page .cm-preview-expand-button:focus-visible {
+  opacity: 1;
+}
+
+.camera-management-page .cm-preview-expand-button:hover {
+  background: #FC5C02;
+  transform: scale(1.05);
+}
+
+.camera-management-page .cm-preview-expand-button:focus-visible {
+  outline: 2px solid #FFFFFF;
+  outline-offset: 2px;
+}
+
+.camera-management-page .cm-camera-modal-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  background: rgba(12, 12, 12, .78);
+  animation: cm-modal-fade-in .18s ease both;
+}
+
+.camera-management-page .cm-camera-card-expanded,
+.camera-management-page .cm-camera-card-expanded:hover {
+  position: fixed !important;
+  z-index: 1001;
+  top: 50%;
+  left: 50%;
+  width: min(1100px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+  border-color: #FC5C02;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .45);
+  transform: translate(-50%, -50%) !important;
+  animation: cm-modal-expand-in .2s ease both;
+}
+
+.camera-management-page .cm-camera-card-expanded .cm-card-body {
+  display: none;
+}
+
+.camera-management-page .cm-camera-card-expanded .cm-preview {
+  height: min(68vh, 720px);
+  min-height: 200px;
+  background: #111111;
+}
+
+.camera-management-page .cm-camera-card-expanded .cm-preview-expand-button {
+  opacity: 1;
+}
+
+@keyframes cm-modal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes cm-modal-expand-in {
+  from { opacity: 0; scale: .98; }
+  to { opacity: 1; scale: 1; }
+}
+
+@media (hover: none) {
+  .camera-management-page .cm-preview-expand-button {
+    opacity: 1;
+  }
+}
+
 @media (max-width: 1150px) {
   .camera-management-page .cm-camera-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1698,6 +1848,21 @@
 
   .camera-management-page .cm-camera-card .cm-card-header {
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 720px) {
+  .camera-management-page .cm-camera-card-expanded {
+    width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+  }
+
+  .camera-management-page .cm-camera-card-expanded .cm-card-header {
+    padding: 12px;
+  }
+
+  .camera-management-page .cm-camera-card-expanded .cm-preview {
+    height: min(62vh, 520px);
   }
 }
 

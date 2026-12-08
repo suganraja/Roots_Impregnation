@@ -15,6 +15,7 @@ from .database.models import User
 from .database.models_ext import RevokedToken
 from .database.session import init_db, session_scope
 from .detection.detector import get_model
+from .services.camera_stream import camera_stream_manager
 from .websocket.hub import hub
 from .zones.store import ensure_camera
 
@@ -33,7 +34,10 @@ async def lifespan(app: FastAPI):
         get_model()                       # load best.pt once, verify class mapping
     except Exception as e:                # API still starts so the UI can show the problem
         app.state.model_error = str(e)
-    yield
+    try:
+        yield
+    finally:
+        camera_stream_manager.shutdown()
 
 
 app = FastAPI(title="RCPL Impregnation Monitor", version="1.1.0", lifespan=lifespan)

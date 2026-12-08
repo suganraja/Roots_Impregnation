@@ -6,7 +6,7 @@ import numpy as np
 
 from ..core.config import get_settings
 
-EXPECTED_CLASSES = {0: "crane_hook", 1: "empty_basket", 2: "loaded_basket"}
+EXPECTED_CLASSES = {0: "loaded_basket", 1: "empty_basket"}
 
 _model = None
 _model_lock = threading.Lock()

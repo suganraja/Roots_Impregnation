@@ -1,7 +1,7 @@
 """Central configuration. Every value can be overridden from backend/.env or the environment."""
 from functools import lru_cache
 from pathlib import Path
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from cryptography.fernet import Fernet
 
@@ -12,8 +12,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=str(BACKEND_DIR / ".env"), extra="ignore")
 
     model_path: str = str(BACKEND_DIR / "models" / "best.pt")
-    database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'RCPL _FULL.db').as_posix()}"
+    database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'RCPL_FULL.db').as_posix()}"
     data_dir: str = str(BACKEND_DIR / "data")
+    # false => configured SQLite file illana startup STOP aagum (silent-a empty DB create aagaadhu).
+    # Fresh install-ku mattum ALLOW_CREATE_DB=true set pannunga.
+    allow_create_db: bool = False
     batch_prefix: str = "RCPL"       # BASKET id prefix  -> RCPL-20261124-0007
     group_prefix: str = "BATCH"      # BATCH id prefix   -> BATCH-20261124-001 (baskets that travel together)
     default_camera_id: str = "CAM-01"
@@ -24,6 +27,12 @@ class Settings(BaseSettings):
     imgsz: int = 640
     device: str = "auto"            # auto | cpu | 0
     process_fps: float = 5.0        # frames analysed per second of video time
+    camera_preview_fps: float = Field(default=5.0, ge=1.0, le=15.0)
+    camera_preview_width: int = Field(default=640, ge=320, le=1920)
+    camera_open_timeout_ms: int = Field(default=5000, ge=500, le=10000)
+    camera_read_timeout_ms: int = Field(default=5000, ge=500, le=10000)
+    camera_jpeg_quality: int = Field(default=75, ge=40, le=95)
+    camera_reconnect_max_s: float = Field(default=15.0, ge=2.0, le=60.0)
 
     # zone rules (overridable per run from the UI)
     enter_fraction: float = 0.80    # share of basket box inside zone => "fully inside"

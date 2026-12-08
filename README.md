@@ -105,9 +105,8 @@ Supported detection classes:
 
 | Class ID | Object | Purpose |
 |---:|---|---|
-| 0 | Crane Hook | Supplementary tracking evidence |
+| 0 | Loaded Basket | Main production tracking object |
 | 1 | Empty Basket | Detection only; no batch creation |
-| 2 | Loaded Basket | Main production tracking object |
 
 ### Tracking Pipeline
 

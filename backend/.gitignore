@@ -13,13 +13,7 @@ htmlcov/
 !.env.example
 
 # Local database, uploads, backups, and generated data
-data/
-*.sqlite
-*.sqlite3
-*.db
-*.db-*
 
-*.avi
 
 # Private model weights
 models/*.pt

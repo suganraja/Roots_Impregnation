@@ -28,7 +28,9 @@ Interactive docs: `/docs` (Swagger) when the server runs. All routes except `/ap
 | GET | `/api/batches/{basket_id}` | batches |
 | GET | `/api/cameras` | cameras |
 | PUT | `/api/cameras/{cid}` | cameras |
+| GET | `/api/cameras/{cid}/live-status` | cameras |
 | GET | `/api/cameras/{cid}/snapshot` | cameras |
+| GET | `/api/cameras/{cid}/stream` | cameras |
 | POST | `/api/cameras/{cid}/test` | cameras |
 | GET | `/api/cameras/{cid}/zones` | cameras |
 | PUT | `/api/cameras/{cid}/zones` | cameras |
@@ -103,3 +105,13 @@ Interactive docs: `/docs` (Swagger) when the server runs. All routes except `/ap
 | PATCH | `/api/users/{user_id}` | user-management |
 | POST | `/api/users/{user_id}/reset-password` | user-management |
 | GET | `/{path}` |  |
+
+## Camera previews
+
+`GET /api/cameras/{cid}/stream` returns a per-camera `multipart/x-mixed-replace` MJPEG stream.
+`GET /api/cameras/{cid}/live-status` reports the latest capture state; `ONLINE` means a frame
+has been received, while `CONFIGURED` means no capture session has delivered a frame yet.
+Transient capture failures report `RECONNECTING`; invalid camera configuration reports `ERROR`.
+Camera source resolution tries ONVIF first and falls back only to a valid RTSP URL already saved
+for that camera. It never synthesizes a stream path. ONVIF errors identify the failed stage and
+safe failure category without returning credentials or the full RTSP URI.

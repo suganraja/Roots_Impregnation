@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Maximize2, Minimize2 } from 'lucide-react'
 import { api } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
 import './CameraManagement.css'
-
-const cameraIds = Array.from({ length: 5 }, (_, i) => `CAM-${String(i + 1).padStart(2, '0')}`)
 
 export default function CameraManagement() {
   const [cameras, setCameras] = useState([])
@@ -14,10 +13,15 @@ export default function CameraManagement() {
   const [saving, setSaving] = useState({})
   const [clearing, setClearing] = useState({})
   const [testResults, setTestResults] = useState({})
-  const [refreshKey, setRefreshKey] = useState(Date.now())
+  const [previewStatuses, setPreviewStatuses] = useState({})
+  const [streamVersion, setStreamVersion] = useState({})
+  const [expandedCameraId, setExpandedCameraId] = useState(null)
+  const retryTimers = useRef({})
+  const retryAttempts = useRef({})
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
   const [loading, setLoading] = useState(true)
+  const cameraIds = cameras.map(camera => camera.id)
 
   async function load() {
     const rows = await api('/api/cameras')
@@ -43,9 +47,95 @@ export default function CameraManagement() {
       .catch(e => setStatus({ kind: 'error', text: e.message }))
       .finally(() => setLoading(false))
 
-    const timer = setInterval(() => setRefreshKey(Date.now()), 5000)
-    return () => clearInterval(timer)
+    return () => {
+      Object.values(retryTimers.current).forEach(clearTimeout)
+      retryTimers.current = {}
+    }
   }, [])
+
+  useEffect(() => {
+    if (!expandedCameraId) return undefined
+
+    const handleKeyDown = event => {
+      if (event.key === 'Escape') setExpandedCameraId(null)
+    }
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.body.style.overflow = previousOverflow
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [expandedCameraId])
+
+  useEffect(() => {
+    let active = true
+    let polling = false
+
+    async function refreshPreviewStatuses() {
+      if (polling) return
+      polling = true
+      try {
+        const results = await Promise.all(cameraIds.map(async id => {
+          const camera = cameras.find(item => item.id === id)
+          const configured = !!(camera?.connection_configured ?? camera?.rtsp_configured)
+          if (!configured) return [id, { camera_id: id, status: 'OFFLINE', error: 'Camera is not configured' }]
+          try {
+            return [id, await api(`/api/cameras/${id}/live-status`)]
+          } catch (error) {
+            return [id, { camera_id: id, status: 'OFFLINE', error: error.message }]
+          }
+        }))
+        if (active) {
+          results.forEach(([id, preview]) => {
+            if (preview.status === 'ONLINE') {
+              retryAttempts.current[id] = 0
+              clearTimeout(retryTimers.current[id])
+              delete retryTimers.current[id]
+            } else if (preview.status === 'ERROR') {
+              clearTimeout(retryTimers.current[id])
+              delete retryTimers.current[id]
+            }
+          })
+          setPreviewStatuses(previous => ({ ...previous, ...Object.fromEntries(results) }))
+        }
+      } finally {
+        polling = false
+      }
+    }
+
+    refreshPreviewStatuses()
+    const timer = setInterval(refreshPreviewStatuses, 2000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [cameras])
+
+  function restartPreview(id) {
+    setPreviewStatuses(previous => ({
+      ...previous,
+      [id]: { camera_id: id, status: 'CONNECTING', error: null }
+    }))
+    setStreamVersion(previous => ({ ...previous, [id]: (previous[id] || 0) + 1 }))
+  }
+
+  function retryPreview(id) {
+    if (previewStatuses[id]?.status === 'ERROR') return
+    setPreviewStatuses(previous => ({
+      ...previous,
+      [id]: { ...previous[id], camera_id: id, status: 'RECONNECTING', error: 'Stream connection interrupted' }
+    }))
+    if (retryTimers.current[id]) return
+    const attempts = retryAttempts.current[id] || 0
+    const delay = Math.min(1000 * (2 ** attempts), 15000)
+    retryAttempts.current[id] = Math.min(attempts + 1, 4)
+    retryTimers.current[id] = setTimeout(() => {
+      delete retryTimers.current[id]
+      setStreamVersion(previous => ({ ...previous, [id]: (previous[id] || 0) + 1 }))
+    }, delay)
+  }
 
   function updateForm(id, field, value) {
     setForms(old => ({
@@ -78,6 +168,7 @@ export default function CameraManagement() {
         kind: 'ok',
         text: `${id}: Camera IP and ONVIF configuration saved securely.`
       })
+      restartPreview(id)
       await load()
     } catch (e) {
       setStatus({ kind: 'error', text: `${id}: ${e.message}` })
@@ -95,6 +186,7 @@ export default function CameraManagement() {
       })
       setTestResults(old => ({ ...old, [id]: null }))
       setStatus({ kind: 'ok', text: `${id}: Camera connection credentials cleared.` })
+      restartPreview(id)
       await load()
     } catch (e) {
       setStatus({ kind: 'error', text: `${id}: ${e.message}` })
@@ -288,49 +380,76 @@ export default function CameraManagement() {
               const form = forms[id] || {}
               const result = testResults[id]
               const configured = !!(cam?.connection_configured ?? cam?.rtsp_configured)
+              const preview = previewStatuses[id] || {
+                status: configured ? 'CONFIGURED' : 'OFFLINE',
+                error: configured ? null : 'Camera is not configured'
+              }
+              const previewMessage = preview.error || ({
+                CONFIGURED: 'Configuration is saved; waiting for the first live frame.',
+                CONNECTING: 'Opening an independent camera connection...',
+                ONLINE: 'Receiving live frames.',
+                RECONNECTING: 'Connection interrupted; retrying automatically.',
+                OFFLINE: 'No live frames are currently available.',
+                ERROR: 'The camera configuration or stream could not be opened.'
+              }[preview.status] || 'Waiting for camera status.')
+              const isExpanded = expandedCameraId === id
 
               return (
-                <article key={id} className="cm-camera-card">
+                <article
+                  key={id}
+                  className={`cm-camera-card${isExpanded ? ' cm-camera-card-expanded' : ''}`}
+                  role={isExpanded ? 'dialog' : undefined}
+                  aria-modal={isExpanded ? 'true' : undefined}
+                  aria-labelledby={isExpanded ? `cm-camera-title-${id}` : undefined}
+                >
                   <div className="cm-card-header">
                     <div className="cm-camera-identity">
                       <div className="cm-camera-avatar">C</div>
                       <div>
-                        <h3>{form.name || id}</h3>
+                        <h3 id={`cm-camera-title-${id}`}>{form.name || id}</h3>
                         <span>{id} <span className="cm-identity-separator">/</span> Industrial camera</span>
                       </div>
                     </div>
-                    <span className={`cm-status-pill ${configured ? 'cm-status-configured' : 'cm-status-missing'}`}>
+                    <span className={`cm-status-pill cm-status-${preview.status.toLowerCase()}`}>
                       <i />
-                      {configured ? 'Configured' : 'Not configured'}
+                      {preview.status}
                     </span>
                   </div>
 
                   <div className="cm-preview">
                     {configured ? (
                       <img
-                        key={`${id}-${refreshKey}`}
-                        src={`/api/cameras/${id}/snapshot?refresh=${refreshKey}`}
-                        alt={`${id} camera snapshot preview`}
-                        onError={e => {
-                          e.currentTarget.style.display = 'none'
-                          const fallback = e.currentTarget.parentElement?.querySelector('[data-fallback]')
-                          if (fallback) fallback.style.display = 'flex'
-                        }}
-                        onLoad={e => {
-                          const fallback = e.currentTarget.parentElement?.querySelector('[data-fallback]')
-                          if (fallback) fallback.style.display = 'none'
-                        }}
+                        key={`${id}-${streamVersion[id] || 0}`}
+                        src={`/api/cameras/${id}/stream`}
+                        alt={`${id} live camera preview`}
+                        onError={() => retryPreview(id)}
                       />
                     ) : null}
 
-                    <div data-fallback className="cm-preview-fallback">
-                      <span className="cm-preview-glyph">▣</span>
-                      <strong>{configured ? 'Preview unavailable' : 'No camera source'}</strong>
-                      <span>{configured ? 'Test the connection to check camera reachability' : 'Enter camera IP and ONVIF credentials to configure this camera'}</span>
+                    <div className={`cm-preview-fallback ${preview.status === 'ONLINE' ? 'cm-preview-online' : ''}`} role="status">
+                      <span className="cm-preview-glyph">{preview.status === 'CONNECTING' ? '…' : '!'}</span>
+                      <strong>{preview.status}</strong>
+                      <span>{previewMessage}</span>
                     </div>
 
                     <span className="cm-preview-id">{id}</span>
-                    <span className="cm-preview-label">SNAPSHOT PREVIEW</span>
+                    <span className={`cm-stream-status cm-stream-${preview.status.toLowerCase()}`}>
+                      <i />
+                      {preview.status}
+                    </span>
+                    <span className="cm-preview-label">LIVE STREAM</span>
+                    <button
+                      type="button"
+                      className="cm-preview-expand-button"
+                      title={isExpanded ? 'Close expanded camera view' : 'Expand Camera'}
+                      aria-label={isExpanded ? `Close expanded view for ${form.name || id}` : `Expand ${form.name || id} camera`}
+                      onClick={event => {
+                        event.stopPropagation()
+                        setExpandedCameraId(current => current === id ? null : id)
+                      }}
+                    >
+                      {isExpanded ? <Minimize2 size={20} aria-hidden="true" /> : <Maximize2 size={20} aria-hidden="true" />}
+                    </button>
                   </div>
 
                   <div className="cm-card-body">
@@ -449,6 +568,12 @@ export default function CameraManagement() {
             })}
           </div>
         )}
+        {expandedCameraId && (
+          <div
+            className="cm-camera-modal-backdrop"
+            aria-hidden="true"
+          />
+        )}
       </section>
 
       <section className="cm-information-panel">
@@ -457,9 +582,9 @@ export default function CameraManagement() {
           <strong>Connection and preview information</strong>
           <p>
             Camera configuration stores the IP address and ONVIF connection details securely. Use Test Connection
-            to verify ONVIF discovery, RTSP access and receipt of an actual camera frame. Preview panels
-            use periodic snapshots and are not continuous low-latency video streams. Continuous
-            multi-camera playback requires a dedicated stream relay.
+            to verify ONVIF discovery, RTSP access and receipt of an actual camera frame. Each preview uses an
+            independent browser-compatible MJPEG stream; ONLINE is shown only after a live frame arrives, and
+            disconnected cameras retry without restarting the other previews.
           </p>
         </div>
       </section>

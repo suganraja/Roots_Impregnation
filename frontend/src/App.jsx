@@ -461,6 +461,32 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
           }
         }
 
+        @media (min-width: 768px) {
+          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .rcpl-sidebar-brand {
+            overflow: hidden !important;
+          }
+
+          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) nav {
+            padding-right: 0 !important;
+            padding-left: 0 !important;
+          }
+
+          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .sidebar-link {
+            justify-content: center !important;
+            gap: 0 !important;
+            width: auto !important;
+            margin: 3px 8px !important;
+            padding: 9px 0 !important;
+            overflow: hidden !important;
+          }
+
+          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .rcpl-sidebar-footer > div {
+            justify-content: center !important;
+            gap: 0 !important;
+            padding: 8px 0 !important;
+          }
+        }
+
         @media (prefers-reduced-motion: reduce) {
           .rcpl-app .rcpl-sidebar .sidebar-link {
             transition: none !important;
@@ -490,7 +516,9 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
           />
         </div>
         
-        <div className="rcpl-sidebar-tagline"><div>RCPL</div><div>Impregnation Control System</div></div>
+        {(mobile || expanded) && (
+          <div className="rcpl-sidebar-tagline"><div>RCPL</div><div>Impregnation Control System</div></div>
+        )}
       </div>
       <nav className="sidebar-scroll flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Main navigation">
         {visibleNavigation.map((group) => (
@@ -504,6 +532,7 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
                     key={item.to}
                     to={item.to}
                     onClick={onNavigate}
+                    title={!mobile && !expanded ? item.label : undefined}
                     className={({ isActive }) => `sidebar-link${isActive ? ' sidebar-link-active' : ''}`}
                   >
                     <span className="sidebar-icon" aria-hidden="true">
@@ -526,10 +555,10 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
           <span className={`connection-dot ${connected ? 'connection-online' : 'connection-offline'}`} />
           <span className="sidebar-label">{connected ? 'Live connection' : 'Reconnecting...'}</span>
         </div>
-        <NavLink to="/profile" onClick={onNavigate} className="sidebar-link mt-3">
+        <NavLink to="/profile" onClick={onNavigate} title={!mobile && !expanded ? 'Profile' : undefined} className="sidebar-link mt-3">
           <span className="sidebar-icon flex items-center justify-center" aria-hidden="true"><UserCircle size={18} strokeWidth={1.8} /></span><span className="sidebar-label">Profile</span>
         </NavLink>
-        <button type="button" onClick={logout} className="sidebar-link w-full text-left">
+        <button type="button" onClick={logout} title={!mobile && !expanded ? 'Logout' : undefined} className="sidebar-link w-full text-left">
           <span className="sidebar-icon flex items-center justify-center" aria-hidden="true"><LogOut size={18} strokeWidth={1.8} /></span><span className="sidebar-label">Logout</span>
         </button>
       </div>

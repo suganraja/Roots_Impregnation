@@ -3083,10 +3083,27 @@ body,
   white-space: nowrap;
 }
 
-.live-monitor-page .live-camera-status.is-configured,
-.live-monitor-page .live-selected-chip.is-configured {
+.live-monitor-page .live-selected-chip.is-configured,
+.live-monitor-page .live-camera-status.is-online {
   background: rgba(106,153,78,.16);
   color: #9bc47d;
+}
+
+.live-monitor-page .live-camera-status.is-configured,
+.live-monitor-page .live-camera-status.is-connecting {
+  background: rgba(255,186,8,.15);
+  color: #e9bd4e;
+}
+
+.live-monitor-page .live-camera-status.is-reconnecting {
+  background: rgba(255,142,36,.17);
+  color: #ffad63;
+}
+
+.live-monitor-page .live-camera-status.is-offline,
+.live-monitor-page .live-camera-status.is-error {
+  background: rgba(226,74,74,.17);
+  color: #f08a82;
 }
 
 .live-monitor-page .live-camera-status.is-unconfigured,
@@ -4135,6 +4152,129 @@ body {
 
   .rcpl-app .rd-dashboard .rd-analytics-grid > .rd-panel > :not(.rd-panel-heading) {
     overflow: visible;
+  }
+}
+
+/* Live camera expansion keeps the original stream element mounted. */
+.live-monitor-page .live-camera-card {
+  position: relative;
+  min-width: 0;
+  transition: transform .2s ease;
+}
+
+.live-monitor-page .live-camera-tile {
+  width: 100%;
+}
+
+.live-monitor-page .live-camera-card:hover .live-camera-tile {
+  border-color: #f0a16f;
+  box-shadow: 0 5px 16px rgba(0, 0, 0, .075);
+  transform: translateY(-2px);
+}
+
+.live-monitor-page .live-camera-expand-button {
+  position: absolute;
+  z-index: 3;
+  top: 78px;
+  left: 10px;
+  display: inline-flex;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .72);
+  border-radius: 9px;
+  background: rgba(15, 15, 15, .78);
+  color: #FFFFFF;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .18s ease, background .18s ease, transform .18s ease;
+}
+
+.live-monitor-page .live-camera-card:hover .live-camera-expand-button,
+.live-monitor-page .live-camera-expand-button:focus-visible {
+  opacity: 1;
+}
+
+.live-monitor-page .live-camera-expand-button:hover {
+  background: #FC5C02;
+  transform: scale(1.05);
+}
+
+.live-monitor-page .live-camera-expand-button:focus-visible {
+  outline: 2px solid #FFFFFF;
+  outline-offset: 2px;
+}
+
+.live-monitor-page .live-camera-modal-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  background: rgba(12, 12, 12, .78);
+  animation: live-camera-fade-in .18s ease both;
+}
+
+.live-monitor-page .live-camera-card.is-expanded {
+  position: fixed;
+  z-index: 1001;
+  top: calc(50% - 32px);
+  left: 50%;
+  width: min(1100px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  transform: translate(-50%, -50%);
+  animation: live-camera-expand-in .2s ease both;
+}
+
+.live-monitor-page .live-camera-card.is-expanded .live-camera-tile,
+.live-monitor-page .live-camera-card.is-expanded .live-camera-tile:hover {
+  transform: none;
+}
+
+.live-monitor-page .live-camera-card.is-expanded .live-camera-preview {
+  background: #111111;
+}
+
+.live-monitor-page .live-camera-card.is-expanded .live-camera-expand-button {
+  opacity: 1;
+}
+
+@keyframes live-camera-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes live-camera-expand-in {
+  from { opacity: 0; scale: .98; }
+  to { opacity: 1; scale: 1; }
+}
+
+@media (max-width: 640px) {
+  .live-monitor-page .live-camera-expand-button {
+    top: 100px;
+  }
+
+  .live-monitor-page .live-camera-card.is-expanded {
+    width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+  }
+}
+
+@media (hover: none) {
+  .live-monitor-page .live-camera-expand-button {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-monitor-page .live-camera-card,
+  .live-monitor-page .live-camera-expand-button,
+  .live-monitor-page .live-camera-modal-backdrop {
+    transition: none;
+    animation: none;
   }
 }
 /* RCPL V11 - TANK HISTORY FOUR ITEMS NO SCROLL */

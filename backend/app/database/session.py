@@ -1,3 +1,4 @@
+import logging
 from contextlib import contextmanager
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
@@ -6,6 +7,7 @@ from .models import Base
 from . import models_ext  # noqa: F401  (registers the additive module tables on Base)
 from . import global_live_models  # noqa: F401 (registers Global LIVE tables on Base)
 
+_log = logging.getLogger("roots_impregnation.db")
 _engine = None
 _Session = None
 
@@ -13,13 +15,24 @@ _Session = None
 def init_db(url: str | None = None):
     """(Re)initialise the engine. Tests pass their own URL."""
     global _engine, _Session
-    url = url or get_settings().database_url
-    if url.startswith("sqlite"):          # fresh install: data folder illaiyaa irundha create pannu
+    explicit = url is not None            # tests / scripts own URL kudutha adhu create pannalaam
+    settings = get_settings()
+    url = url or settings.database_url
+    if url.startswith("sqlite"):
         from sqlalchemy.engine import make_url
         db_file = make_url(url).database
         if db_file and db_file != ":memory:":
             import os
-            os.makedirs(os.path.dirname(os.path.abspath(db_file)), exist_ok=True)
+            abs_db = os.path.abspath(db_file)
+            if not os.path.exists(abs_db):
+                # Hidden empty-DB fallback block: configured DB illana clear error, auto-create illa.
+                if not (explicit or settings.allow_create_db):
+                    raise RuntimeError(
+                        f"Configured SQLite database not found: {abs_db}. "
+                        "Startup stopped so an empty database is not created silently. "
+                        "Fix DATABASE_URL in backend/.env, or set ALLOW_CREATE_DB=true for a fresh install.")
+                os.makedirs(os.path.dirname(abs_db), exist_ok=True)
+            _log.info("Using SQLite database: %s", abs_db)   # path mattum, credentials illa
     kw = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {}
     _engine = create_engine(url, future=True, **kw)
     if url.startswith("sqlite"):
