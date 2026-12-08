@@ -8,14 +8,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import (admins, auth, batches, cameras, digital_log, logs, recovery, sessions, uploads, users, machines,
-                  shifts, analytics, audit, system_settings, backup, notifications, help_support, profile, connection)
+from .api import (admins, auth, batches, cameras, digital_log, global_live, global_live_runtime, logs, recovery, sessions, uploads, users,
+                  machines, shifts, analytics, audit, system_settings, backup, notifications, help_support, profile,
+                  connection)
 from .core.config import BACKEND_DIR, get_settings
 from .database.models import User
 from .database.models_ext import RevokedToken
 from .database.session import init_db, session_scope
 from .detection.detector import get_model
 from .services.camera_stream import camera_stream_manager
+from .services.global_live_runtime import global_live_runtime as live_runtime
+from .services.zone_config_service import ensure_camera_zone_assignments
 from .websocket.hub import hub
 from .zones.store import ensure_camera
 
@@ -29,14 +32,17 @@ async def lifespan(app: FastAPI):
     ensure_camera(s.default_camera_id, "Impregnation Camera 1")
     for camera_no in range(1, 6):
         ensure_camera(f"CAM-{camera_no:02d}", f"Impregnation Camera {camera_no}")
+    ensure_camera_zone_assignments()   # persistent camera-zone ownership (idempotent)
     app.state.model_error = None
     try:
         get_model()                       # load best.pt once, verify class mapping
+        live_runtime.start()
     except Exception as e:                # API still starts so the UI can show the problem
         app.state.model_error = str(e)
     try:
         yield
     finally:
+        live_runtime.stop()
         camera_stream_manager.shutdown()
 
 
@@ -56,7 +62,8 @@ async def security_headers(request, call_next):
     return resp
 
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.split(","), allow_methods=["*"],
-                   allow_headers=["*"], expose_headers=["X-Frame-Width", "X-Frame-Height"])
+                   allow_headers=["*"], expose_headers=["X-Frame-Width", "X-Frame-Height",
+                                                        "X-Frame-Original-Width", "X-Frame-Original-Height"])
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(admins.router)
@@ -64,7 +71,8 @@ app.include_router(logs.router)
 app.include_router(recovery.router)
 for r in (uploads.router, cameras.router, sessions.router, batches.router, digital_log.router, machines.router,   # digital_log = Digital Log Sheet
           shifts.router, analytics.router, audit.router, system_settings.router, backup.router,
-          notifications.router, help_support.router, profile.router, connection.router):
+          notifications.router, help_support.router, profile.router, connection.router, global_live.router,
+          global_live_runtime.router):
     app.include_router(r)
 
 

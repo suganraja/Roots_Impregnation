@@ -1,0 +1,135 @@
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+
+from app.batch_manager.global_live_persistence import GlobalLivePersistence
+from app.database.global_live_models import (
+    GlobalBasket,
+    GlobalBasketEvent,
+    GlobalBasketLink,
+    GlobalZoneVisit,
+)
+from app.database.models import Base
+
+
+@pytest.fixture
+def isolated_store():
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False, future=True)
+    yield factory
+    engine.dispose()
+
+
+def _create_basket(persistence, session, at, basket_no):
+    return persistence.create_coordinated_basket(
+        session,
+        at,
+        "CAM-01",
+        "Z1",
+        0.9,
+        "BATCH-001",
+        basket_no,
+        {"basket_no": basket_no, "visited_zones": ["Z1"]},
+    )
+
+
+def test_coordinated_ids_events_and_tracker_sessions_are_idempotent(isolated_store):
+    persistence = GlobalLivePersistence()
+    at = datetime.utcnow()
+    with isolated_store.begin() as db:
+        first_pk, first_id = _create_basket(persistence, db, at, 1)
+        second_pk, second_id = _create_basket(persistence, db, at, 2)
+
+        assert first_id == "BASKET-001"
+        assert second_id == "BASKET-002"
+        assert persistence.record_event(
+            first_pk, "OBSERVATION:once", "OBSERVATION", at, "CAM-01", "Z1",
+            session=db,
+        )
+        assert not persistence.record_event(
+            first_pk, "OBSERVATION:once", "OBSERVATION", at, "CAM-01", "Z1",
+            session=db,
+        )
+
+        persistence.link_track(
+            first_pk, "CAM-01", "session-a:7", 0.8, at, link_status="PROPOSED",
+            session=db,
+        )
+        persistence.link_track(
+            second_pk, "CAM-01", "session-a:7", 0.9, at, link_status="PROPOSED",
+            session=db,
+        )
+        persistence.link_track(
+            second_pk, "CAM-01", "session-a:7", 0.95, at, link_status="CONFIRMED",
+            session=db,
+        )
+        persistence.link_track(
+            second_pk, "CAM-01", "session-b:7", 0.95, at, link_status="CONFIRMED",
+            session=db,
+        )
+
+    with isolated_store() as db:
+        assert db.scalar(select(func.count()).select_from(GlobalBasketEvent).where(
+            GlobalBasketEvent.event_key == "OBSERVATION:once"
+        )) == 1
+        session_a_links = list(db.scalars(
+            select(GlobalBasketLink).where(
+                GlobalBasketLink.camera_id == "CAM-01",
+                GlobalBasketLink.local_track_id == "session-a:7",
+            ).order_by(GlobalBasketLink.link_generation)
+        ))
+        session_b_links = list(db.scalars(
+            select(GlobalBasketLink).where(
+                GlobalBasketLink.camera_id == "CAM-01",
+                GlobalBasketLink.local_track_id == "session-b:7",
+            )
+        ))
+
+    assert [link.link_status for link in session_a_links] == ["SUPERSEDED", "CONFIRMED"]
+    assert len(session_b_links) == 1
+    assert session_b_links[0].link_status == "CONFIRMED"
+
+
+def test_closed_zone_visit_cannot_be_reopened(isolated_store):
+    persistence = GlobalLivePersistence()
+    at = datetime.utcnow()
+    with isolated_store.begin() as db:
+        basket_pk, _ = _create_basket(persistence, db, at, 1)
+        persistence.open_visit(
+            basket_pk, "CAM-01", "Z1", "Z1", 1, at, session=db,
+        )
+        persistence.close_visit(
+            basket_pk, "Z1", 1, at + timedelta(seconds=3), evidence={"exit": True},
+            session=db,
+        )
+
+    with pytest.raises(ValueError, match="Visit is closed"):
+        with isolated_store.begin() as db:
+            persistence.open_visit(
+                basket_pk, "CAM-01", "Z1", "Z1", 1, at, session=db,
+            )
+
+    with isolated_store() as db:
+        visit = db.scalar(select(GlobalZoneVisit).where(
+            GlobalZoneVisit.global_basket_id == basket_pk
+        ))
+    assert visit.exit_at == at + timedelta(seconds=3)
+    assert visit.duration_s == 3
+    assert visit.evidence["exit_evidence"] == {"exit": True}
+
+
+def test_session_rollback_removes_basket_and_creation_event(isolated_store):
+    persistence = GlobalLivePersistence()
+    at = datetime.utcnow()
+
+    with pytest.raises(RuntimeError, match="rollback"):
+        with isolated_store.begin() as db:
+            _create_basket(persistence, db, at, 1)
+            raise RuntimeError("rollback")
+
+    with isolated_store() as db:
+        assert db.scalar(select(func.count()).select_from(GlobalBasket)) == 0
+        assert db.scalar(select(func.count()).select_from(GlobalBasketEvent)) == 0

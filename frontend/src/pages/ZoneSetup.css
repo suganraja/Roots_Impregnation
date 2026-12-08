@@ -191,7 +191,7 @@
 }
 
 /* Polygon editor - existing ZoneEditor markup, no logic changes */
-.zone-frame-panel > div > div:last-child {
+.zone-canvas-wrap {
   overflow: hidden;
   border: 1px solid #343434;
   border-radius: 11px;
@@ -346,7 +346,7 @@
   margin-top: 6px;
 }
 
-.zone-frame-panel > div > div:last-child {
+.zone-canvas-wrap {
   width: 100%;
   min-width: 0;
   min-height: 220px;
@@ -470,7 +470,7 @@
 }
 
 /* Polygon editor toolbar */
-.zone-frame-panel > div > div:first-child {
+.zone-canvas-wrap > div > div:first-child {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -478,7 +478,7 @@
   margin-bottom: 13px;
 }
 
-.zone-frame-panel > div > div:first-child button {
+.zone-canvas-wrap > div > div:first-child button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -490,7 +490,7 @@
   white-space: nowrap;
 }
 
-.zone-frame-panel > div > div:first-child span {
+.zone-canvas-wrap > div > div:first-child span {
   flex: 1 1 100%;
   display: block;
   margin: 3px 0 0;
@@ -505,7 +505,7 @@
 }
 
 /* Empty canvas message */
-.zone-frame-panel > div > div:last-child > div {
+.zone-empty-frame {
   width: 100%;
   padding: 28px 20px;
   text-align: center;
@@ -534,7 +534,7 @@
     grid-column: 1;
   }
 
-  .zone-frame-panel > div > div:first-child button {
+  .zone-canvas-wrap > div > div:first-child button {
     flex: 1 1 calc(50% - 9px);
   }
 }
@@ -558,26 +558,17 @@
 }
 
 /* Preview box becomes the positioning reference for the empty message */
-.zone-frame-panel > div > div:last-child {
+.zone-canvas-wrap {
   position: relative;
   min-height: 320px;
 }
 
 /* Center the Load a frame message horizontally and vertically */
-.zone-frame-panel > div > div:last-child > div:first-child {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.zone-canvas-wrap > .zone-empty-frame {
+  position: relative;
   width: 100%;
-  min-height: 100%;
-  box-sizing: border-box;
-  padding: 24px;
+  min-height: 0;
   margin: 0;
-  text-align: center;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
 }
 
 /* RCPL ZONE SETUP THREE CONTROLS SAME BASELINE 20261202 */
@@ -1062,5 +1053,896 @@
 @media (prefers-reduced-motion: reduce) {
   .zone-setup-page .zone-process-info-card {
     transition: none;
+  }
+}
+
+/* ============ RCPL GLOBAL LIVE ZONE SETUP - CAMERA CARDS ============ */
+.zone-camera-panel {
+  min-width: 0;
+}
+
+.zone-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.zone-panel-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #171717;
+}
+
+.zone-camera-count {
+  padding: 6px 10px;
+  border: 1px solid #f3d2bf;
+  border-radius: 20px;
+  background: #fff7f1;
+  color: #a94308;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.zone-camera-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.zone-camera-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #e8e8e8;
+  border-radius: 11px;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+
+.zone-camera-card:hover {
+  border-color: #efb18c;
+  background: #fffaf6;
+}
+
+.zone-camera-card.is-selected {
+  border-color: #e85d04;
+  background: #fff7f1;
+  box-shadow: 0 0 0 2px rgba(232, 93, 4, .16);
+}
+
+.zone-camera-card.is-online {
+  border-left: 3px solid #12b76a;
+}
+
+.zone-camera-card.is-offline {
+  border-left: 3px solid #b00020;
+}
+
+.zone-camera-card:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.zone-camera-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.zone-camera-number {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: #171717;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zone-camera-name {
+  min-width: 0;
+}
+
+.zone-camera-name strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 800;
+  color: #171717;
+}
+
+.zone-camera-id {
+  font-size: 11px;
+  color: #666666;
+  font-family: monospace;
+}
+
+.zone-status-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #999999;
+  margin-left: auto;
+}
+
+.zone-status-dot.is-online { background: #12b76a; box-shadow: 0 0 0 rgba(18, 183, 106, .4); }
+.zone-status-dot.is-connecting, .zone-status-dot.is-reconnecting { background: #f59e0b; }
+.zone-status-dot.is-offline, .zone-status-dot.is-error { background: #b00020; }
+.zone-status-dot.is-configured { background: #3b82f6; }
+
+.zone-camera-zones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.zone-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 800;
+  border: 1px solid #d8d8d8;
+  background: #f5f5f5;
+  color: #333333;
+}
+
+.zone-chip-saved {
+  border-color: #12b76a;
+  background: #f0fdf7;
+  color: #0e7a53;
+}
+
+.zone-chip-unsaved {
+  border-color: #e85d04;
+  background: #fff7f1;
+  color: #a94308;
+}
+
+.zone-camera-footer {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.zone-saved-chip {
+  color: #12b76a;
+  font-weight: 800;
+}
+
+.zone-status-text {
+  color: #888888;
+}
+
+.zone-empty {
+  grid-column: 1 / -1;
+  padding: 14px;
+  text-align: center;
+  color: #888888;
+  font-size: 13px;
+}
+
+/* ============ RCPL GLOBAL LIVE ZONE SETUP - FRAME & EDITOR ============ */
+.zone-frame-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.zone-frame-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.zone-frame-cam {
+  font-size: 13px;
+  font-weight: 800;
+  color: #171717;
+}
+
+.zone-frame-size {
+  font-size: 12px;
+  color: #666666;
+  margin-left: 8px;
+}
+
+.zone-frame-status {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.zone-status-chip {
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  border: 1px solid #ddd;
+}
+
+.zone-status-loading { background: #eef4ff; color: #1d4ed8; border-color: #93c5fd; }
+.zone-status-ready { background: #f0fdf7; color: #0e7a53; border-color: #6ee7b7; }
+.zone-status-error { background: #fef2f2; color: #b00020; border-color: #fca5a5; }
+
+.zone-canvas-wrap {
+  flex: 1;
+  min-height: 340px;
+  border: 1px solid #e5e7eb;
+  border-radius: 11px;
+  background: #171717;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.zone-canvas-wrap canvas {
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+.zone-empty-frame {
+  padding: 24px;
+  text-align: center;
+  color: #666666;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.zone-empty-frame-error {
+  color: #b00020;
+  border: 1px dashed #fca5a5;
+  background: #fef2f2;
+  border-radius: 8px;
+  padding: 18px;
+  max-width: 90%;
+}
+
+/* ============ RCPL GLOBAL LIVE ZONE SETUP - TOOLBAR ============ */
+.zone-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 11px;
+  background: #fafafa;
+  flex-wrap: wrap;
+}
+
+.zone-editor-hint {
+  flex: 1 1 180px;
+  font-size: 12px;
+  color: #555555;
+  line-height: 1.5;
+}
+
+.zone-save-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.zone-save-state {
+  font-size: 12px;
+  font-weight: 800;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #d8d8d8;
+  background: #ffffff;
+  color: #333333;
+}
+
+.zone-list-panel {
+  border: 1px solid #e5e7eb;
+  border-radius: 11px;
+  background: #ffffff;
+}
+
+.zone-saved-badge {
+  font-size: 11px;
+  font-weight: 800;
+  color: #0e7a53;
+  background: #f0fdf7;
+  border: 1px solid #6ee7b7;
+  border-radius: 10px;
+  padding: 2px 8px;
+}
+
+.zone-unsaved-badge {
+  font-size: 11px;
+  font-weight: 800;
+  color: #a94308;
+  background: #fff7f1;
+  border: 1px solid #efb18c;
+  border-radius: 10px;
+  padding: 2px 8px;
+}
+
+.zone-config-card.zone-config-saved {
+  border-left: 3px solid #12b76a;
+}
+
+/* Responsive */
+@media (max-width: 1050px) {
+  .zone-workspace-grid { grid-template-columns: 1fr; }
+  .zone-camera-panel { order: 2; }
+}
+
+/* Dashboard-matched Zone & Tank Setup page */
+.zone-setup-dashboard {
+  gap: 22px;
+  min-width: 0;
+  color: #312b1e;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.zone-setup-dashboard > header {
+  margin-bottom: 0 !important;
+  padding: 20px 24px !important;
+  border-radius: 14px !important;
+}
+
+.zone-setup-dashboard > header h1 {
+  font-size: 25px !important;
+  line-height: 1.25 !important;
+}
+
+.zone-setup-dashboard > header p {
+  font-size: 14px !important;
+  line-height: 1.55 !important;
+}
+
+.zone-header-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.zone-header-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 7px 11px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .1);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.zone-summary-section,
+.zone-setup-dashboard .rd-section {
+  min-width: 0;
+  margin: 0;
+}
+
+.zone-dashboard-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.zone-heading-copy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.zone-setup-dashboard .zone-heading-copy .rd-heading-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border: 1px solid #f3d2bf;
+  border-radius: 11px;
+  background: #fff0e5;
+  color: #e85d04;
+  box-shadow: none;
+}
+
+.zone-setup-dashboard .zone-heading-copy h2 {
+  margin: 0;
+  color: #312b1e;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -.2px;
+}
+
+.zone-setup-dashboard .zone-heading-copy .rd-eyebrow {
+  display: block;
+  margin: 0 0 3px;
+  color: #7c6b51;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: .08em;
+}
+
+.zone-setup-dashboard .zone-heading-copy .rd-section-note {
+  margin: 3px 0 0;
+  color: #6b6256;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.zone-setup-dashboard .zone-metrics-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 15px;
+}
+
+.zone-setup-dashboard .zone-metrics-grid .rd-metric {
+  min-height: 154px;
+  padding: 17px;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  box-shadow: 0 3px 12px rgba(23, 23, 23, .045);
+}
+
+.zone-metric-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.zone-setup-dashboard .zone-metric-top .rd-metric-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+}
+
+.zone-metric-content {
+  margin-top: 13px;
+}
+
+.zone-setup-dashboard .zone-metric-content .rd-metric-label {
+  color: #62594d;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.zone-setup-dashboard .zone-metric-content .rd-metric-value {
+  margin-top: 4px;
+  color: #312b1e;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -.4px;
+}
+
+.zone-metric-content .rd-metric-value span {
+  color: #7c7164;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.zone-setup-dashboard .zone-metric-content .rd-metric-note {
+  margin-top: 4px;
+  color: #7c7164;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.zone-workspace-grid {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 16px;
+}
+
+.zone-camera-panel,
+.zone-frame-panel {
+  width: 100%;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 3px 12px rgba(23, 23, 23, .045);
+}
+
+.zone-camera-panel {
+  order: 0;
+}
+
+.zone-camera-panel .zone-dashboard-heading {
+  margin-bottom: 16px;
+}
+
+.zone-setup-dashboard .zone-camera-count,
+.zone-setup-dashboard .zone-count-chip {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid #f3d2bf;
+  border-radius: 20px;
+  background: #fff0e5;
+  color: #a94308;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.zone-camera-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  align-items: stretch;
+  gap: 12px;
+}
+
+.zone-setup-dashboard .zone-camera-card {
+  min-width: 0;
+  min-height: 132px;
+  height: 100%;
+  padding: 13px;
+  gap: 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 13px;
+  box-shadow: 0 2px 8px rgba(23, 23, 23, .035);
+}
+
+.zone-setup-dashboard .zone-camera-card:hover {
+  border-color: #e85d04;
+  background: #fffaf6;
+  box-shadow: 0 6px 16px rgba(232, 93, 4, .1);
+}
+
+.zone-setup-dashboard .zone-camera-card.is-selected {
+  border-color: #e85d04;
+  background: #fff7f1;
+  box-shadow: 0 0 0 2px rgba(232, 93, 4, .13);
+}
+
+.zone-setup-dashboard .zone-camera-header {
+  min-width: 0;
+  gap: 9px;
+}
+
+.zone-setup-dashboard .zone-camera-number {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.zone-setup-dashboard .zone-camera-name strong {
+  overflow-wrap: anywhere;
+  color: #312b1e;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.zone-setup-dashboard .zone-camera-id {
+  color: #7c7164;
+  font-size: 11px;
+}
+
+.zone-camera-zones {
+  gap: 6px;
+}
+
+.zone-setup-dashboard .zone-chip {
+  min-height: 23px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+.zone-camera-footer {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  line-height: 1.4;
+}
+
+.zone-setup-dashboard .zone-saved-chip,
+.zone-status-text {
+  font-size: 11px;
+}
+
+.zone-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #6b6256;
+}
+
+.zone-frame-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.zone-frame-panel .zone-dashboard-heading {
+  margin-bottom: 0;
+}
+
+.zone-frame-header {
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.zone-frame-cam {
+  color: #312b1e;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.zone-frame-size {
+  display: inline-block;
+  margin-left: 8px;
+  color: #6b6256;
+  font-size: 11px;
+}
+
+.zone-frame-status {
+  flex-wrap: wrap;
+}
+
+.zone-canvas-wrap {
+  width: 100%;
+  min-width: 0;
+  min-height: 260px;
+  padding: 10px;
+  border: 1px solid #343434;
+  border-radius: 12px;
+  background: #171717;
+}
+
+.zone-canvas-wrap > div {
+  width: 100%;
+  min-width: 0;
+}
+
+.zone-canvas-wrap canvas {
+  max-width: 100%;
+  height: auto;
+}
+
+.zone-canvas-wrap > .zone-empty-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 230px;
+  padding: 24px;
+  color: #e5e7eb;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.zone-canvas-wrap > .zone-empty-frame-error {
+  color: #b00020;
+  background: #fef2f2;
+}
+
+.zone-frame-panel .zone-canvas-wrap > div > div:first-child {
+  margin-bottom: 12px;
+}
+
+.zone-frame-panel .zone-canvas-wrap > div > div:first-child button {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.zone-frame-panel .zone-canvas-wrap > div > div:first-child span {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #3b3b3b;
+  border-radius: 8px;
+  background: #222222;
+  color: #e5e7eb;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.zone-editor-toolbar {
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-color: #e5e7eb;
+  border-radius: 11px;
+  background: #fafafa;
+}
+
+.zone-editor-hint {
+  color: #62594d;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.zone-save-controls {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.zone-setup-dashboard .zone-save-state {
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+}
+
+.zone-list-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.zone-list-panel > .zone-panel-header {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.zone-list-panel > .zone-config-card {
+  min-width: 0;
+  min-height: 72px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+}
+
+.zone-list-panel .zone-config-card-heading {
+  gap: 8px;
+}
+
+.zone-list-panel .zone-config-card-heading input:not([type="color"]) {
+  min-height: 36px;
+  font-size: 12px;
+}
+
+.zone-list-panel .zone-config-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  padding-left: 0;
+  color: #6b6256;
+  font-size: 11px;
+}
+
+.zone-list-panel > .zone-empty {
+  grid-column: 1 / -1;
+}
+
+.zone-setup-dashboard .zone-panel-header h2 {
+  margin: 0;
+  color: #312b1e;
+}
+
+@media (max-width: 760px) {
+  .zone-setup-dashboard {
+    gap: 18px;
+  }
+
+  .zone-setup-dashboard > header {
+    padding: 18px !important;
+  }
+
+  .zone-workspace-grid {
+    gap: 13px;
+  }
+
+  .zone-camera-panel,
+  .zone-frame-panel {
+    padding: 14px;
+  }
+
+  .zone-setup-dashboard .zone-metrics-grid {
+    gap: 11px;
+  }
+
+  .zone-setup-dashboard .zone-metrics-grid .rd-metric {
+    min-height: 144px;
+    padding: 14px;
+  }
+}
+
+@media (max-width: 560px) {
+  .zone-setup-dashboard {
+    gap: 16px;
+  }
+
+  .zone-setup-dashboard > header {
+    padding: 16px !important;
+  }
+
+  .zone-setup-dashboard > header h1 {
+    font-size: 21px !important;
+  }
+
+  .zone-setup-dashboard > header p {
+    font-size: 12px !important;
+  }
+
+  .zone-header-badge {
+    min-height: 32px;
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+
+  .zone-setup-dashboard .zone-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .zone-setup-dashboard .zone-metrics-grid .rd-metric {
+    min-height: 132px;
+  }
+
+  .zone-dashboard-heading {
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .zone-setup-dashboard .zone-heading-copy h2 {
+    font-size: 18px;
+  }
+
+  .zone-setup-dashboard .zone-heading-copy .rd-section-note {
+    font-size: 11px;
+  }
+
+  .zone-camera-panel,
+  .zone-frame-panel {
+    padding: 12px;
+  }
+
+  .zone-camera-grid,
+  .zone-list-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .zone-list-panel {
+    padding: 10px;
+  }
+
+  .zone-list-panel > .zone-panel-header {
+    align-items: flex-start;
+  }
+
+  .zone-frame-header > div:first-child,
+  .zone-frame-status {
+    width: 100%;
+  }
+
+  .zone-save-controls {
+    width: 100%;
+    justify-content: flex-start;
   }
 }

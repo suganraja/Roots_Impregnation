@@ -6,23 +6,47 @@ import numpy as np
 
 from ..core.config import get_settings
 
-EXPECTED_CLASSES = {0: "loaded_basket", 1: "empty_basket"}
+EXPECTED_CLASSES: dict[int, str] = {}
+CLASS_IDS: dict[str, int] = {}
 
 _model = None
 _model_lock = threading.Lock()
 
 
 def get_model():
-    """Load best.pt exactly once and verify the class mapping the whole system relies on."""
+    """Load the shared model once and derive its two basket classes from model metadata."""
     global _model
     with _model_lock:
         if _model is None:
             from ultralytics import YOLO
             s = get_settings()
             m = YOLO(s.model_path)
-            names = {int(k): v for k, v in m.names.items()}
-            if names != EXPECTED_CLASSES:
-                raise RuntimeError(f"Unexpected class mapping in model: {names}; expected {EXPECTED_CLASSES}")
+            metadata = m.names
+            items = metadata.items() if isinstance(metadata, dict) else enumerate(metadata)
+            class_names = {}
+            for class_id, label in items:
+                try:
+                    class_id = int(class_id)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError("Model metadata contains an invalid class ID") from exc
+                normalized = " ".join(
+                    str(label).strip().lower().replace("_", " ").replace("-", " ").split()
+                )
+                if normalized not in {"loaded basket", "unloaded basket"}:
+                    raise RuntimeError(
+                        "Model metadata must contain exactly Loaded Basket and Unloaded Basket"
+                    )
+                class_names[class_id] = normalized.replace(" ", "_")
+            if len(class_names) != 2 or set(class_names.values()) != {
+                "loaded_basket", "unloaded_basket"
+            }:
+                raise RuntimeError(
+                    "Model metadata must contain exactly Loaded Basket and Unloaded Basket"
+                )
+            EXPECTED_CLASSES.clear()
+            EXPECTED_CLASSES.update(class_names)
+            CLASS_IDS.clear()
+            CLASS_IDS.update({name: class_id for class_id, name in class_names.items()})
             _model = m
     return _model
 

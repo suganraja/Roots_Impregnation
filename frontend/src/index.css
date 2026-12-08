@@ -3195,6 +3195,25 @@ body,
   background: var(--live-orange);
 }
 
+.live-monitor-page .live-preview-zones {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  border-radius: 5px;
+  padding: 4px 8px;
+  background: rgba(14, 122, 83, .85);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  border: 1px solid rgba(255,255,255,.35);
+}
+
+.live-zone-overlay-canvas {
+  position: absolute;
+  pointer-events: none;
+}
+
 .live-monitor-page .live-camera-footer {
   display: flex;
   min-height: 39px;

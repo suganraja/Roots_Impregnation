@@ -252,8 +252,10 @@ class CameraStreamSession:
         self._thread: threading.Thread | None = None
         self._sequence = 0
         self._jpeg: bytes | None = None
-        self._width = 0
-        self._height = 0
+        self._width = 0          # encoded/preview frame width (what clients receive)
+        self._height = 0         # encoded/preview frame height
+        self._orig_width = 0     # original camera frame width (pixels of the source)
+        self._orig_height = 0    # original camera frame height
         self._state = "CONNECTING"
         self._error: str | None = None
         self._error_status_code: int | None = None
@@ -310,6 +312,10 @@ class CameraStreamSession:
                     if self._stop.is_set():
                         break
                     capture = self._capture_factory(source)
+                    getter = getattr(capture, "get", None)
+                    if getter:
+                        self._orig_width = int(getter(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                        self._orig_height = int(getter(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
                     last_encoded_at = 0.0
                     frame_interval = 1.0 / settings.camera_preview_fps
 
@@ -383,6 +389,11 @@ class CameraStreamSession:
                 if restart:
                     self._start_locked()
 
+    @property
+    def original_dimensions(self) -> tuple[int, int]:
+        with self._condition:
+            return (self._orig_width or self._width, self._orig_height or self._height)
+
     def status(self) -> dict:
         with self._condition:
             state = self._state
@@ -395,6 +406,7 @@ class CameraStreamSession:
                 if (datetime.utcnow() - last_frame_at).total_seconds() > stale_after:
                     state = "RECONNECTING"
                     error = "No recent frames received"
+            orig_w, orig_h = self.original_dimensions
             return {
                 "camera_id": self.camera_id,
                 "status": state,
@@ -402,6 +414,8 @@ class CameraStreamSession:
                 "last_frame_at": last_frame_at.isoformat(timespec="seconds") if last_frame_at else None,
                 "width": self._width or None,
                 "height": self._height or None,
+                "original_width": orig_w or None,
+                "original_height": orig_h or None,
             }
 
     def snapshot(self, timeout: float) -> tuple[bytes, int, int]:
@@ -422,7 +436,13 @@ class CameraStreamSession:
                         <= get_settings().camera_read_timeout_ms / 1000 + 1
                     )
                     if fresh:
-                        return self._jpeg, self._width, self._height
+                        return (
+                            self._jpeg,
+                            self._width,
+                            self._height,
+                            self._orig_width or self._width,
+                            self._orig_height or self._height,
+                        )
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise HTTPException(

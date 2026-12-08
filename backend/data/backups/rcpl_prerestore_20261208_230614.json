@@ -1,0 +1,8 @@
+{
+  "kind": "prerestore",
+  "created_at": "2026-12-08T17:36:14",
+  "created_by": "t_super",
+  "note": "Automatic rollback point before restoring rcpl_manual_20261208_230614.db",
+  "sha256": "abaf83cef8aa1e175ea114218ab186ae2e7719106b64197ca1da6c470cf62930",
+  "size_bytes": 532480
+}

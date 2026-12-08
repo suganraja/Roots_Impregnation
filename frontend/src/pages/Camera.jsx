@@ -1,10 +1,142 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
-import { api } from '../api.jsx'
+import { api, useLive } from '../api.jsx'
 import Params, { useParams } from '../components/Params.jsx'
 import SessionViewer from '../components/SessionViewer.jsx'
+import LiveZoneOverlay from '../components/LiveZoneOverlay.jsx'
+import GlobalLiveDashboard from '../components/GlobalLiveDashboard.jsx'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
+
+const ZONE_POLL_MS = 5000
+
+/* ---- one camera tile: independent stream + independent zone overlay ---- */
+function CameraTile({ id, index, cam, selected, onSelect, expanded, setExpanded, preview, setPreviewStatuses,
+                      streamVersion, retryPreview, retryAttempts, retryTimers, test, start, activeSession,
+                      tileZones, setTileZones, subscribeZoneConfig }) {
+  const imgRef = useRef(null)
+
+  useEffect(() => {
+    let running = true
+    const poll = async () => {
+      if (!running) return
+      try {
+        const d = await api(`/api/global-live/cameras/${id}/zones`)
+        if (running) setTileZones((prev) => ({ ...prev, [id]: (d.zones || []).filter((z) => z.points && z.points.length >= 3) }))
+      } catch { /* keep previous zones */ }
+    }
+    poll()
+    const t = setInterval(poll, ZONE_POLL_MS)
+    return () => { running = false; clearInterval(t) }
+  }, [id])
+
+  useEffect(() => {
+    return subscribeZoneConfig('zone_config', (m) => {
+      if (m.camera_id === id) {
+        api(`/api/global-live/cameras/${id}/zones`)
+          .then((d) => setTileZones((prev) => ({ ...prev, [id]: (d.zones || []).filter((z) => z.points && z.points.length >= 3) })))
+          .catch(() => {})
+      }
+    })
+  }, [id, subscribeZoneConfig])
+
+  const configured = Boolean(cam?.connection_configured ?? cam?.rtsp_configured)
+  const previewMessage = preview.error || ({
+    CONFIGURED: 'Configuration is saved; waiting for the first live frame.',
+    CONNECTING: 'Opening an independent camera connection...',
+    ONLINE: 'Receiving live frames.',
+    RECONNECTING: 'Connection interrupted; retrying automatically.',
+    OFFLINE: 'No live frames are currently available.',
+    ERROR: 'The camera configuration or stream could not be opened.'
+  }[preview.status] || 'Waiting for camera status.')
+
+  return (
+    <article
+      key={id}
+      className={`live-camera-card${expanded ? ' is-expanded' : ''}`}
+      role={expanded ? 'dialog' : undefined}
+      aria-modal={expanded ? 'true' : undefined}
+      aria-labelledby={expanded ? `live-camera-title-${id}` : undefined}
+    >
+      <button
+        type="button"
+        onClick={() => onSelect(id)}
+        aria-pressed={selected}
+        className={`live-camera-tile ${selected ? 'is-selected' : ''}`}
+      >
+        <div className="live-camera-top">
+          <div className="live-camera-name">
+            <span className="live-camera-number">{String(index + 1).padStart(2, '0')}</span>
+            <span>
+              <strong id={`live-camera-title-${id}`}>{cam?.name || id}</strong>
+              <small>{id}</small>
+            </span>
+          </div>
+          <span className={`live-camera-status is-${preview.status.toLowerCase()}`}>
+            <span className="live-status-dot" />
+            {preview.status}
+          </span>
+        </div>
+
+        <div className="live-camera-preview">
+          {configured ? (
+            <img
+              ref={imgRef}
+              key={`${id}-${streamVersion[id] || 0}`}
+              src={`/api/cameras/${id}/stream`}
+              alt={`${id} live camera preview`}
+              className="live-camera-image"
+              onError={() => retryPreview(id)}
+              onLoad={() => {
+                retryAttempts.current[id] = 0
+                setPreviewStatuses((previous) => ({
+                  ...previous,
+                  [id]: { ...previous[id], camera_id: id, status: 'ONLINE', error: null }
+                }))
+              }}
+            />
+          ) : null}
+
+          <LiveZoneOverlay imageRef={imgRef} zones={tileZones[id] || []} />
+
+          <div
+            className="live-camera-fallback"
+            style={{ display: preview.status === 'ONLINE' ? 'none' : 'flex' }}
+          >
+            <span className="live-camera-placeholder-icon">CAM</span>
+            <strong>{configured ? preview.status : 'Camera offline'}</strong>
+            <small>{previewMessage}</small>
+          </div>
+
+          <span className="live-preview-channel">{id}</span>
+          {selected && <span className="live-preview-selected">SELECTED</span>}
+          {tileZones[id]?.length && (
+            <span className="live-preview-zones">
+              {tileZones[id].map((z) => z.zone_id).join(', ')} saved
+            </span>
+          )}
+        </div>
+
+        <div className="live-camera-footer">
+          <span>{selected ? 'Selected for analysis' : 'Choose this camera'}</span>
+          <span className="live-camera-action">{selected ? 'ACTIVE SELECTION' : 'SELECT CAMERA \u2192'}</span>
+        </div>
+      </button>
+      <button
+        type="button"
+        className="live-camera-expand-button"
+        title={expanded ? 'Close expanded camera view' : 'Expand Camera'}
+        aria-label={expanded ? `Close expanded view for ${cam?.name || id}` : `Expand ${cam?.name || id} camera`}
+        onClick={event => {
+          event.stopPropagation()
+          setExpanded(current => current === id ? null : id)
+        }}
+      >
+        {expanded ? <Minimize2 size={20} aria-hidden="true" /> : <Maximize2 size={20} aria-hidden="true" />}
+      </button>
+    </article>
+  )
+}
 
 export default function Camera() {
   const [cameras, setCameras] = useState([])
@@ -17,9 +149,11 @@ export default function Camera() {
   const [streamVersion, setStreamVersion] = useState({})
   const [expandedCameraId, setExpandedCameraId] = useState(null)
   const [testBusy, setTestBusy] = useState(false)
+  const [tileZones, setTileZones] = useState({})
   const retryTimers = useRef({})
   const retryAttempts = useRef({})
   const cameraIds = cameras.map(camera => camera.id)
+  const { subscribe: subscribeLive } = useLive()
 
   async function loadCameras() {
     const rows = await api('/api/cameras')
@@ -176,8 +310,11 @@ export default function Camera() {
     <div id="rcpl-live-monitor-typography" className="live-monitor-page space-y-5">
       <PageHeader
         title="Live Monitoring"
-        subtitle="View camera live streams, select a camera and start live impregnation analysis."
+        subtitle="View camera live streams, select a camera and start live impregnation analysis. Saved zone polygons are overlaid on each camera&rsquo;s live frame automatically."
       />
+      <a href="#global-live-dashboard" className="btn btn-ghost inline-flex">
+        Open Global LIVE AI dashboard
+      </a>
 
       <div className="live-monitor-summary">
         <div className="live-summary-card">
@@ -203,7 +340,8 @@ export default function Camera() {
         <div className="live-section-heading">
           <div>
             <h2>Camera Monitoring</h2>
-            <p>Select a camera tile to configure or start its analysis.</p>
+            <p>Select a camera tile to configure or start its analysis. Zone polygons saved in Zone Setup
+               are overlaid on the matching live frame for every configured camera.</p>
           </div>
           <span className="live-grid-count">{cameraIds.length} CHANNELS</span>
         </div>
@@ -212,98 +350,35 @@ export default function Camera() {
           {cameraIds.map((id, index) => {
             const cam = cameras.find(c => c.id === id)
             const selected = selectedCam === id
-            const configured = Boolean(cam?.connection_configured ?? cam?.rtsp_configured)
             const preview = previewStatuses[id] || {
-              status: configured ? 'CONFIGURED' : 'OFFLINE',
-              error: configured ? null : 'Camera is not configured'
+              status: Boolean(cam?.connection_configured ?? cam?.rtsp_configured) ? 'CONFIGURED' : 'OFFLINE',
+              error: Boolean(cam?.connection_configured ?? cam?.rtsp_configured) ? null : 'Camera is not configured'
             }
-            const previewMessage = preview.error || ({
-              CONFIGURED: 'Configuration is saved; waiting for the first live frame.',
-              CONNECTING: 'Opening an independent camera connection...',
-              ONLINE: 'Receiving live frames.',
-              RECONNECTING: 'Connection interrupted; retrying automatically.',
-              OFFLINE: 'No live frames are currently available.',
-              ERROR: 'The camera configuration or stream could not be opened.'
-            }[preview.status] || 'Waiting for camera status.')
             const expanded = expandedCameraId === id
 
             return (
-              <article
+              <CameraTile
                 key={id}
-                className={`live-camera-card${expanded ? ' is-expanded' : ''}`}
-                role={expanded ? 'dialog' : undefined}
-                aria-modal={expanded ? 'true' : undefined}
-                aria-labelledby={expanded ? `live-camera-title-${id}` : undefined}
-              >
-                <button
-                  type="button"
-                  onClick={() => setSelectedCam(id)}
-                  aria-pressed={selected}
-                  className={`live-camera-tile ${selected ? 'is-selected' : ''}`}
-                >
-                  <div className="live-camera-top">
-                    <div className="live-camera-name">
-                      <span className="live-camera-number">{String(index + 1).padStart(2, '0')}</span>
-                      <span>
-                        <strong id={`live-camera-title-${id}`}>{cam?.name || id}</strong>
-                        <small>{id}</small>
-                      </span>
-                    </div>
-                    <span className={`live-camera-status is-${preview.status.toLowerCase()}`}>
-                      <span className="live-status-dot" />
-                      {preview.status}
-                    </span>
-                  </div>
-
-                  <div className="live-camera-preview">
-                    {configured ? (
-                      <img
-                        key={`${id}-${streamVersion[id] || 0}`}
-                        src={`/api/cameras/${id}/stream`}
-                        alt={`${id} live camera preview`}
-                        className="live-camera-image"
-                        onError={() => retryPreview(id)}
-                        onLoad={() => {
-                          retryAttempts.current[id] = 0
-                          setPreviewStatuses(previous => ({
-                            ...previous,
-                            [id]: { ...previous[id], camera_id: id, status: 'ONLINE', error: null }
-                          }))
-                        }}
-                      />
-                    ) : null}
-
-                    <div
-                      className="live-camera-fallback"
-                      style={{ display: preview.status === 'ONLINE' ? 'none' : 'flex' }}
-                    >
-                      <span className="live-camera-placeholder-icon">CAM</span>
-                      <strong>{configured ? preview.status : 'Camera offline'}</strong>
-                      <small>{previewMessage}</small>
-                    </div>
-
-                    <span className="live-preview-channel">{id}</span>
-                    {selected && <span className="live-preview-selected">SELECTED</span>}
-                  </div>
-
-                  <div className="live-camera-footer">
-                    <span>{selected ? 'Selected for analysis' : 'Choose this camera'}</span>
-                    <span className="live-camera-action">{selected ? 'ACTIVE SELECTION' : 'SELECT CAMERA \u2192'}</span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  className="live-camera-expand-button"
-                  title={expanded ? 'Close expanded camera view' : 'Expand Camera'}
-                  aria-label={expanded ? `Close expanded view for ${cam?.name || id}` : `Expand ${cam?.name || id} camera`}
-                  onClick={event => {
-                    event.stopPropagation()
-                    setExpandedCameraId(current => current === id ? null : id)
-                  }}
-                >
-                  {expanded ? <Minimize2 size={20} aria-hidden="true" /> : <Maximize2 size={20} aria-hidden="true" />}
-                </button>
-              </article>
+                id={id}
+                tileOrder={index + 1}
+                cam={cam}
+                selected={selected}
+                onSelect={setSelectedCam}
+                expanded={expandedCameraId === id}
+                setExpanded={setExpandedCameraId}
+                preview={preview}
+                setPreviewStatuses={setPreviewStatuses}
+                streamVersion={streamVersion}
+                retryPreview={retryPreview}
+                retryAttempts={retryAttempts}
+                retryTimers={retryTimers}
+                test={test}
+                start={start}
+                activeSession={activeSession}
+                tileZones={tileZones}
+                setTileZones={setTileZones}
+                subscribeZoneConfig={subscribeLive}
+              />
             )
           })}
         </div>
@@ -311,7 +386,8 @@ export default function Camera() {
 
         <p className="live-preview-note">
           Each configured camera uses its own continuous browser-compatible stream. ONLINE is shown only
-          after the backend or browser receives a live frame.
+          after the backend or browser receives a live frame. Zone overlays load from the saved backend
+          configuration and refresh without restarting any camera stream.
         </p>
       </section>
 
@@ -379,9 +455,7 @@ export default function Camera() {
             </Banner>
         }
       </section>
+      <GlobalLiveDashboard />
     </div>
   )
 }
-
-
-

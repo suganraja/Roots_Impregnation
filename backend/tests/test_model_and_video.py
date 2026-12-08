@@ -9,10 +9,12 @@ needs_video = pytest.mark.skipif(not os.path.exists(VIDEO), reason="sample video
 
 
 def test_model_loads_once_and_has_expected_classes():
-    from app.detection.detector import get_model
+    from app.detection.detector import CLASS_IDS, EXPECTED_CLASSES, get_model
     m = get_model()
     assert get_model() is m
-    assert {int(k): v for k, v in m.names.items()} == {0: "loaded_basket", 1: "empty_basket"}
+    assert set(EXPECTED_CLASSES.values()) == {"loaded_basket", "unloaded_basket"}
+    assert set(CLASS_IDS) == {"loaded_basket", "unloaded_basket"}
+    assert all(CLASS_IDS[name] in EXPECTED_CLASSES for name in CLASS_IDS)
 
 
 def _frame(t):
@@ -23,13 +25,13 @@ def _frame(t):
 
 @needs_video
 def test_loaded_basket_detected_on_real_frame():
-    from app.detection.detector import Detector
+    from app.detection.detector import CLASS_IDS, Detector
     b = Detector().detect(_frame(1.0), 0.35, 0.5)
-    assert 0 in [int(c) for c in b.cls]
+    assert CLASS_IDS["loaded_basket"] in [int(c) for c in b.cls]
 
 
 @needs_video
-def test_empty_basket_detected_on_real_frame():
-    from app.detection.detector import Detector
+def test_unloaded_basket_detected_on_real_frame():
+    from app.detection.detector import CLASS_IDS, Detector
     classes = {int(c) for c in Detector().detect(_frame(26.0), 0.35, 0.5).cls}
-    assert 1 in classes
+    assert CLASS_IDS["unloaded_basket"] in classes

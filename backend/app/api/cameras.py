@@ -188,7 +188,7 @@ def camera_snapshot(cid: str):
             raise HTTPException(400, "Camera is not configured")
     settings = get_settings()
     timeout = (3 * settings.camera_open_timeout_ms + settings.camera_read_timeout_ms) / 1000 + 2
-    jpg, width, height = camera_stream_manager.get_or_start(cid).snapshot(timeout)
+    jpg, width, height, orig_width, orig_height = camera_stream_manager.get_or_start(cid).snapshot(timeout)
     return Response(
         jpg,
         media_type="image/jpeg",
@@ -196,7 +196,9 @@ def camera_snapshot(cid: str):
             "Cache-Control": "no-store",
             "X-Frame-Width": str(width),
             "X-Frame-Height": str(height),
-            "Access-Control-Expose-Headers": "X-Frame-Width, X-Frame-Height",
+            "X-Frame-Original-Width": str(orig_width),
+            "X-Frame-Original-Height": str(orig_height),
+            "Access-Control-Expose-Headers": "X-Frame-Width, X-Frame-Height, X-Frame-Original-Width, X-Frame-Original-Height",
         },
     )
 

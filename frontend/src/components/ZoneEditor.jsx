@@ -9,12 +9,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  */
 const HIT = 10
 
-export default function ZoneEditor({ imageUrl, zones, setZones, selected, setSelected, onImageSize }) {
+export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, onImageSize }) {
   const canvasRef = useRef(null)
   const imgRef = useRef(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [drawing, setDrawing] = useState(false)
   const drag = useRef(null)
+  const selected = zones[selectedIndex || 0] || null
 
   // load image
   useEffect(() => {
@@ -51,10 +52,10 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selected, setSel
       g.fillStyle = z.color
       if (closed) g.fill()
       g.globalAlpha = 1
-      g.lineWidth = zi === selected ? 3 : 2
+      g.lineWidth = zi === selectedIndex ? 3 : 2
       g.strokeStyle = z.color
       g.stroke()
-      if (zi === selected) z.points.forEach(([x, y]) => { g.beginPath(); g.arc(x * k, y * k, 5, 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = z.color; g.stroke() })
+      if (zi === selectedIndex) z.points.forEach(([x, y]) => { g.beginPath(); g.arc(x * k, y * k, 5, 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = z.color; g.stroke() })
       const [lx, ly] = z.points.reduce((a, p) => [Math.min(a[0], p[0]), Math.min(a[1], p[1])], [1e9, 1e9])
       g.font = 'bold 14px sans-serif'
       const label = `${z.zone_id} ${z.name}`
@@ -64,7 +65,7 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selected, setSel
       g.fillStyle = '#fff'
       g.fillText(label, lx * k + 5, ly * k - 5)
     })
-  }, [zones, selected, size, drawing])
+  }, [zones, selectedIndex, size, drawing])
 
   useEffect(() => { draw() }, [draw])
   useEffect(() => { const f = () => draw(); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [draw])
@@ -88,17 +89,13 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selected, setSel
     if (!size.w) return
     const p = pos(e), k = scale()
     if (drawing) { update((z) => ({ ...z, points: [...z.points, p] })); return }
-    // vertex of selected zone
-    const z = zones[selected]
-    if (z) {
-      const vi = z.points.findIndex(([x, y]) => Math.hypot((x - p[0]) * k, (y - p[1]) * k) < HIT)
+    // vertex of the selected zone
+    if (selected) {
+      const vi = selected.points.findIndex(([x, y]) => Math.hypot((x - p[0]) * k, (y - p[1]) * k) < HIT)
       if (vi >= 0) { drag.current = { type: 'v', vi }; canvasRef.current.setPointerCapture(e.pointerId); return }
-    }
-    // polygon body (topmost containing zone)
-    for (let i = zones.length - 1; i >= 0; i--) {
-      if (zones[i].points.length >= 3 && inside(p, zones[i].points)) {
-        setSelected(i)
-        drag.current = { type: 'm', last: p, zi: i }
+      // polygon body of the selected zone
+      if (selected.points.length >= 3 && inside(p, selected.points)) {
+        drag.current = { type: 'm', last: p, zi: selectedIndex }
         canvasRef.current.setPointerCapture(e.pointerId)
         return
       }
@@ -119,7 +116,7 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selected, setSel
   const onDbl = (e) => {
     const p = pos(e), k = scale()
     if (drawing) { finish(true); return }
-    const z = zones[selected]
+    const z = selected
     if (!z) return
     const vi = z.points.findIndex(([x, y]) => Math.hypot((x - p[0]) * k, (y - p[1]) * k) < HIT)
     if (vi >= 0 && z.points.length > 3) { update((zz) => ({ ...zz, points: zz.points.filter((_, i) => i !== vi) })); return }
@@ -153,8 +150,8 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selected, setSel
     return { ...z, points: z.points.map(([x, y]) => [cx + (x - cx) * f, cy + (y - cy) * f]) }
   })
   const clear = () => { update((z) => ({ ...z, points: [] })); setDrawing(false) }
-  const z = zones[selected]
-  const ready = size.w > 0
+  const z = selected
+  const ready = Boolean(size.w && z)
 
   return (
     <div>

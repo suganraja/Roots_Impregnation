@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 export async function api(path, opts = {}) {
   const init = { ...opts }
@@ -83,11 +83,26 @@ export function fmtDur(sec) {
   return `${h}:${m}:${String(s % 60).padStart(2, '0')}`
 }
 
-export const ZONE_NAMES = { Z1: 'VIP Tank', Z2: 'Drain Tank 1', Z3: 'Drain Tank 2', Z4: 'Cold Water Tank' }
-export const ZONE_COLORS = { Z1: '#3b82f6', Z2: '#f59e0b', Z3: '#a855f7', Z4: '#06b6d4' }
+export const ZONE_NAMES = {
+  Z1: 'VIP Tank', Z2: 'Drain Tank 1', Z3: 'Drain Tank 2',
+  Z4: 'Cold Water 1', Z5: 'Hot Water 1', Z6: 'Cold Water 2', Z7: 'Hot Water 2',
+}
+export const ZONE_COLORS = {
+  Z1: '#3b82f6', Z2: '#f59e0b', Z3: '#a855f7', Z4: '#06b6d4',
+  Z5: '#ea580c', Z6: '#0891b2', Z7: '#c2410c',
+}
+
+/* Camera -> assigned zones (mirrors the backend ownership map; the API is the source of truth). */
+export const CAMERA_ZONES = {
+  'CAM-01': ['Z1', 'Z2'],
+  'CAM-02': ['Z3'],
+  'CAM-03': ['Z4'],
+  'CAM-04': ['Z5'],
+  'CAM-05': ['Z6', 'Z7'],
+}
 
 /* ---------- live updates over WebSocket (auto-reconnect) ---------- */
-const LiveCtx = createContext({ connected: false, sessions: {} })
+const LiveCtx = createContext({ connected: false, sessions: {}, subscribe: () => () => {} })
 export const useLive = () => useContext(LiveCtx)
 
 export function LiveProvider({ children }) {
@@ -95,6 +110,7 @@ export function LiveProvider({ children }) {
   const [connected, setConnected] = useState(false)
   const [sessions, setSessions] = useState({})
   const ref = useRef(null)
+  const handlers = useRef(new Map())
 
   useEffect(() => {
     let closed = false
@@ -131,6 +147,10 @@ export function LiveProvider({ children }) {
           if (m.type === 'session') {
             setSessions((p) => ({ ...p, [m.session.id]: m.session }))
           }
+          const set = handlers.current.get(m.type)
+          if (set) {
+            for (const handler of set) handler(m)
+          }
         } catch { /* ignore */ }
       }
 
@@ -158,7 +178,21 @@ export function LiveProvider({ children }) {
     }
   }, [user, loading])
 
-  return <LiveCtx.Provider value={{ connected, sessions }}>{children}</LiveCtx.Provider>
+  const subscribe = useCallback((type, handler) => {
+    let set = handlers.current.get(type)
+    if (!set) {
+      set = new Set()
+      handlers.current.set(type, set)
+    }
+    set.add(handler)
+    return () => { set.delete(handler) }
+  }, [])
+
+  return (
+    <LiveCtx.Provider value={{ connected, sessions, subscribe }}>
+      {children}
+    </LiveCtx.Provider>
+  )
 }
 
 export function usePoll(fn, ms, deps = []) {

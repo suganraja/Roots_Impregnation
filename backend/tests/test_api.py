@@ -25,7 +25,133 @@ ZONES = [dict(zone_id=f"Z{i+1}", name=n, process="p", seq=i + 1, color="#123456"
 def test_health_model_and_classes(client):
     h = client.get("/api/health").json()
     assert h["model_loaded"] and h["model_error"] is None
-    assert [h["classes"][str(i)] for i in range(3)] == ["crane_hook", "empty_basket", "loaded_basket"]
+    classes = {
+        " ".join(label.lower().replace("_", " ").replace("-", " ").split())
+        for label in h["classes"].values()
+    }
+    assert classes == {"loaded basket", "unloaded basket"}
+    assert len(h["classes"]) == 2
+
+
+def test_global_live_runtime_report_and_camera_contract(client):
+    expected_columns = [
+        "Batch ID", "Basket ID", "Zone Name", "Last Processed Tank",
+        "Required Process Complete", "Entry", "Exit", "Actual",
+        "Total Duration", "Tracking", "Status",
+    ]
+    report = client.get("/api/global-live/runtime/reports")
+    assert report.status_code == 200
+    assert report.json()["columns"] == expected_columns
+    cameras = client.get("/api/global-live/runtime/cameras")
+    assert cameras.status_code == 200
+    assert [camera["camera_id"] for camera in cameras.json()] == [
+        "CAM-01", "CAM-02", "CAM-03", "CAM-04", "CAM-05",
+    ]
+
+
+def test_global_live_identity_review_api(client):
+    from app.database.global_live_models import GlobalBasket, GlobalIdentityReview
+    from app.database.session import session_scope
+
+    at = datetime.utcnow()
+    with session_scope() as db:
+        basket = GlobalBasket(
+            basket_id="BASKET-API-REVIEW",
+            batch_id="BATCH-API-REVIEW",
+            current_zone="Z1",
+            current_camera_id="CAM-01",
+            status="ACTIVE",
+            tracking_status="LOST",
+            first_seen_at=at,
+            last_seen_at=at,
+            process_state={
+                "basket_no": 1,
+                "visited_zones": ["Z1"],
+                "route": ["Z1"],
+                "required_process_complete": False,
+            },
+        )
+        db.add(basket)
+        db.flush()
+        review = GlobalIdentityReview(
+            review_key="API-IDENTITY-REVIEW-TEST",
+            review_type="IDENTITY_AMBIGUITY",
+            status="PENDING",
+            candidate_basket_ids=[basket.basket_id],
+            reason="Test camera handoff review",
+            evidence={
+                "camera_id": "CAM-01",
+                "tracker": "test-session:1",
+                "zone_id": "Z1",
+                "detection": {"confidence": 0.9},
+            },
+        )
+        db.add(review)
+        db.flush()
+        review_id = review.id
+
+    assert any(row["id"] == review_id for row in client.get(
+        "/api/global-live/runtime/identity-reviews"
+    ).json())
+    assert client.get(
+        f"/api/global-live/runtime/identity-reviews/{review_id}"
+    ).json()["status"] == "PENDING"
+    resolved = client.post(
+        f"/api/global-live/runtime/identity-reviews/{review_id}/confirm",
+        json={"basket_id": "BASKET-API-REVIEW"},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "CONFIRMED"
+
+    with session_scope() as db:
+        rejected_review = GlobalIdentityReview(
+            review_key="API-IDENTITY-REVIEW-REJECT-TEST",
+            review_type="IDENTITY_AMBIGUITY",
+            status="PENDING",
+            candidate_basket_ids=[],
+            reason="Uncertain handoff rejected by operator",
+            evidence={"camera_id": "CAM-02", "tracker": "reject-session:1", "zone_id": "Z3"},
+        )
+        db.add(rejected_review)
+        db.flush()
+        rejected_id = rejected_review.id
+    rejected = client.post(
+        f"/api/global-live/runtime/identity-reviews/{rejected_id}/reject"
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "REJECTED"
+
+
+def test_global_live_zone_availability_is_audited(client):
+    updated = client.put(
+        "/api/global-live/runtime/process/availability/Z4",
+        json={"status": "CLEANING", "reason": "Scheduled maintenance"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "CLEANING"
+    availability = client.get("/api/global-live/runtime/process/availability").json()
+    assert next(row for row in availability if row["zone_id"] == "Z4")["status"] == "CLEANING"
+    history = client.get(
+        "/api/global-live/runtime/process/availability/history"
+    ).json()
+    assert any(row["zone_id"] == "Z4" and row["reason"] == "Scheduled maintenance" for row in history)
+
+
+def test_global_live_websocket_broadcast(client):
+    from app.websocket.hub import hub
+
+    with client.websocket_connect("/ws") as websocket:
+        hub.publish({
+            "type": "global_live",
+            "event": "identity_review",
+            "review_id": 92831,
+        })
+        message = websocket.receive_json()
+    assert message == {
+        "type": "global_live",
+        "event": "identity_review",
+        "review_id": 92831,
+    }
 
 
 def test_zone_save_and_restore(client):

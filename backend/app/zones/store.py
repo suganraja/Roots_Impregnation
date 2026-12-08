@@ -5,12 +5,37 @@ from ..database.session import session_scope
 from .geometry import Zone, ZoneSet
 
 # Default zone *definitions* (name/process/colour). Polygons are always user drawn.
+# Zone set per RCPL Global LIVE camera-zone mapping:
+#   CAM-01: Z1, Z2   |   CAM-02: Z3   |   CAM-03: Z4   |   CAM-04: Z5   |   CAM-05: Z6, Z7
 ZONE_TEMPLATES = [
     dict(zone_id="Z1", name="VIP Tank", process="VIP Process", seq=1, color="#3b82f6"),
     dict(zone_id="Z2", name="Drain Tank 1", process="Draining", seq=2, color="#f59e0b"),
     dict(zone_id="Z3", name="Drain Tank 2", process="Draining", seq=3, color="#a855f7"),
-    dict(zone_id="Z4", name="Cold Water Tank", process="Cold Water Washing", seq=4, color="#06b6d4"),
+    dict(zone_id="Z4", name="Cold Water 1", process="Cold Water Washing", seq=4, color="#06b6d4"),
+    dict(zone_id="Z5", name="Hot Water 1", process="Hot Water Washing", seq=5, color="#ea580c"),
+    dict(zone_id="Z6", name="Cold Water 2", process="Cold Water Washing (standby)", seq=6, color="#0891b2"),
+    dict(zone_id="Z7", name="Hot Water 2", process="Hot Water Washing (standby)", seq=7, color="#c2410c"),
 ]
+
+ZONE_DEFINITIONS = {t["zone_id"]: t for t in ZONE_TEMPLATES}
+
+# Persistent camera-zone ownership (mirrored in the global_live_camera_zone_assignments table).
+# Each camera displays and configures ONLY its assigned zones.
+CAMERA_ZONE_MAP: dict[str, list[str]] = {
+    "CAM-01": ["Z1", "Z2"],
+    "CAM-02": ["Z3"],
+    "CAM-03": ["Z4"],
+    "CAM-04": ["Z5"],
+    "CAM-05": ["Z6", "Z7"],
+}
+
+
+def zones_for_camera(camera_id: str) -> list[str]:
+    return list(CAMERA_ZONE_MAP.get(camera_id, []))
+
+
+def zone_definition(zone_id: str) -> dict | None:
+    return ZONE_DEFINITIONS.get(zone_id)
 
 
 def ensure_camera(camera_id: str, name: str | None = None):

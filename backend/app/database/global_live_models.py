@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from sqlalchemy import (
-    DateTime, Float, ForeignKey, Integer, JSON, String, Text,
+    DateTime, Float, ForeignKey, Integer, JSON, String, Text, Boolean,
     UniqueConstraint, Index
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -100,13 +100,40 @@ class GlobalIdentityReview(Base):
 
 class GlobalLiveZoneConfig(Base):
     """Camera-wise Global LIVE zone polygons (CAM-01 Z1,Z2 / CAM-02 Z3 / CAM-03 Z4 / CAM-04 Z5 / CAM-05 Z6,Z7).
-    Legacy zone_configs (Video Analysis) is NOT touched. Columns match the table already in the DB."""
+
+    Holds the ACTIVE configuration per (camera_id, zone_id) pair only - one row per pair, so there can never be
+    duplicate active configurations. Every save writes a new configuration version (version += 1) and archives the
+    previous row into global_live_zone_config_history before it is replaced. Historical versions are never modified.
+    Legacy zone_configs (Video Analysis) is NOT touched.
+    """
     __tablename__ = "global_live_zone_configs"
     __table_args__ = (UniqueConstraint("camera_id", "zone_id"),)
 
     pk: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id"))
-    zone_id: Mapped[str] = mapped_column(String(20))
+    camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id"), index=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    process: Mapped[str] = mapped_column(String(80), default="")
+    seq: Mapped[int] = mapped_column(Integer)
+    color: Mapped[str] = mapped_column(String(9), default="#22c55e")
+    points: Mapped[list] = mapped_column(JSON)          # [[x, y], ...] in ORIGINAL frame pixels
+    frame_width: Mapped[int] = mapped_column(Integer)   # original frame width in pixels
+    frame_height: Mapped[int] = mapped_column(Integer)  # original frame height in pixels
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class GlobalLiveZoneConfigHistory(Base):
+    """Append-only audit history of every saved Global LIVE zone configuration version.
+    Never modified or deleted after creation - historical visits retain their original configuration version."""
+    __tablename__ = "global_live_zone_config_history"
+
+    pk: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id"), index=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    version: Mapped[int] = mapped_column(Integer, index=True)
     name: Mapped[str] = mapped_column(String(80))
     process: Mapped[str] = mapped_column(String(80), default="")
     seq: Mapped[int] = mapped_column(Integer)
@@ -114,4 +141,52 @@ class GlobalLiveZoneConfig(Base):
     points: Mapped[list] = mapped_column(JSON)
     frame_width: Mapped[int] = mapped_column(Integer)
     frame_height: Mapped[int] = mapped_column(Integer)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)   # when this version was saved
+    archived_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)   # when it was superseded/cleared
+    archived_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    archived_by_username: Mapped[str] = mapped_column(String(80), default="")
+    reason: Mapped[str] = mapped_column(String(20), default="saved")   # saved | replaced | cleared
+    # Append-only audit: no uniqueness on (camera_id, zone_id, version) because one version can be
+    # archived more than once across its save/replace/clear lifecycle.
+
+
+class GlobalLiveCameraZoneAssignment(Base):
+    """Persistent camera-zone ownership. Enforces which zones belong to which camera:
+    CAM-01: Z1, Z2 | CAM-02: Z3 | CAM-03: Z4 | CAM-04: Z5 | CAM-05: Z6, Z7.
+    A zone may be assigned to exactly one camera (UniqueConstraint on zone_id), so zone
+    configurations can never leak between cameras."""
+    __tablename__ = "global_live_camera_zone_assignments"
+
+    pk: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id"), index=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    assigned_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    assigned_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    assigned_by_username: Mapped[str] = mapped_column(String(80), default="")
+    __table_args__ = (
+        UniqueConstraint("camera_id", "zone_id"),
+        UniqueConstraint("zone_id"),
+    )
+
+
+class GlobalLiveZoneAvailability(Base):
+    __tablename__ = "global_live_zone_availability"
+
+    zone_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    updated_by: Mapped[str] = mapped_column(String(80), default="system")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class GlobalLiveZoneAvailabilityHistory(Base):
+    __tablename__ = "global_live_zone_availability_history"
+    __table_args__ = (Index("ix_global_live_availability_zone_time", "zone_id", "updated_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    updated_by: Mapped[str] = mapped_column(String(80), default="system")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

@@ -71,6 +71,19 @@ def _migrate(engine):
                 if column not in camera_cols:
                     c.execute(text(f"ALTER TABLE cameras ADD COLUMN {column} {sql_type}"))
 
+    # Global LIVE zone configs: additive version/activation columns (existing rows keep version 1, active).
+    if "global_live_zone_configs" in tables:
+        glz_cols = {c["name"] for c in insp.get_columns("global_live_zone_configs")}
+        glz_additions = {
+            "version": "INTEGER DEFAULT 1",
+            "is_active": "INTEGER DEFAULT 1",
+            "created_at": "DATETIME",
+        }
+        with engine.begin() as c:
+            for column, sql_type in glz_additions.items():
+                if column not in glz_cols:
+                    c.execute(text(f"ALTER TABLE global_live_zone_configs ADD COLUMN {column} {sql_type}"))
+
     if "batches" not in tables:
         return
     cols = {c["name"] for c in insp.get_columns("batches")}

@@ -1,0 +1,1066 @@
+.zone-setup-page {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  color: #202020;
+}
+
+.zone-setup-page * { box-sizing: border-box; }
+
+.zone-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 350px);
+  gap: 18px;
+  align-items: start;
+}
+
+.zone-frame-panel,
+.zone-config-panel {
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid #e5e7eb;
+  border-radius: 15px;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(23, 23, 23, .035);
+}
+
+.zone-source-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid #eeeeee;
+  border-radius: 11px;
+  background: #fafafa;
+}
+
+.zone-source-toolbar > div { min-width: 150px; }
+
+.zone-source-toolbar label {
+  display: block;
+  margin-bottom: 6px;
+  color: #555555;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.zone-source-toolbar select,
+.zone-source-toolbar input[type="number"] {
+  min-height: 40px;
+  font-size: 13px;
+}
+
+.zone-source-toolbar button,
+.zone-source-toolbar > label.btn {
+  min-height: 40px;
+  font-size: 12px;
+}
+
+.zone-source-toolbar > span {
+  color: #666666;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.zone-side-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.zone-config-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.zone-eyebrow {
+  display: block;
+  margin-bottom: 5px;
+  color: #e85d04;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
+.zone-config-heading h2 {
+  margin: 0;
+  color: #171717;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.zone-config-heading p {
+  margin: 5px 0 0;
+  color: #737373;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.zone-count-chip {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid #f3d2bf;
+  border-radius: 20px;
+  background: #fff7f1;
+  color: #a94308;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.zone-config-card {
+  margin-bottom: 10px;
+  padding: 13px;
+  border: 1px solid #e8e8e8;
+  border-radius: 11px;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease, box-shadow .18s ease;
+}
+
+.zone-config-card:hover {
+  border-color: #efb18c;
+  background: #fffaf6;
+}
+
+.zone-config-card.zone-config-selected {
+  border-color: #e85d04;
+  background: #fff7f1;
+  box-shadow: 0 0 0 1px rgba(232, 93, 4, .08);
+}
+
+.zone-config-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.zone-config-card-heading input[type="color"] {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid #dddddd;
+  border-radius: 7px;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+.zone-config-card-heading input:not([type="color"]) {
+  min-width: 0;
+  min-height: 38px;
+  font-size: 13px;
+}
+
+.zone-config-card-heading span {
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #171717;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.zone-config-meta {
+  margin-top: 9px;
+  color: #666666;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.zone-save-button {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.zone-config-panel > .text-xs {
+  margin-top: 10px;
+  color: #666666;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Polygon editor - existing ZoneEditor markup, no logic changes */
+.zone-frame-panel > div > div:last-child {
+  overflow: hidden;
+  border: 1px solid #343434;
+  border-radius: 11px;
+  background: #171717;
+}
+
+.zone-frame-panel canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+}
+
+.zone-frame-panel canvas + div { color: #ffffff; }
+
+.zone-setup-page button {
+  transition: background-color .18s ease, border-color .18s ease, transform .18s ease;
+}
+
+.zone-setup-page button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+@media (max-width: 1050px) {
+  .zone-workspace-grid {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 12px;
+  }
+  .zone-frame-panel,
+  .zone-config-panel { padding: 14px; }
+}
+
+@media (max-width: 760px) {
+  .zone-workspace-grid { grid-template-columns: 1fr; }
+  .zone-source-toolbar { align-items: stretch; }
+  .zone-source-toolbar > div { flex: 1 1 100%; }
+  .zone-source-toolbar button,
+  .zone-source-toolbar > label.btn { justify-content: center; }
+}
+
+/* RCPL ZONE SETUP ALIGNMENT REFINEMENT 20261202 */
+
+.zone-setup-page {
+  gap: 15px;
+  min-width: 0;
+}
+
+.zone-workspace-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 360px);
+  gap: 16px;
+  align-items: start;
+}
+
+.zone-frame-panel,
+.zone-config-panel {
+  padding: 18px;
+  border-radius: 14px;
+}
+
+.zone-frame-panel {
+  min-width: 0;
+}
+
+.zone-source-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  padding: 15px;
+  margin-bottom: 15px;
+}
+
+.zone-source-toolbar > div {
+  flex: 1 1 190px;
+  min-width: 0;
+}
+
+.zone-source-toolbar select,
+.zone-source-toolbar input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+}
+
+.zone-source-toolbar button,
+.zone-source-toolbar > label.btn {
+  flex: 0 0 auto;
+  min-height: 42px;
+  padding-left: 15px;
+  padding-right: 15px;
+  white-space: nowrap;
+}
+
+.zone-config-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.zone-config-heading {
+  align-items: center;
+  margin-bottom: 15px;
+}
+
+.zone-config-heading h2 {
+  line-height: 1.3;
+}
+
+.zone-config-heading p {
+  max-width: 250px;
+}
+
+.zone-count-chip {
+  white-space: nowrap;
+}
+
+.zone-config-card {
+  min-height: 78px;
+  margin-bottom: 10px;
+  padding: 13px 14px;
+}
+
+.zone-config-card-heading {
+  display: grid;
+  grid-template-columns: 32px auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.zone-config-card-heading input[type="color"] {
+  width: 32px;
+  height: 32px;
+}
+
+.zone-config-card-heading span {
+  justify-self: start;
+}
+
+.zone-config-card-heading input:not([type="color"]) {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+}
+
+.zone-config-meta {
+  margin-top: 8px;
+  padding-left: 42px;
+}
+
+.zone-save-button {
+  min-height: 46px;
+  margin-top: 6px;
+}
+
+.zone-frame-panel > div > div:last-child {
+  width: 100%;
+  min-width: 0;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zone-frame-panel canvas {
+  max-width: 100%;
+  height: auto;
+}
+
+@media (max-width: 1100px) {
+  .zone-workspace-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(290px, 320px);
+    gap: 12px;
+  }
+
+  .zone-frame-panel,
+  .zone-config-panel {
+    padding: 14px;
+  }
+
+  .zone-source-toolbar {
+    gap: 10px;
+    padding: 12px;
+  }
+}
+
+@media (max-width: 800px) {
+  .zone-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .zone-side-panel {
+    width: 100%;
+  }
+
+  .zone-config-heading p {
+    max-width: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .zone-frame-panel,
+  .zone-config-panel {
+    padding: 11px;
+  }
+
+  .zone-source-toolbar > div {
+    flex: 1 1 100%;
+  }
+
+  .zone-source-toolbar button,
+  .zone-source-toolbar > label.btn {
+    flex: 1 1 calc(50% - 6px);
+    justify-content: center;
+  }
+
+  .zone-config-card {
+    padding: 11px;
+  }
+
+  .zone-config-card-heading {
+    gap: 7px;
+  }
+}
+
+/* RCPL ZONE SETUP TOOLBAR TEXT ALIGNMENT 20261202 */
+
+/* Uploaded video, live camera and image source controls */
+.zone-source-toolbar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.5fr) minmax(110px, .55fr) repeat(2, max-content);
+  align-items: end;
+  gap: 12px;
+}
+
+.zone-source-toolbar > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: 6px;
+}
+
+.zone-source-toolbar > div label {
+  min-height: 18px;
+  margin: 0;
+  line-height: 18px;
+}
+
+.zone-source-toolbar select,
+.zone-source-toolbar input[type="number"] {
+  width: 100%;
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+}
+
+.zone-source-toolbar button,
+.zone-source-toolbar > label.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: end;
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.zone-source-toolbar > span {
+  grid-column: 1 / -1;
+  display: block;
+  margin: 0;
+  padding-top: 2px;
+  line-height: 18px;
+}
+
+/* Polygon editor toolbar */
+.zone-frame-panel > div > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 13px;
+}
+
+.zone-frame-panel > div > div:first-child button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  height: 38px;
+  margin: 0;
+  padding: 0 14px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.zone-frame-panel > div > div:first-child span {
+  flex: 1 1 100%;
+  display: block;
+  margin: 3px 0 0;
+  padding: 9px 12px;
+  border: 1px solid #eeeeee;
+  border-radius: 8px;
+  background: #fafafa;
+  color: #555555;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: normal;
+}
+
+/* Empty canvas message */
+.zone-frame-panel > div > div:last-child > div {
+  width: 100%;
+  padding: 28px 20px;
+  text-align: center;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+/* Smaller screens */
+@media (max-width: 900px) {
+  .zone-source-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(100px, .5fr);
+  }
+
+  .zone-source-toolbar button,
+  .zone-source-toolbar > label.btn {
+    width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  .zone-source-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .zone-source-toolbar > span {
+    grid-column: 1;
+  }
+
+  .zone-frame-panel > div > div:first-child button {
+    flex: 1 1 calc(50% - 9px);
+  }
+}
+/* RCPL ZONE SETUP EMPTY STATE CENTER AND SOURCE CONTROL ALIGNMENT 20261202 */
+
+/* Keep Live Camera and Image File controls aligned with the video selector */
+.zone-source-toolbar > button,
+.zone-source-toolbar > label.btn {
+  align-self: end;
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+  transform: translateY(-6px);
+}
+
+/* Keep source selector controls consistent */
+.zone-source-toolbar select {
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+}
+
+/* Preview box becomes the positioning reference for the empty message */
+.zone-frame-panel > div > div:last-child {
+  position: relative;
+  min-height: 320px;
+}
+
+/* Center the Load a frame message horizontally and vertically */
+.zone-frame-panel > div > div:last-child > div:first-child {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 24px;
+  margin: 0;
+  text-align: center;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+/* RCPL ZONE SETUP THREE CONTROLS SAME BASELINE 20261202 */
+
+/* Align video selector and both source buttons on one horizontal baseline */
+.zone-source-toolbar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.5fr) minmax(110px, .55fr) max-content max-content;
+  align-items: end;
+  column-gap: 12px;
+  row-gap: 12px;
+}
+
+.zone-source-toolbar > div {
+  align-self: end;
+  min-width: 0;
+}
+
+.zone-source-toolbar > div label {
+  display: block;
+  min-height: 18px;
+  line-height: 18px;
+  margin: 0 0 6px;
+}
+
+.zone-source-toolbar select,
+.zone-source-toolbar input[type="number"],
+.zone-source-toolbar > button,
+.zone-source-toolbar > label.btn {
+  box-sizing: border-box;
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+  transform: none;
+  align-self: end;
+}
+
+.zone-source-toolbar > button,
+.zone-source-toolbar > label.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .zone-source-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(100px, .5fr);
+  }
+}
+
+@media (max-width: 520px) {
+  .zone-source-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* RCPL ZONE SETUP THREE SEPARATE SOURCE BOXES 20261202 */
+
+/* Three independent boxes in one horizontal row */
+.zone-setup-page .zone-source-toolbar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 12px;
+}
+
+/* Each control gets its own visible box */
+.zone-setup-page .zone-source-card {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 86px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+/* Fixed first-row positions */
+.zone-setup-page .zone-source-video {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.zone-setup-page .zone-source-live {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.zone-setup-page .zone-source-image {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+/* Video selector fills its separate box */
+.zone-setup-page .zone-source-video select {
+  width: 100%;
+  height: 42px;
+  min-height: 42px;
+  box-sizing: border-box;
+  margin: 0;
+}
+
+/* Live camera and image upload buttons */
+.zone-setup-page .zone-source-live button,
+.zone-setup-page .zone-source-image label.btn {
+  width: 100%;
+  min-height: 42px;
+  height: 42px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0 10px;
+  white-space: nowrap;
+  transform: none;
+}
+
+/* Time field appears below the three boxes */
+.zone-setup-page .zone-source-time {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+}
+
+.zone-setup-page .zone-source-time input {
+  width: 100%;
+  max-width: 180px;
+  height: 42px;
+  box-sizing: border-box;
+}
+
+/* Resolution occupies its own full-width line */
+.zone-setup-page .zone-source-toolbar > span {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+/* Responsive layout */
+@media (max-width: 650px) {
+  .zone-setup-page .zone-source-toolbar {
+    grid-template-columns: 1fr;
+  }
+
+  .zone-setup-page .zone-source-video,
+  .zone-setup-page .zone-source-live,
+  .zone-setup-page .zone-source-image,
+  .zone-setup-page .zone-source-time,
+  .zone-setup-page .zone-source-toolbar > span {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+
+/* RCPL ZONE SETUP EXACT EQUAL SOURCE BOX DIMENSIONS 20261202 */
+
+/* Three equal-width columns with identical fixed-height boxes */
+.zone-setup-page .zone-source-toolbar {
+  display: grid !important;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  grid-template-rows: 112px auto;
+  align-items: stretch;
+  gap: 12px;
+}
+
+/* All three source boxes have exactly the same dimensions */
+.zone-setup-page .zone-source-toolbar > .zone-source-card {
+  width: 100%;
+  height: 112px !important;
+  min-height: 112px !important;
+  max-height: 112px !important;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 8px;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+/* Video label and dropdown */
+.zone-setup-page .zone-source-video label {
+  display: block;
+  width: 100%;
+  height: 18px;
+  min-height: 18px;
+  margin: 0;
+  line-height: 18px;
+}
+
+.zone-setup-page .zone-source-video select {
+  display: block;
+  width: 100%;
+  height: 42px !important;
+  min-height: 42px !important;
+  box-sizing: border-box;
+  margin: 0;
+}
+
+/* Live camera button */
+.zone-setup-page .zone-source-live button,
+.zone-setup-page .zone-source-image label.btn {
+  display: flex;
+  width: 100%;
+  height: 42px !important;
+  min-height: 42px !important;
+  max-height: 42px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0 8px;
+  line-height: 1.2;
+  white-space: nowrap;
+  transform: none;
+}
+
+/* Keep time and resolution outside the three equal boxes */
+.zone-setup-page .zone-source-time {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+}
+
+.zone-setup-page .zone-source-toolbar > span {
+  grid-column: 1 / -1;
+  grid-row: auto;
+}
+
+/* Stack only on narrow mobile screens */
+@media (max-width: 650px) {
+  .zone-setup-page .zone-source-toolbar {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: auto;
+  }
+
+  .zone-setup-page .zone-source-toolbar > .zone-source-card {
+    height: 112px !important;
+    min-height: 112px !important;
+    max-height: 112px !important;
+  }
+
+  .zone-setup-page .zone-source-video,
+  .zone-setup-page .zone-source-live,
+  .zone-setup-page .zone-source-image,
+  .zone-setup-page .zone-source-time,
+  .zone-setup-page .zone-source-toolbar > span {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+
+/* RCPL ZONE SOURCE ORANGE COLOR AND ANIMATION 20261202 */
+
+/* Three source cards - RCPL orange, white and black theme */
+.zone-setup-page .zone-source-toolbar > .zone-source-card {
+  border: 1px solid #f2b58f !important;
+  border-radius: 10px;
+  background: #ffffff !important;
+  box-shadow: 0 2px 7px rgba(49, 43, 30, 0.05);
+  transition:
+    border-color .22s ease,
+    background-color .22s ease,
+    box-shadow .22s ease,
+    transform .22s ease;
+}
+
+/* Smooth orange hover animation */
+.zone-setup-page .zone-source-toolbar > .zone-source-card:hover {
+  border-color: #e85d04 !important;
+  background: #fff8f2 !important;
+  box-shadow: 0 7px 18px rgba(232, 93, 4, 0.13);
+  transform: translateY(-2px);
+}
+
+/* Highlight the selected/focused control */
+.zone-setup-page .zone-source-toolbar > .zone-source-card:focus-within {
+  border-color: #e85d04 !important;
+  box-shadow: 0 0 0 3px rgba(232, 93, 4, 0.13);
+}
+
+/* Video label */
+.zone-setup-page .zone-source-video > label {
+  color: #312b1e;
+  font-weight: 600;
+}
+
+/* Video dropdown */
+.zone-setup-page .zone-source-video select {
+  border: 1px solid #e5e7eb;
+  background-color: #ffffff;
+  color: #202020;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+
+.zone-setup-page .zone-source-video select:hover {
+  border-color: #e85d04;
+}
+
+.zone-setup-page .zone-source-video select:focus {
+  outline: none;
+  border-color: #e85d04;
+  box-shadow: 0 0 0 3px rgba(232, 93, 4, 0.12);
+}
+
+/* Live camera and image upload buttons */
+.zone-setup-page .zone-source-live button,
+.zone-setup-page .zone-source-image label.btn {
+  border: 1px solid #e85d04 !important;
+  border-radius: 7px;
+  background: #fff0e5 !important;
+  color: #c94b00 !important;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color .2s ease,
+    background-color .2s ease,
+    border-color .2s ease,
+    box-shadow .2s ease,
+    transform .2s ease;
+}
+
+/* Orange hover */
+.zone-setup-page .zone-source-live button:hover,
+.zone-setup-page .zone-source-image label.btn:hover {
+  border-color: #c94b00 !important;
+  background: #e85d04 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 12px rgba(232, 93, 4, 0.2);
+  transform: translateY(-1px);
+}
+
+/* Press feedback */
+.zone-setup-page .zone-source-live button:active,
+.zone-setup-page .zone-source-image label.btn:active {
+  background: #c94b00 !important;
+  transform: scale(.98);
+}
+
+/* Keyboard accessibility */
+.zone-setup-page .zone-source-live button:focus-visible,
+.zone-setup-page .zone-source-image label.btn:focus-within {
+  outline: 3px solid rgba(232, 93, 4, 0.25);
+  outline-offset: 2px;
+}
+
+/* Respect reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  .zone-setup-page .zone-source-toolbar > .zone-source-card,
+  .zone-setup-page .zone-source-live button,
+  .zone-setup-page .zone-source-image label.btn,
+  .zone-setup-page .zone-source-video select {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* RCPL ZONE TIME INPUT FINAL ALIGNMENT 20261202 */
+
+/* Time control aligned below the three source boxes */
+.zone-setup-page .zone-source-time {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: auto minmax(220px, 260px);
+  align-items: center;
+  justify-content: start;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid #f2b58f;
+  border-radius: 9px;
+  background: #ffffff;
+}
+
+.zone-setup-page .zone-source-time label {
+  display: block;
+  margin: 0;
+  color: #312b1e;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.zone-setup-page .zone-source-time input[type="number"] {
+  display: block;
+  width: 260px !important;
+  max-width: 100%;
+  height: 42px;
+  min-height: 42px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #202020;
+  font-size: 14px;
+}
+
+.zone-setup-page .zone-source-time input[type="number"]:focus {
+  outline: none;
+  border-color: #e85d04;
+  box-shadow: 0 0 0 3px rgba(232, 93, 4, .12);
+}
+
+.zone-setup-page .zone-source-time:focus-within {
+  border-color: #e85d04;
+  box-shadow: 0 0 0 2px rgba(232, 93, 4, .08);
+}
+
+@media (max-width: 520px) {
+  .zone-setup-page .zone-source-time {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .zone-setup-page .zone-source-time input[type="number"] {
+    width: 100% !important;
+  }
+}
+
+/* RCPL ZONE PROCESS INFO CARD ORANGE DESIGN 20261202 */
+.zone-setup-page .zone-process-info-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 16px;
+  padding: 16px 18px;
+  border: 1px solid #f2c19f;
+  border-left: 4px solid #e85d04;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #312b1e;
+  box-shadow: 0 2px 8px rgba(49, 43, 30, .05);
+  transition: border-color .22s ease, background-color .22s ease, box-shadow .22s ease, transform .22s ease;
+}
+.zone-setup-page .zone-process-info-card:hover {
+  border-color: #e85d04;
+  background: #fffaf6;
+  box-shadow: 0 6px 16px rgba(232, 93, 4, .10);
+  transform: translateY(-1px);
+}
+.zone-setup-page .zone-process-info-icon {
+  display: inline-flex;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #fff0e5;
+  color: #c94b00;
+  font-size: 15px;
+  font-weight: 800;
+}
+.zone-setup-page .zone-process-info-card p {
+  margin: 2px 0 0;
+  color: #312b1e;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  .zone-setup-page .zone-process-info-card {
+    transition: none;
+  }
+}
