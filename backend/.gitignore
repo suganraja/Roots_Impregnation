@@ -16,8 +16,7 @@ htmlcov/
 
 
 # Private model weights
-models/*.pt
-models/*.onnx
+
 
 # Temporary files and logs
 *.log
