@@ -418,7 +418,7 @@ class CameraStreamSession:
                 "original_height": orig_h or None,
             }
 
-    def snapshot(self, timeout: float) -> tuple[bytes, int, int]:
+    def snapshot(self, timeout: float) -> tuple[bytes, int, int, int, int]:
         self.acquire()
         deadline = time.monotonic() + timeout
         try:

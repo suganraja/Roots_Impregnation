@@ -33,6 +33,24 @@ def test_health_model_and_classes(client):
     assert len(h["classes"]) == 2
 
 
+def test_legacy_review_records_complete_after_the_four_video_analysis_zones():
+    from types import SimpleNamespace
+    from app.batch_manager.queries import _effective_status
+
+    completed_at = datetime(2026, 11, 20, 10, 0, 0)
+    visits = [
+        SimpleNamespace(zone_id=f"Z{number}", visit_no=1, id=number, exit_at=completed_at)
+        for number in range(1, 5)
+    ]
+    legacy_batch = SimpleNamespace(
+        status="NEEDS_REVIEW",
+        process_end_at=completed_at,
+        visits=visits,
+    )
+
+    assert _effective_status(legacy_batch) == "COMPLETED"
+
+
 def test_global_live_runtime_report_and_camera_contract(client):
     expected_columns = [
         "Batch ID", "Basket ID", "Zone Name", "Last Processed Tank",
@@ -210,6 +228,7 @@ def test_batches_persist_and_excel_export(client):
     assert [r["zone_name"] for r in rep["rows"]] == ["VIP Tank", "Drain Tank 1", "Drain Tank 2", "Cold Water Tank"]
     assert all(r["basket_id"] == rows[0]["basket_id"] and r["batch_id"] == rows[0]["batch_id"] and r["exit_at"] for r in rep["rows"])
     assert rep["batches"][0]["batch_id"] == rows[0]["batch_id"] and rep["batches"][0]["status"] == "COMPLETED"
+    assert rep["batches"][0]["reached_final_tank_count"] == 1
     x = client.get("/api/export/excel?date_from=2026-11-20&date_to=2026-11-20")
     wb = load_workbook(io.BytesIO(x.content))
     assert wb.sheetnames == ["Report", "Batch Summary", "Event History"]

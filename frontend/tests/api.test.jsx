@@ -17,11 +17,12 @@ describe('api helper', () => {
     await expect(api('/api/auth/login', { json: { username: 'operator' } }))
       .resolves.toEqual({ authenticated: true })
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/auth/login', {
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/login', expect.objectContaining({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'operator' }),
-    })
+      signal: expect.any(AbortSignal),
+    }))
   })
 
   it('preserves the server error message and status', async () => {
@@ -36,6 +37,15 @@ describe('api helper', () => {
       message: 'Invalid username or password',
       status: 401,
     })
+  })
+
+  it('aborts a request that exceeds its timeout and reports a useful error', async () => {
+    vi.stubGlobal('fetch', vi.fn((_, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+    })))
+
+    await expect(api('/api/slow', { timeoutMs: 5 }))
+      .rejects.toThrow('Request timed out after 5 ms')
   })
 })
 

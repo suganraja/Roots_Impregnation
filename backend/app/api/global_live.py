@@ -79,7 +79,9 @@ def global_live_camera_frame(camera_id: str, user=Depends(get_current_user)):
     """Secure live frame (JPEG) from the backend camera configuration. Credentials never leave the backend."""
     settings = get_settings()
     timeout = (3 * settings.camera_open_timeout_ms + settings.camera_read_timeout_ms) / 1000 + 2
-    jpeg, width, height = camera_stream_manager.get_or_start(camera_id).snapshot(timeout)
+    jpeg, width, height, original_width, original_height = (
+        camera_stream_manager.get_or_start(camera_id).snapshot(timeout)
+    )
     return Response(
         jpeg,
         media_type="image/jpeg",
@@ -87,7 +89,12 @@ def global_live_camera_frame(camera_id: str, user=Depends(get_current_user)):
             "Cache-Control": "no-store",
             "X-Frame-Width": str(width),
             "X-Frame-Height": str(height),
-            "Access-Control-Expose-Headers": "X-Frame-Width, X-Frame-Height",
+            "X-Frame-Original-Width": str(original_width),
+            "X-Frame-Original-Height": str(original_height),
+            "Access-Control-Expose-Headers": (
+                "X-Frame-Width, X-Frame-Height, "
+                "X-Frame-Original-Width, X-Frame-Original-Height"
+            ),
         },
     )
 

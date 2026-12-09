@@ -91,7 +91,7 @@ export function useToast() {
 
 /* ---- Small helpers ---- */
 export const fmtSec = (s) => {
-  if (s === null || s === undefined) return 'â€”'
+  if (s === null || s === undefined) return '—'
   const n = Math.round(s)
   return `${String(Math.floor(n / 3600)).padStart(2, '0')}:${String(Math.floor((n % 3600) / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`
 }

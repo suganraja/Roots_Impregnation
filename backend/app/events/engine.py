@@ -34,7 +34,7 @@ import numpy as np
 from ..tracking.association import association_score, distance, iou
 
 ACTIVE, COMPLETED, INCOMPLETE = "ACTIVE", "COMPLETED", "INCOMPLETE"
-LOADED, EMPTY, HOOK = "loaded_basket", "empty_basket", "crane_hook"
+LOADED, EMPTY = "loaded_basket", "unloaded_basket"
 
 
 @dataclass

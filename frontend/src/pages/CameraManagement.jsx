@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
-import { api } from '../api.jsx'
+import { api, CAMERA_REQUEST_TIMEOUT_MS } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
 import './CameraManagement.css'
@@ -203,7 +203,10 @@ export default function CameraManagement() {
     }))
 
     try {
-      const result = await api(`/api/cameras/${id}/test`, { method: 'POST' })
+      const result = await api(`/api/cameras/${id}/test`, {
+        method: 'POST',
+        timeoutMs: CAMERA_REQUEST_TIMEOUT_MS,
+      })
       setTestResults(old => ({
         ...old,
         [id]: {

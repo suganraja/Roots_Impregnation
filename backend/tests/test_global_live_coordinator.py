@@ -115,7 +115,7 @@ def test_new_z1_batch_does_not_reuse_an_existing_batch_slot(isolated_store):
         at + timedelta(seconds=1),
         {"session-a:1", "session-a:2"},
     )
-    with isolated_store() as db:
+    with isolated_store.begin() as db:
         second = db.scalar(select(GlobalBasket).where(GlobalBasket.basket_id == "BASKET-002"))
         second.current_zone = "Z2"
 
@@ -144,6 +144,7 @@ def test_lifo_and_alternative_process_routes(isolated_store):
         "Z6": {"status": "AVAILABLE"},
         "Z7": {"status": "AVAILABLE"},
     }
+    coordinator._availability_loaded = True
     at = datetime.utcnow()
     with isolated_store() as db:
         first = _basket(1, "Z1", ["Z1"], at)
@@ -201,7 +202,7 @@ def test_zone_availability_persists_across_coordinator_restart(isolated_store, m
 def test_process_completion_requires_all_configured_stages(isolated_store):
     coordinator = GlobalLiveCoordinator()
     at = datetime.utcnow()
-    with isolated_store() as db:
+    with isolated_store.begin() as db:
         complete = _basket(1, "Z5", ["Z1", "Z3", "Z4", "Z5"], at)
         incomplete = _basket(2, "Z5", ["Z1", "Z3", "Z5"], at)
         db.add_all([complete, incomplete])

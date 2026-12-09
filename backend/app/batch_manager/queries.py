@@ -8,6 +8,9 @@ from ..database.models import Batch
 from ..reports.rows import tracking_text
 from ..zones.store import ZONE_TEMPLATES
 
+LEGACY_PROCESS_ZONE_IDS = ("Z1", "Z2", "Z3", "Z4")
+LEGACY_ZONE_NAME_OVERRIDES = {"Z4": "Cold Water Tank"}
+
 
 def _iso(d):
     return d.isoformat(sep=" ", timespec="seconds") if d else None
@@ -25,15 +28,17 @@ def _effective_status(b: Batch) -> str:
         first_visits.setdefault(visit.zone_id, visit)
 
     complete = all(
-        first_visits.get(zone["zone_id"]) is not None
-        and first_visits[zone["zone_id"]].exit_at is not None
-        for zone in ZONE_TEMPLATES
+        first_visits.get(zone_id) is not None
+        and first_visits[zone_id].exit_at is not None
+        for zone_id in LEGACY_PROCESS_ZONE_IDS
     )
     return "COMPLETED" if complete else "INCOMPLETE"
 
 
 def serialize(b: Batch, zone_names: dict | None = None, now: datetime | None = None, detail: bool = False) -> dict:
-    zone_names = zone_names or {t["zone_id"]: t["name"] for t in ZONE_TEMPLATES}
+    if zone_names is None:
+        zone_names = {t["zone_id"]: t["name"] for t in ZONE_TEMPLATES}
+        zone_names.update(LEGACY_ZONE_NAME_OVERRIDES)
     zones = {}
     for v in b.visits:
         z = zones.setdefault(v.zone_id, dict(entry_at=None, exit_at=None, duration_s=None, visits=0))
@@ -49,7 +54,7 @@ def serialize(b: Batch, zone_names: dict | None = None, now: datetime | None = N
     if total is None and b.process_start_at and now and b.process_end_at is None:
         total = max(0.0, (now - b.process_start_at).total_seconds())
     finished = b.process_end_at is not None
-    final_zone_id = ZONE_TEMPLATES[-1]["zone_id"]
+    final_zone_id = LEGACY_PROCESS_ZONE_IDS[-1]
     last_visit = max(b.visits, key=lambda v: (v.entry_at, v.visit_no or 0), default=None)
     last_processed_zone = last_visit.zone_id if last_visit else None
     reached_final_tank = any(v.zone_id == final_zone_id for v in b.visits)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../api.jsx'
+import { api, CAMERA_REQUEST_TIMEOUT_MS } from '../api.jsx'
 import ZoneEditor from '../components/ZoneEditor.jsx'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader, useToast } from '../components/common.jsx'
@@ -49,7 +49,7 @@ export default function ZoneSetup() {
     try {
       const rows = await api('/api/global-live/cameras')
       setCameras(rows)
-      if (rows.length && !selectedCameraId) setSelectedCameraId(rows[0].camera_id)
+      if (rows.length) setSelectedCameraId(current => current || rows[0].camera_id)
     } catch (e) {
       setStatus({ kind: 'error', text: `Could not load cameras: ${e.message}` })
     }
@@ -125,7 +125,9 @@ export default function ZoneSetup() {
   const loadFrame = useCallback(async (cid) => {
     setFrame({ imageUrl: null, encW: 0, encH: 0, origW: 0, origH: 0, status: 'loading', error: null })
     try {
-      const r = await api(`/api/cameras/${cid}/snapshot?_=${Date.now()}`)
+      const r = await api(`/api/cameras/${cid}/snapshot?_=${Date.now()}`, {
+        timeoutMs: CAMERA_REQUEST_TIMEOUT_MS,
+      })
       const blob = await r.blob()
       const imageUrl = URL.createObjectURL(blob)
       const encW = Number(r.headers.get('X-Frame-Width') || 0)
@@ -175,6 +177,12 @@ export default function ZoneSetup() {
 
     await loadFrame(cid)
   }, [cameras, loadFrame])
+
+  useEffect(() => {
+    if (selectedCameraId && !draftRef.current[selectedCameraId]) {
+      selectCamera(selectedCameraId)
+    }
+  }, [selectedCameraId, selectCamera])
 
   /* ---------- derived ---------- */
   const currentDraft = useMemo(() => {

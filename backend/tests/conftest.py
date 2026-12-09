@@ -5,6 +5,7 @@ sys.path.insert(0, BACKEND_DIR)
 _tmp = tempfile.mkdtemp(prefix="rcpl_test_")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["DATA_DIR"] = _tmp
+os.environ["BACKUP_DIR"] = os.path.join(_tmp, "backups")
 os.environ["ALLOW_CREATE_DB"] = "true"      # test temp DB fresh-a create aaganum
 os.environ["MAX_UPLOAD_BYTES"] = str(2 * 1024 ** 3)
 os.environ["AUTH_SECRET_KEY"] = "test-secret-key-for-pytest-only-0123456789abcdef"

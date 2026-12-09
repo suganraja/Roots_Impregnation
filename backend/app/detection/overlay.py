@@ -3,7 +3,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-CLASS_COLORS = {"crane_hook": (0, 215, 255), "empty_basket": (255, 200, 0), "loaded_basket": (0, 220, 0)}
+CLASS_COLORS = {"unloaded_basket": (255, 200, 0), "loaded_basket": (0, 220, 0)}
 
 
 def hex_bgr(h: str):

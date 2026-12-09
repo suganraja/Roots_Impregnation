@@ -67,6 +67,19 @@ def test_empty_basket_never_creates_batch():
     assert not s.batches
 
 
+def test_unloaded_basket_detection_keeps_an_existing_track_bound():
+    e, s = make(); c = Clock(e)
+    c.feed(5, lambda: [L(1, box("Z1"))])
+    track = e.tracks[1]
+    bound_batch = track.batch
+
+    c.feed(1, lambda: [L(1, box("Z1"), cls=EMPTY)])
+
+    assert bound_batch is not None
+    assert track.batch is bound_batch
+    assert track.last_ts == T0 + timedelta(seconds=c.t)
+
+
 def test_flicker_does_not_start_or_stop_timers():
     e, s = make(); c = Clock(e)
     c.feed(5, lambda: [L(1, box("Z1"))])

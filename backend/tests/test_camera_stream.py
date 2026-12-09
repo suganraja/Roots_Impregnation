@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.services import camera_stream
+from app.api import cameras, global_live
 
 
 class FakeCapture:
@@ -126,3 +127,34 @@ def test_onvif_failure_without_saved_rtsp_reports_specific_safe_error(monkeypatc
     assert raised.value.status_code == 502
     assert raised.value.detail == "ONVIF device service: ONVIF TCP connection was refused"
     assert "camera-pass" not in raised.value.detail
+
+
+def test_camera_test_endpoint_unpacks_snapshot_metadata(monkeypatch):
+    settings = SimpleNamespace(camera_open_timeout_ms=1000, camera_read_timeout_ms=1000)
+    monkeypatch.setattr(cameras, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        cameras.camera_stream_manager,
+        "get_or_start",
+        lambda _: SimpleNamespace(snapshot=lambda _: (b"jpeg", 640, 360, 1920, 1080)),
+    )
+    monkeypatch.setattr(cameras, "_record_test", lambda *args: None)
+
+    assert cameras.test_camera("CAM-01") == {"ok": True, "width": 640, "height": 360}
+
+
+def test_global_live_frame_endpoint_returns_original_dimensions(monkeypatch):
+    settings = SimpleNamespace(camera_open_timeout_ms=1000, camera_read_timeout_ms=1000)
+    monkeypatch.setattr(global_live, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        global_live.camera_stream_manager,
+        "get_or_start",
+        lambda _: SimpleNamespace(snapshot=lambda _: (b"jpeg", 640, 360, 1920, 1080)),
+    )
+
+    response = global_live.global_live_camera_frame("CAM-01")
+
+    assert response.body == b"jpeg"
+    assert response.headers["X-Frame-Width"] == "640"
+    assert response.headers["X-Frame-Height"] == "360"
+    assert response.headers["X-Frame-Original-Width"] == "1920"
+    assert response.headers["X-Frame-Original-Height"] == "1080"

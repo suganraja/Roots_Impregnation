@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
-import { api, useLive } from '../api.jsx'
+import { api, CAMERA_REQUEST_TIMEOUT_MS, useLive } from '../api.jsx'
 import Params, { useParams } from '../components/Params.jsx'
 import SessionViewer from '../components/SessionViewer.jsx'
 import LiveZoneOverlay from '../components/LiveZoneOverlay.jsx'
@@ -277,7 +277,10 @@ export default function Camera() {
     setTestBusy(true)
     setStatus({ kind: 'info', text: `Testing ${selectedCam} connection...` })
     try {
-      const result = await api(`/api/cameras/${selectedCam}/test`, { method: 'POST' })
+      const result = await api(`/api/cameras/${selectedCam}/test`, {
+        method: 'POST',
+        timeoutMs: CAMERA_REQUEST_TIMEOUT_MS,
+      })
       setStatus({
         kind: 'ok',
         text: `${selectedCam}: Connection verified - ${result.width} x ${result.height}.`

@@ -164,7 +164,7 @@ def test_camera(cid: str):
     try:
         settings = get_settings()
         timeout = (3 * settings.camera_open_timeout_ms + settings.camera_read_timeout_ms) / 1000 + 2
-        _, width, height = camera_stream_manager.get_or_start(cid).snapshot(timeout)
+        _, width, height, _, _ = camera_stream_manager.get_or_start(cid).snapshot(timeout)
     except HTTPException as exc:
         safe_error = str(exc.detail)
         _record_test(cid, "FAILED", safe_error)

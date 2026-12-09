@@ -9,6 +9,12 @@ from ..core.config import get_settings
 EXPECTED_CLASSES: dict[int, str] = {}
 CLASS_IDS: dict[str, int] = {}
 
+_SEMANTIC_CLASSES = {
+    "loaded basket": "loaded_basket",
+    "unloaded basket": "unloaded_basket",
+    "empty basket": "unloaded_basket",
+}
+
 _model = None
 _model_lock = threading.Lock()
 
@@ -32,11 +38,12 @@ def get_model():
                 normalized = " ".join(
                     str(label).strip().lower().replace("_", " ").replace("-", " ").split()
                 )
-                if normalized not in {"loaded basket", "unloaded basket"}:
+                semantic_name = _SEMANTIC_CLASSES.get(normalized)
+                if semantic_name is None:
                     raise RuntimeError(
                         "Model metadata must contain exactly Loaded Basket and Unloaded Basket"
                     )
-                class_names[class_id] = normalized.replace(" ", "_")
+                class_names[class_id] = semantic_name
             if len(class_names) != 2 or set(class_names.values()) != {
                 "loaded_basket", "unloaded_basket"
             }:

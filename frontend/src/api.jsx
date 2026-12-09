@@ -1,26 +1,55 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000
+export const CAMERA_REQUEST_TIMEOUT_MS = 60000
+
 export async function api(path, opts = {}) {
-  const init = { ...opts }
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...init } = opts
   if (init.json !== undefined) {
     init.method = init.method || 'POST'
     init.headers = { 'Content-Type': 'application/json', ...(init.headers || {}) }
     init.body = JSON.stringify(init.json)
     delete init.json
   }
-  const r = await fetch(path, init)
-  if (!r.ok) {
-    let msg = r.statusText
-    try {
-      const j = await r.json()
-      msg = typeof j.detail === 'string' ? j.detail : j.detail?.message || JSON.stringify(j.detail || j)
-    } catch { /* ignore */ }
-    const e = new Error(msg)
-    e.status = r.status
-    throw e
+
+  const controller = new AbortController()
+  let timedOut = false
+  const abortFromCaller = () => controller.abort(callerSignal?.reason)
+  if (callerSignal?.aborted) {
+    abortFromCaller()
+  } else {
+    callerSignal?.addEventListener('abort', abortFromCaller, { once: true })
   }
-  const ct = r.headers.get('content-type') || ''
-  return ct.includes('json') ? r.json() : r
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    : null
+
+  try {
+    const r = await fetch(path, { ...init, signal: controller.signal })
+    if (!r.ok) {
+      let msg = r.statusText
+      try {
+        const j = await r.json()
+        msg = typeof j.detail === 'string' ? j.detail : j.detail?.message || JSON.stringify(j.detail || j)
+      } catch { /* ignore */ }
+      const e = new Error(msg)
+      e.status = r.status
+      throw e
+    }
+    const ct = r.headers.get('content-type') || ''
+    return ct.includes('json') ? await r.json() : r
+  } catch (error) {
+    if (timedOut) {
+      throw new Error(`Request timed out after ${timeoutMs} ms`)
+    }
+    throw error
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    callerSignal?.removeEventListener('abort', abortFromCaller)
+  }
 }
 
 const AuthCtx = createContext({
