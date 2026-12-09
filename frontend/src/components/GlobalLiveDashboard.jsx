@@ -148,18 +148,25 @@ export default function GlobalLiveDashboard() {
     return () => clearInterval(timer)
   }, [refresh])
 
-  useEffect(() => subscribe('global_live', message => {
-    if (message.event === 'camera_update' || message.event === 'camera_status') {
-      setCameras(previous => previous.map(camera =>
-        camera.camera_id === message.camera_id
-          ? { ...camera, ...message }
-          : camera
-      ))
-      if (message.event === 'camera_update') return
+  useEffect(() => {
+    const unsubscribe = subscribe('global_live', message => {
+      if (message.event === 'camera_update' || message.event === 'camera_status') {
+        setCameras(previous => previous.map(camera =>
+          camera.camera_id === message.camera_id
+            ? { ...camera, ...message }
+            : camera
+        ))
+        if (message.event === 'camera_update') return
+      }
+      clearTimeout(refreshTimer.current)
+      refreshTimer.current = setTimeout(refresh, 300)
+    })
+    return () => {
+      clearTimeout(refreshTimer.current)
+      refreshTimer.current = null
+      unsubscribe()
     }
-    clearTimeout(refreshTimer.current)
-    refreshTimer.current = setTimeout(refresh, 300)
-  }), [refresh, subscribe])
+  }, [refresh, subscribe])
 
   useEffect(() => {
     if (!selectedBasketId) {
