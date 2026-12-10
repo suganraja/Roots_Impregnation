@@ -1,174 +1,296 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-/**
- * Polygon zone editor drawn over a real CCTV frame.
- * - Pick a zone in the list, then "Draw" and click points on the frame (double-click or "Finish" to close).
- * - Drag a vertex to reshape, drag inside a polygon to move it, double-click a vertex to delete it,
- *   double-click an edge to insert a vertex, use Scale +/- to resize the selected polygon.
- * Coordinates are kept in the pixels of the frame image (natural size), independent of how it is displayed.
- */
-const HIT = 10
+const HIT_DISTANCE = 10
+const DOUBLE_CLICK_DISTANCE = 8
 
 export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, onImageSize }) {
   const canvasRef = useRef(null)
   const imgRef = useRef(null)
+  const dragRef = useRef(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [drawing, setDrawing] = useState(false)
-  const drag = useRef(null)
-  const selected = zones[selectedIndex || 0] || null
+  const [cursorPoint, setCursorPoint] = useState(null)
+  const [status, setStatus] = useState('Select a zone, then start drawing.')
+  const selected = zones[selectedIndex ?? 0] || null
 
-  // load image
   useEffect(() => {
-    if (!imageUrl) { imgRef.current = null; setSize({ w: 0, h: 0 }); return }
-    const im = new Image()
-    im.onload = () => {
-      imgRef.current = im
-      setSize({ w: im.naturalWidth, h: im.naturalHeight })
-      onImageSize?.(im.naturalWidth, im.naturalHeight)
+    if (!imageUrl) {
+      imgRef.current = null
+      setSize({ w: 0, h: 0 })
+      return
     }
-    im.src = imageUrl
-  }, [imageUrl]) // eslint-disable-line
+    const image = new Image()
+    image.onload = () => {
+      imgRef.current = image
+      setSize({ w: image.naturalWidth, h: image.naturalHeight })
+      onImageSize?.(image.naturalWidth, image.naturalHeight)
+    }
+    image.src = imageUrl
+  }, [imageUrl, onImageSize])
 
-  const scale = useCallback(() => {
-    const c = canvasRef.current
-    return c && size.w ? c.clientWidth / size.w : 1
+  const updateSelected = useCallback((update) => {
+    if (!selected) return
+    setZones((all) => all.map((zone, index) => index === (selectedIndex ?? 0) ? update(zone) : zone))
+  }, [selected, selectedIndex, setZones])
+
+  const pointFromEvent = useCallback((event) => {
+    const canvas = canvasRef.current
+    if (!canvas || !size.w || !size.h) return null
+    const rect = canvas.getBoundingClientRect()
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return null
+    const x = Math.max(0, Math.min(size.w, ((event.clientX - rect.left) / rect.width) * size.w))
+    const y = Math.max(0, Math.min(size.h, ((event.clientY - rect.top) / rect.height) * size.h))
+    return [Number(x.toFixed(2)), Number(y.toFixed(2))]
+  }, [size])
+
+  const polygonArea = (points) => {
+    let area = 0
+    points.forEach(([x1, y1], index) => {
+      const [x2, y2] = points[(index + 1) % points.length]
+      area += x1 * y2 - x2 * y1
+    })
+    return Math.abs(area / 2)
+  }
+
+  const validatePolygon = useCallback((points) => {
+    if (!points || points.length < 3) return 'Add at least three points.'
+    const distinct = new Set(points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`))
+    if (distinct.size < 3) return 'A valid polygon needs three distinct vertices.'
+    if (points.some(([x, y]) => x < 0 || y < 0 || x > size.w || y > size.h)) return 'Points must remain inside the camera image.'
+    if (polygonArea(points) < 0.01) return 'Polygon has zero area.'
+    return null
   }, [size])
 
   const draw = useCallback(() => {
-    const c = canvasRef.current
-    if (!c || !imgRef.current) return
-    const k = c.clientWidth / size.w
-    c.width = size.w * k
-    c.height = size.h * k
-    const g = c.getContext('2d')
-    g.drawImage(imgRef.current, 0, 0, c.width, c.height)
-    zones.forEach((z, zi) => {
-      if (!z.points.length) return
-      g.beginPath()
-      z.points.forEach(([x, y], i) => (i ? g.lineTo(x * k, y * k) : g.moveTo(x * k, y * k)))
-      const closed = !(drawing && zi === selected)
-      if (closed) g.closePath()
-      g.globalAlpha = 0.25
-      g.fillStyle = z.color
-      if (closed) g.fill()
-      g.globalAlpha = 1
-      g.lineWidth = zi === selectedIndex ? 3 : 2
-      g.strokeStyle = z.color
-      g.stroke()
-      if (zi === selectedIndex) z.points.forEach(([x, y]) => { g.beginPath(); g.arc(x * k, y * k, 5, 0, 7); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = z.color; g.stroke() })
-      const [lx, ly] = z.points.reduce((a, p) => [Math.min(a[0], p[0]), Math.min(a[1], p[1])], [1e9, 1e9])
-      g.font = 'bold 14px sans-serif'
-      const label = `${z.zone_id} ${z.name}`
-      const tw = g.measureText(label).width
-      g.fillStyle = z.color
-      g.fillRect(lx * k, ly * k - 20, tw + 10, 20)
-      g.fillStyle = '#fff'
-      g.fillText(label, lx * k + 5, ly * k - 5)
+    const canvas = canvasRef.current
+    const image = imgRef.current
+    if (!canvas || !image || !size.w || !size.h) return
+    canvas.width = size.w
+    canvas.height = size.h
+    const context = canvas.getContext('2d')
+    context.clearRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+
+    zones.forEach((zone, zoneIndex) => {
+      const points = zone.points || []
+      if (!points.length) return
+      context.beginPath()
+      points.forEach(([x, y], index) => index ? context.lineTo(x, y) : context.moveTo(x, y))
+      const closed = !(drawing && zoneIndex === (selectedIndex ?? 0))
+      if (closed) context.closePath()
+      if (closed) {
+        context.globalAlpha = 0.22
+        context.fillStyle = zone.color
+        context.fill()
+      }
+      context.globalAlpha = 1
+      context.lineWidth = zoneIndex === (selectedIndex ?? 0) ? 3 : 2
+      context.strokeStyle = zone.color
+      context.stroke()
+
+      if (zoneIndex === (selectedIndex ?? 0)) {
+        points.forEach(([x, y]) => {
+          context.beginPath()
+          context.arc(x, y, 5, 0, Math.PI * 2)
+          context.fillStyle = '#ffffff'
+          context.fill()
+          context.strokeStyle = zone.color
+          context.stroke()
+        })
+      }
+
+      if (drawing && zoneIndex === (selectedIndex ?? 0) && cursorPoint && points.length) {
+        const last = points[points.length - 1]
+        context.beginPath()
+        context.moveTo(last[0], last[1])
+        context.lineTo(cursorPoint[0], cursorPoint[1])
+        context.setLineDash([8, 6])
+        context.strokeStyle = zone.color
+        context.stroke()
+        context.setLineDash([])
+      }
+
+      if (points.length) {
+        const lx = Math.min(...points.map(point => point[0]))
+        const ly = Math.min(...points.map(point => point[1]))
+        const label = `${zone.zone_id} ${zone.name || ''}`
+        context.font = 'bold 14px Arial'
+        const textWidth = context.measureText(label).width
+        context.fillStyle = zone.color
+        context.fillRect(lx, Math.max(0, ly - 22), textWidth + 12, 22)
+        context.fillStyle = '#ffffff'
+        context.fillText(label, lx + 6, Math.max(15, ly - 7))
+      }
     })
-  }, [zones, selectedIndex, size, drawing])
+  }, [zones, size, drawing, selectedIndex, cursorPoint])
 
   useEffect(() => { draw() }, [draw])
-  useEffect(() => { const f = () => draw(); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [draw])
+  useEffect(() => {
+    const redraw = () => window.requestAnimationFrame(draw)
+    window.addEventListener('resize', redraw)
+    return () => window.removeEventListener('resize', redraw)
+  }, [draw])
 
-  const pos = (e) => {
-    const r = canvasRef.current.getBoundingClientRect()
-    const k = scale()
-    return [(e.clientX - r.left) / k, (e.clientY - r.top) / k]
-  }
-  const update = (fn) => setZones((zs) => zs.map((z, i) => (i === selected ? fn(z) : z)))
-  const inside = (pt, poly) => {
-    let c = false
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [xi, yi] = poly[i], [xj, yj] = poly[j]
-      if (yi > pt[1] !== yj > pt[1] && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) c = !c
+  const startDrawing = () => {
+    if (!selected) {
+      setStatus('Select a zone before starting drawing.')
+      return
     }
-    return c
+    updateSelected(zone => ({ ...zone, points: [] }))
+    setDrawing(true)
+    setCursorPoint(null)
+    setStatus('Drawing started. Click to add points.')
   }
 
-  const onDown = (e) => {
+  const finishDrawing = useCallback((fromDoubleClick = false) => {
+    if (!selected) return
+    let points = selected.points || []
+    if (fromDoubleClick && points.length >= 2) {
+      const last = points[points.length - 1]
+      const previous = points[points.length - 2]
+      if (Math.hypot(last[0] - previous[0], last[1] - previous[1]) <= DOUBLE_CLICK_DISTANCE) {
+        points = points.slice(0, -1)
+      }
+    }
+    const validationError = validatePolygon(points)
+    if (validationError) {
+      setStatus(validationError)
+      return
+    }
+    updateSelected(zone => ({ ...zone, points }))
+    setDrawing(false)
+    setCursorPoint(null)
+    setStatus('Polygon completed.')
+  }, [selected, updateSelected, validatePolygon])
+
+  const undoLastPoint = () => {
+    if (!drawing) {
+      setStatus('Start drawing before undoing a point.')
+      return
+    }
+    updateSelected(zone => ({ ...zone, points: (zone.points || []).slice(0, -1) }))
+    setStatus('Last point removed.')
+  }
+
+  const clearDrawing = () => {
+    updateSelected(zone => ({ ...zone, points: [] }))
+    setDrawing(false)
+    setCursorPoint(null)
+    setStatus('Current drawing cleared.')
+  }
+
+  const cancelDrawing = () => clearDrawing()
+
+  const editExistingZone = () => {
+    if (!selected) {
+      setStatus('Select a zone before editing.')
+      return
+    }
+    if (!(selected.points || []).length) {
+      setStatus('This zone has no saved polygon. Use Start Drawing.')
+      return
+    }
+    setDrawing(true)
+    setCursorPoint(null)
+    setStatus('Editing existing zone. Drag points or start a redraw.')
+  }
+
+  const onPointerDown = (event) => {
     if (!size.w) return
-    const p = pos(e), k = scale()
-    if (drawing) { update((z) => ({ ...z, points: [...z.points, p] })); return }
-    // vertex of the selected zone
-    if (selected) {
-      const vi = selected.points.findIndex(([x, y]) => Math.hypot((x - p[0]) * k, (y - p[1]) * k) < HIT)
-      if (vi >= 0) { drag.current = { type: 'v', vi }; canvasRef.current.setPointerCapture(e.pointerId); return }
-      // polygon body of the selected zone
-      if (selected.points.length >= 3 && inside(p, selected.points)) {
-        drag.current = { type: 'm', last: p, zi: selectedIndex }
-        canvasRef.current.setPointerCapture(e.pointerId)
+    event.preventDefault()
+    const point = pointFromEvent(event)
+    if (!point) return
+
+    if (drawing) {
+      const current = selected?.points || []
+      if (current.some(([x, y]) => Math.hypot(x - point[0], y - point[1]) < 1)) {
+        setStatus('Duplicate point ignored.')
         return
       }
+      updateSelected(zone => ({ ...zone, points: [...(zone.points || []), point] }))
+      setStatus(`${(current.length + 1)} point(s). Click to add more; double-click or Finish to complete.`)
+      return
+    }
+
+    if (!selected) return
+    const rect = canvasRef.current.getBoundingClientRect()
+    const scaleX = rect.width / size.w
+    const scaleY = rect.height / size.h
+    const vertexIndex = selected.points.findIndex(([x, y]) =>
+      Math.hypot((x - point[0]) * scaleX, (y - point[1]) * scaleY) < HIT_DISTANCE
+    )
+    if (vertexIndex >= 0) {
+      dragRef.current = { type: 'vertex', index: vertexIndex }
+      canvasRef.current.setPointerCapture(event.pointerId)
     }
   }
-  const onMove = (e) => {
-    const d = drag.current
-    if (!d) return
-    const p = pos(e)
-    if (d.type === 'v') update((z) => ({ ...z, points: z.points.map((q, i) => (i === d.vi ? p : q)) }))
-    if (d.type === 'm') {
-      const dx = p[0] - d.last[0], dy = p[1] - d.last[1]
-      d.last = p
-      setZones((zs) => zs.map((z, i) => (i === d.zi ? { ...z, points: z.points.map(([x, y]) => [x + dx, y + dy]) } : z)))
+
+  const onPointerMove = (event) => {
+    const point = pointFromEvent(event)
+    if (!point) return
+    if (drawing) setCursorPoint(point)
+    const drag = dragRef.current
+    if (!drag) return
+    updateSelected(zone => ({
+      ...zone,
+      points: zone.points.map((vertex, index) => index === drag.index ? point : vertex),
+    }))
+  }
+
+  const onPointerUp = (event) => {
+    dragRef.current = null
+    if (canvasRef.current?.hasPointerCapture?.(event.pointerId)) {
+      canvasRef.current.releasePointerCapture(event.pointerId)
     }
   }
-  const onUp = () => { drag.current = null }
-  const onDbl = (e) => {
-    const p = pos(e), k = scale()
-    if (drawing) { finish(true); return }
-    const z = selected
-    if (!z) return
-    const vi = z.points.findIndex(([x, y]) => Math.hypot((x - p[0]) * k, (y - p[1]) * k) < HIT)
-    if (vi >= 0 && z.points.length > 3) { update((zz) => ({ ...zz, points: zz.points.filter((_, i) => i !== vi) })); return }
-    // insert on nearest edge
-    let best = -1, bd = 12 / k
-    z.points.forEach((a, i) => {
-      const b = z.points[(i + 1) % z.points.length]
-      const l2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 || 1
-      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / l2))
-      const d = Math.hypot(p[0] - (a[0] + t * (b[0] - a[0])), p[1] - (a[1] + t * (b[1] - a[1])))
-      if (d < bd) { bd = d; best = i }
-    })
-    if (best >= 0) update((zz) => { const pts = [...zz.points]; pts.splice(best + 1, 0, p); return { ...zz, points: pts } })
+
+  const onDoubleClick = (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (drawing) finishDrawing(true)
   }
-  const finish = (fromDbl) => {
-    // a double-click adds two points at the same spot; drop the duplicate
-    update((z) => {
-      let pts = z.points
-      if (fromDbl && pts.length >= 2) {
-        const a = pts[pts.length - 1], b = pts[pts.length - 2]
-        if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 4) pts = pts.slice(0, -1)
-      }
-      return { ...z, points: pts }
-    })
-    setDrawing(false)
-  }
-  const startDraw = () => { update((z) => ({ ...z, points: [] })); setDrawing(true) }
-  const rescale = (f) => update((z) => {
-    const cx = z.points.reduce((s, p) => s + p[0], 0) / z.points.length
-    const cy = z.points.reduce((s, p) => s + p[1], 0) / z.points.length
-    return { ...z, points: z.points.map(([x, y]) => [cx + (x - cx) * f, cy + (y - cy) * f]) }
-  })
-  const clear = () => { update((z) => ({ ...z, points: [] })); setDrawing(false) }
-  const z = selected
-  const ready = Boolean(size.w && z)
+
+  const ready = Boolean(size.w && size.h && selected)
 
   return (
     <div>
       <div className="flex flex-wrap gap-2 mb-2">
-        <button className="btn btn-amber" disabled={!ready || !z} onClick={startDraw}>{z?.points.length ? 'Redraw' : 'Draw'} {z?.zone_id}</button>
-        <button className="btn btn-primary" disabled={!drawing || (z?.points.length || 0) < 3} onClick={() => finish(false)}>Finish polygon</button>
-        <button className="btn btn-ghost" disabled={!z?.points.length || drawing} onClick={() => rescale(1.05)}>Scale +</button>
-        <button className="btn btn-ghost" disabled={!z?.points.length || drawing} onClick={() => rescale(0.95)}>Scale −</button>
-        <button className="btn btn-ghost" disabled={!z?.points.length} onClick={clear}>Clear zone</button>
-        <span className="text-xs text-slate-500 self-center">
-          {drawing ? 'Click to add points, double-click to finish.' : 'Drag vertices to reshape, drag inside to move, double-click an edge to add a point, double-click a vertex to remove it.'}
-        </span>
+        <button type="button" className="btn btn-amber" disabled={!ready} onClick={startDrawing}>
+          Start Drawing
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={!drawing || !(selected?.points?.length)} onClick={undoLastPoint}>
+          Undo Last Point
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={!selected?.points?.length} onClick={clearDrawing}>
+          Clear Current Drawing
+        </button>
+        <button type="button" className="btn btn-primary" disabled={!drawing} onClick={() => finishDrawing(false)}>
+          Finish Drawing
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={!drawing} onClick={cancelDrawing}>
+          Cancel Drawing
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={!selected?.points?.length || drawing} onClick={editExistingZone}>
+          Edit Existing Zone
+        </button>
+        <span className="text-xs text-slate-600 self-center" role="status">{status}</span>
       </div>
       <div className="border border-slate-300 rounded-md overflow-hidden bg-slate-900 min-h-[200px]">
-        {!ready && <div className="text-slate-400 text-sm p-8 text-center">Load a frame (from an uploaded video, the live camera, or an image file) to start drawing zones.</div>}
-        <canvas ref={canvasRef} className={`w-full block ${ready ? '' : 'hidden'} ${drawing ? 'cursor-crosshair' : 'cursor-default'}`}
-          style={{ touchAction: 'none' }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onDoubleClick={onDbl} />
+        {!ready ? (
+          <div className="text-slate-400 text-sm p-8 text-center">Load a live frame to start drawing zones.</div>
+        ) : (
+          <canvas
+            ref={canvasRef}
+            className={`block w-full ${drawing ? 'cursor-crosshair' : 'cursor-default'}`}
+            style={{ touchAction: 'none', aspectRatio: `${size.w} / ${size.h}`, height: 'auto' }}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+            onDoubleClick={onDoubleClick}
+            onContextMenu={event => event.preventEvent?.()}
+          />
+        )}
       </div>
     </div>
   )

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, CAMERA_REQUEST_TIMEOUT_MS } from '../api.jsx'
+import { api, CAMERA_REQUEST_TIMEOUT_MS, ZONE_COLORS, ZONE_NAMES } from '../api.jsx'
 import ZoneEditor from '../components/ZoneEditor.jsx'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader, useToast } from '../components/common.jsx'
@@ -286,6 +286,34 @@ export default function ZoneSetup() {
     setStatus({ kind: 'info', text: `${currentZone.zone_id} reverted to the last saved configuration.` })
   }, [selectedCameraId, currentZone, cam, encW, encH, origW, origH, commitZones])
 
+  const deleteZone = useCallback(async () => {
+    if (!selectedCameraId || !currentZone) return
+    if (!window.confirm(`Delete the saved polygon for ${currentZone.zone_id} ${currentZone.name}?`)) return
+    try {
+      await api(`/api/global-live/zones/${selectedCameraId}/${currentZone.zone_id}/clear`, { method: 'POST' })
+      const d = draftRef.current[selectedCameraId]
+      if (d) {
+        const z = d.zones.find((zone) => zone.zone_id === currentZone.zone_id)
+        if (z) {
+          z.points = []
+          z.saved = false
+        }
+        commitZones(selectedCameraId, d.zones)
+      }
+      setCameras((rows) => rows.map((row) => row.camera_id === selectedCameraId
+        ? {
+            ...row,
+            zones: row.zones.map((zone) => zone.zone_id === currentZone.zone_id
+              ? { ...zone, points: [], saved: false, version: 0 }
+              : zone),
+          }
+        : row))
+      setStatus({ kind: 'ok', text: `${currentZone.zone_id} polygon deleted.` })
+    } catch (e) {
+      setStatus({ kind: 'error', text: `Delete failed: ${e.message}` })
+    }
+  }, [selectedCameraId, currentZone, commitZones])
+
   const zoneUnsaved = useCallback((z) => {
     if (!selectedCameraId) return false
     const saved = (cam.zones || []).find((s) => s.zone_id === z.zone_id)
@@ -507,6 +535,7 @@ export default function ZoneSetup() {
                     {saving[`${selectedCameraId}:${currentZone.zone_id}`] ? 'Saving&hellip;' : `Save ${currentZone.zone_id} polygon`}
                   </button>
                   <button className="btn btn-ghost" disabled={!zoneUnsaved(currentZone)} onClick={cancelZone}>Cancel</button>
+                  <button className="btn btn-ghost" disabled={!currentZone.saved} onClick={deleteZone}>Delete Zone</button>
                   <span className="zone-save-state">
                     {currentZone.saved ? `saved v${currentZone.version}` : 'not saved'}
                   </span>
@@ -526,6 +555,14 @@ export default function ZoneSetup() {
                 </div>
               </div>
               <span className="zone-count-chip">{cam.zones?.length || 0} ZONES</span>
+            </div>
+            <div className="zone-color-legend" aria-label="Seven zone color legend">
+              {Object.keys(ZONE_NAMES).map((zoneId) => (
+                <span className="zone-color-legend-item" key={zoneId}>
+                  <span className="zone-color-dot" style={{ backgroundColor: ZONE_COLORS[zoneId] }} />
+                  {zoneId} — {ZONE_NAMES[zoneId]}
+                </span>
+              ))}
             </div>
             {(cam?.zones || []).map((z, i) => {
               const sel = i === selectedZoneIndex

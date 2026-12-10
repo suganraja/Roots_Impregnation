@@ -146,8 +146,8 @@ export const ZONE_NAMES = {
   Z4: 'Cold Water 1', Z5: 'Hot Water 1', Z6: 'Cold Water 2', Z7: 'Hot Water 2',
 }
 export const ZONE_COLORS = {
-  Z1: '#3b82f6', Z2: '#f59e0b', Z3: '#a855f7', Z4: '#06b6d4',
-  Z5: '#ea580c', Z6: '#0891b2', Z7: '#c2410c',
+  Z1: '#EF4444', Z2: '#F97316', Z3: '#EAB308', Z4: '#22C55E',
+  Z5: '#3B82F6', Z6: '#A855F7', Z7: '#EC4899',
 }
 
 /* Camera -> assigned zones (mirrors the backend ownership map; the API is the source of truth). */

@@ -199,6 +199,7 @@ def validate_polygon_points(points: list[Any], frame_width: int, frame_height: i
             detail=f"A polygon needs at least {MIN_POLYGON_POINTS} points ({len(points) if isinstance(points, list) else 0} given)",
         )
     cleaned: list[list[float]] = []
+    seen: set[tuple[float, float]] = set()
     for index, pt in enumerate(points):
         if not isinstance(pt, (list, tuple)) or len(pt) != 2:
             raise HTTPException(status_code=400, detail=f"Point {index} is not an [x, y] coordinate")
@@ -208,7 +209,18 @@ def validate_polygon_points(points: list[Any], frame_width: int, frame_height: i
                 status_code=400,
                 detail=f"Point {index} ({x}, {y}) is outside the frame {frame_width}x{frame_height}",
             )
+        key = (round(x, 4), round(y, 4))
+        if key in seen:
+            raise HTTPException(status_code=400, detail=f"Duplicate polygon coordinate at point {index}")
+        seen.add(key)
         cleaned.append([round(x, 4), round(y, 4)])
+    if len(cleaned) >= 3:
+        twice_area = 0.0
+        for index, (x1, y1) in enumerate(cleaned):
+            x2, y2 = cleaned[(index + 1) % len(cleaned)]
+            twice_area += x1 * y2 - x2 * y1
+        if abs(twice_area) < 0.0001:
+            raise HTTPException(status_code=400, detail="The polygon has zero area")
     return cleaned
 
 
