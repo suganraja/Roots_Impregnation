@@ -1,0 +1,250 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000
+export const CAMERA_REQUEST_TIMEOUT_MS = 60000
+
+export async function api(path, opts = {}) {
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...init } = opts
+  if (init.json !== undefined) {
+    init.method = init.method || 'POST'
+    init.headers = { 'Content-Type': 'application/json', ...(init.headers || {}) }
+    init.body = JSON.stringify(init.json)
+    delete init.json
+  }
+
+  const controller = new AbortController()
+  let timedOut = false
+  const abortFromCaller = () => controller.abort(callerSignal?.reason)
+  if (callerSignal?.aborted) {
+    abortFromCaller()
+  } else {
+    callerSignal?.addEventListener('abort', abortFromCaller, { once: true })
+  }
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    : null
+
+  try {
+    const r = await fetch(path, { ...init, signal: controller.signal })
+    if (!r.ok) {
+      let msg = r.statusText
+      try {
+        const j = await r.json()
+        msg = typeof j.detail === 'string' ? j.detail : j.detail?.message || JSON.stringify(j.detail || j)
+      } catch { /* ignore */ }
+      const e = new Error(msg)
+      e.status = r.status
+      throw e
+    }
+    const ct = r.headers.get('content-type') || ''
+    return ct.includes('json') ? await r.json() : r
+  } catch (error) {
+    if (timedOut) {
+      throw new Error(`Request timed out after ${timeoutMs} ms`)
+    }
+    throw error
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    callerSignal?.removeEventListener('abort', abortFromCaller)
+  }
+}
+
+const AuthCtx = createContext({
+  user: null,
+  loading: true,
+  login: async () => {},
+  logout: async () => {},
+})
+
+export const useAuth = () => useContext(AuthCtx)
+
+export function createSingleFlight(fn) {
+  let pending = false
+  return async (...args) => {
+    if (pending) return
+    pending = true
+    try { return await fn(...args) } finally { pending = false }
+  }
+}
+
+export function AuthProvider({ children }) {
+  const [user, setUser] = useState(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    let active = true
+
+    api('/api/auth/me')
+      .then((data) => {
+        if (active) setUser(data.user || null)
+      })
+      .catch(() => {
+        if (active) setUser(null)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => { active = false }
+  }, [])
+
+  const login = async (username, password) => {
+    const data = await api('/api/auth/login', {
+      json: { username, password },
+    })
+    setUser(data.user || null)
+    return data.user
+  }
+
+  const logout = async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' })
+    } finally {
+      setUser(null)
+    }
+  }
+
+  return (
+    <AuthCtx.Provider value={{ user, loading, login, logout }}>
+      {children}
+    </AuthCtx.Provider>
+  )
+}
+export function fmtDur(sec) {
+  if (sec === null || sec === undefined || Number.isNaN(sec)) return '—'
+  const s = Math.max(0, Math.round(sec))
+  const h = String(Math.floor(s / 3600)).padStart(2, '0')
+  const m = String(Math.floor((s % 3600) / 60)).padStart(2, '0')
+  return `${h}:${m}:${String(s % 60).padStart(2, '0')}`
+}
+
+export const ZONE_NAMES = {
+  Z1: 'VIP Tank', Z2: 'Drain Tank 1', Z3: 'Drain Tank 2',
+  Z4: 'Cold Water 1', Z5: 'Hot Water 1', Z6: 'Cold Water 2', Z7: 'Hot Water 2',
+}
+export const ZONE_COLORS = {
+  Z1: '#3b82f6', Z2: '#f59e0b', Z3: '#a855f7', Z4: '#06b6d4',
+  Z5: '#ea580c', Z6: '#0891b2', Z7: '#c2410c',
+}
+
+/* Camera -> assigned zones (mirrors the backend ownership map; the API is the source of truth). */
+export const CAMERA_ZONES = {
+  'CAM-01': ['Z1', 'Z2'],
+  'CAM-02': ['Z3'],
+  'CAM-03': ['Z4'],
+  'CAM-04': ['Z5'],
+  'CAM-05': ['Z6', 'Z7'],
+}
+
+/* ---------- live updates over WebSocket (auto-reconnect) ---------- */
+const LiveCtx = createContext({ connected: false, sessions: {}, subscribe: () => () => {} })
+export const useLive = () => useContext(LiveCtx)
+
+export function LiveProvider({ children }) {
+  const { user, loading } = useAuth()
+  const [connected, setConnected] = useState(false)
+  const [sessions, setSessions] = useState({})
+  const ref = useRef(null)
+  const handlers = useRef(new Map())
+
+  useEffect(() => {
+    let closed = false
+    let timer
+    let ping
+
+    if (loading || !user) {
+      setConnected(false)
+      setSessions({})
+      ref.current?.close()
+      ref.current = null
+      return () => {}
+    }
+
+    const connect = () => {
+      if (closed) return
+
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+      const ws = new WebSocket(`${proto}://${location.host}/ws`)
+      ref.current = ws
+
+      ws.onopen = () => {
+        if (closed) {
+          ws.close()
+          return
+        }
+        setConnected(true)
+        ws.send('hello')
+      }
+
+      ws.onmessage = (ev) => {
+        try {
+          const m = JSON.parse(ev.data)
+          if (m.type === 'session') {
+            setSessions((p) => ({ ...p, [m.session.id]: m.session }))
+          }
+          const set = handlers.current.get(m.type)
+          if (set) {
+            for (const handler of set) handler(m)
+          }
+        } catch { /* ignore */ }
+      }
+
+      ws.onclose = () => {
+        if (ref.current === ws) ref.current = null
+        setConnected(false)
+        if (!closed) timer = setTimeout(connect, 2000)
+      }
+
+      ws.onerror = () => ws.close()
+    }
+
+    connect()
+    ping = setInterval(() => {
+      if (ref.current?.readyState === 1) ref.current.send('ping')
+    }, 20000)
+
+    return () => {
+      closed = true
+      clearTimeout(timer)
+      clearInterval(ping)
+      const ws = ref.current
+      ref.current = null
+      ws?.close()
+    }
+  }, [user, loading])
+
+  const subscribe = useCallback((type, handler) => {
+    let set = handlers.current.get(type)
+    if (!set) {
+      set = new Set()
+      handlers.current.set(type, set)
+    }
+    set.add(handler)
+    return () => { set.delete(handler) }
+  }, [])
+
+  return (
+    <LiveCtx.Provider value={{ connected, sessions, subscribe }}>
+      {children}
+    </LiveCtx.Provider>
+  )
+}
+
+export function usePoll(fn, ms, deps = []) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+  useEffect(() => {
+    let alive = true
+    const run = createSingleFlight(async () => {
+      try { const d = await fn(); if (alive) { setData(d); setError(null) } } catch (e) { if (alive) setError(e.message) }
+    })
+    run()
+    const t = setInterval(run, ms)
+    return () => { alive = false; clearInterval(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps)
+  return [data, error]
+}

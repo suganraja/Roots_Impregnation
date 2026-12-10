@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAuth, useLive } from '../api.jsx'
+import { useLiveMonitoringState } from '../liveMonitoringState.jsx'
 import LiveZoneOverlay from './LiveZoneOverlay.jsx'
 import {
   GLOBAL_LIVE_REPORT_COLUMNS,
@@ -8,6 +9,33 @@ import {
 
 const CAMERA_IDS = ['CAM-01', 'CAM-02', 'CAM-03', 'CAM-04', 'CAM-05']
 const AVAILABILITY_ZONES = ['Z4', 'Z5', 'Z6', 'Z7']
+
+export async function refreshGlobalLiveData(request, updateState) {
+  const requests = [
+    ['cameras', '/api/global-live/runtime/cameras'],
+    ['zonesByCamera', '/api/global-live/cameras', rows => Object.fromEntries(rows.map(row => [
+      row.id || row.camera_id,
+      (row.zones || []).filter(zone => zone.is_active && zone.points?.length >= 3),
+    ]))],
+    ['baskets', '/api/global-live/runtime/baskets'],
+    ['reviews', '/api/global-live/runtime/identity-reviews'],
+    ['process', '/api/global-live/runtime/process/status'],
+    ['timeline', '/api/global-live/runtime/process/timeline?limit=80'],
+    ['report', '/api/global-live/runtime/reports', normalizeGlobalLiveReport],
+  ]
+
+  const failures = await Promise.all(requests.map(async ([key, path, transform]) => {
+    try {
+      const data = await request(path)
+      updateState(key, transform ? transform(data) : data)
+      return null
+    } catch (error) {
+      return `${key}: ${error.message || 'Refresh failed'}`
+    }
+  }))
+
+  return failures.filter(Boolean)
+}
 
 function CameraCard({ camera, zones }) {
   const imageRef = useRef(null)
@@ -74,24 +102,18 @@ function CameraCard({ camera, zones }) {
 export default function GlobalLiveDashboard() {
   const { user } = useAuth()
   const { subscribe } = useLive()
-  const [cameras, setCameras] = useState([])
-  const [zonesByCamera, setZonesByCamera] = useState({})
-  const [baskets, setBaskets] = useState([])
-  const [reviews, setReviews] = useState([])
-  const [process, setProcess] = useState(null)
-  const [timeline, setTimeline] = useState([])
-  const [report, setReport] = useState({
+  const { globalState, updateGlobalState, globalRefreshInFlight } = useLiveMonitoringState()
+  const {
+    cameras, zonesByCamera, baskets, reviews, process, timeline, selectedBasketId,
+    basketDetail, selection, availabilityReason,
+  } = globalState
+  const report = globalState.report || {
     columns: GLOBAL_LIVE_REPORT_COLUMNS,
     rows: [],
-  })
-  const [selectedBasketId, setSelectedBasketId] = useState('')
-  const [basketDetail, setBasketDetail] = useState(null)
-  const [selection, setSelection] = useState({})
-  const [availabilityReason, setAvailabilityReason] = useState({})
+  }
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const refreshTimer = useRef(null)
-  const polling = useRef(false)
   const canResolve = ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
   const alerts = [
     ...cameras
@@ -111,36 +133,15 @@ export default function GlobalLiveDashboard() {
   ]
 
   const refresh = useCallback(async () => {
-    if (polling.current) return
-    polling.current = true
+    if (globalRefreshInFlight.current) return
+    globalRefreshInFlight.current = true
     try {
-      const [cameraRows, zoneRows, basketRows, reviewRows, processData, timelineRows, reportData] = await Promise.all([
-        api('/api/global-live/runtime/cameras'),
-        api('/api/global-live/cameras'),
-        api('/api/global-live/runtime/baskets'),
-        api('/api/global-live/runtime/identity-reviews'),
-        api('/api/global-live/runtime/process/status'),
-        api('/api/global-live/runtime/process/timeline?limit=80'),
-        api('/api/global-live/runtime/reports'),
-      ])
-      const zoneMap = Object.fromEntries(zoneRows.map(row => [
-        row.id || row.camera_id,
-        (row.zones || []).filter(zone => zone.is_active && zone.points?.length >= 3),
-      ]))
-      setCameras(cameraRows)
-      setZonesByCamera(zoneMap)
-      setBaskets(basketRows)
-      setReviews(reviewRows)
-      setProcess(processData)
-      setTimeline(timelineRows)
-      setReport(normalizeGlobalLiveReport(reportData))
-      setError('')
-    } catch (requestError) {
-      setError(requestError.message || 'Global LIVE data could not be refreshed.')
+      const failures = await refreshGlobalLiveData(api, updateGlobalState)
+      setError(failures.join('; '))
     } finally {
-      polling.current = false
+      globalRefreshInFlight.current = false
     }
-  }, [])
+  }, [globalRefreshInFlight, updateGlobalState])
 
   useEffect(() => {
     refresh()
@@ -151,7 +152,7 @@ export default function GlobalLiveDashboard() {
   useEffect(() => {
     const unsubscribe = subscribe('global_live', message => {
       if (message.event === 'camera_update' || message.event === 'camera_status') {
-        setCameras(previous => previous.map(camera =>
+        updateGlobalState('cameras', previous => previous.map(camera =>
           camera.camera_id === message.camera_id
             ? { ...camera, ...message }
             : camera
@@ -166,23 +167,23 @@ export default function GlobalLiveDashboard() {
       refreshTimer.current = null
       unsubscribe()
     }
-  }, [refresh, subscribe])
+  }, [refresh, subscribe, updateGlobalState])
 
   useEffect(() => {
     if (!selectedBasketId) {
-      setBasketDetail(null)
+      updateGlobalState('basketDetail', null)
       return
     }
     let active = true
     api(`/api/global-live/runtime/baskets/${encodeURIComponent(selectedBasketId)}`)
       .then(detail => {
-        if (active) setBasketDetail(detail)
+        if (active) updateGlobalState('basketDetail', detail)
       })
       .catch(requestError => {
         if (active) setError(requestError.message || 'Basket history could not be loaded.')
       })
     return () => { active = false }
-  }, [selectedBasketId])
+  }, [selectedBasketId, updateGlobalState])
 
   async function resolveReview(review, accepted) {
     const choice = selection[review.id] || review.candidate_basket_ids?.[0]
@@ -273,7 +274,7 @@ export default function GlobalLiveDashboard() {
                     <button
                       type="button"
                       className="text-orange-700 underline decoration-dotted underline-offset-2"
-                      onClick={() => setSelectedBasketId(basket.basket_id)}
+                      onClick={() => updateGlobalState('selectedBasketId', basket.basket_id)}
                     >
                       {basket.basket_id}
                     </button>
@@ -300,7 +301,7 @@ export default function GlobalLiveDashboard() {
                 {basketDetail.basket_id} · {basketDetail.batch_id || 'No batch'}
               </p>
             </div>
-            <button type="button" className="btn btn-ghost" onClick={() => setSelectedBasketId('')}>
+            <button type="button" className="btn btn-ghost" onClick={() => updateGlobalState('selectedBasketId', '')}>
               Close
             </button>
           </div>
@@ -384,7 +385,7 @@ export default function GlobalLiveDashboard() {
                     <input
                       className="input mt-2 w-full text-xs"
                       value={availabilityReason[item.zone_id] ?? ''}
-                      onChange={event => setAvailabilityReason(previous => ({ ...previous, [item.zone_id]: event.target.value }))}
+                      onChange={event => updateGlobalState('availabilityReason', previous => ({ ...previous, [item.zone_id]: event.target.value }))}
                       placeholder="Cleaning / maintenance reason"
                       aria-label={`${item.zone_id} availability reason`}
                     />
@@ -438,7 +439,7 @@ export default function GlobalLiveDashboard() {
                     <select
                       className="input mt-2 w-full"
                       value={candidate}
-                      onChange={event => setSelection(previous => ({ ...previous, [review.id]: event.target.value }))}
+                      onChange={event => updateGlobalState('selection', previous => ({ ...previous, [review.id]: event.target.value }))}
                       aria-label={`Basket for review ${review.id}`}
                     >
                       <option value="">Select basket</option>

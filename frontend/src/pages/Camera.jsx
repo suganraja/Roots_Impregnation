@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
-import { api, CAMERA_REQUEST_TIMEOUT_MS, useLive } from '../api.jsx'
+import { api, CAMERA_REQUEST_TIMEOUT_MS, createPollRunner, useLive } from '../api.jsx'
+import { useLiveMonitoringState } from '../liveMonitoringState.jsx'
 import Params, { useParams } from '../components/Params.jsx'
 import SessionViewer from '../components/SessionViewer.jsx'
 import LiveZoneOverlay from '../components/LiveZoneOverlay.jsx'
@@ -13,29 +14,48 @@ const ZONE_POLL_MS = 5000
 /* ---- one camera tile: independent stream + independent zone overlay ---- */
 function CameraTile({ id, index, cam, selected, onSelect, expanded, setExpanded, preview, setPreviewStatuses,
                       streamVersion, retryPreview, retryAttempts, retryTimers, test, start, activeSession,
-                      tileZones, setTileZones, subscribeZoneConfig }) {
+                      tileZones, setTileZones, setStatus, subscribeZoneConfig }) {
   const imgRef = useRef(null)
+  const zonePollerRef = useRef(null)
+  const zoneErrorRef = useRef(false)
 
   useEffect(() => {
     let running = true
-    const poll = async () => {
-      if (!running) return
-      try {
-        const d = await api(`/api/global-live/cameras/${id}/zones`)
-        if (running) setTileZones((prev) => ({ ...prev, [id]: (d.zones || []).filter((z) => z.points && z.points.length >= 3) }))
-      } catch { /* keep previous zones */ }
+    const poller = createPollRunner(
+      signal => api(`/api/global-live/cameras/${id}/zones`, { signal }),
+      data => {
+        if (!running) return
+        setTileZones(previous => ({
+          ...previous,
+          [id]: (data.zones || []).filter(zone => zone.points && zone.points.length >= 3),
+        }))
+        if (zoneErrorRef.current) {
+          zoneErrorRef.current = false
+          setStatus(previous => previous?.text?.startsWith(`Could not refresh zones for ${id}:`) ? null : previous)
+        }
+      },
+      error => {
+        if (running && !zoneErrorRef.current) {
+          zoneErrorRef.current = true
+          setStatus({ kind: 'error', text: `Could not refresh zones for ${id}: ${error.message}` })
+        }
+      },
+    )
+    zonePollerRef.current = poller
+    poller.run()
+    const timer = setInterval(poller.run, ZONE_POLL_MS)
+    return () => {
+      running = false
+      clearInterval(timer)
+      poller.cancel()
+      if (zonePollerRef.current === poller) zonePollerRef.current = null
     }
-    poll()
-    const t = setInterval(poll, ZONE_POLL_MS)
-    return () => { running = false; clearInterval(t) }
-  }, [id])
+  }, [id, setStatus, setTileZones])
 
   useEffect(() => {
     return subscribeZoneConfig('zone_config', (m) => {
       if (m.camera_id === id) {
-        api(`/api/global-live/cameras/${id}/zones`)
-          .then((d) => setTileZones((prev) => ({ ...prev, [id]: (d.zones || []).filter((z) => z.points && z.points.length >= 3) })))
-          .catch(() => {})
+        zonePollerRef.current?.run()
       }
     })
   }, [id, subscribeZoneConfig])
@@ -139,19 +159,21 @@ function CameraTile({ id, index, cam, selected, onSelect, expanded, setExpanded,
 }
 
 export default function Camera() {
-  const [cameras, setCameras] = useState([])
-  const [selectedCam, setSelectedCam] = useState('')
-
+  const { cameraState, updateCameraState } = useLiveMonitoringState()
+  const { cameras, selectedCam, session, previewStatuses, tileZones } = cameraState
+  const setCameras = useCallback(value => updateCameraState('cameras', value), [updateCameraState])
+  const setSelectedCam = useCallback(value => updateCameraState('selectedCam', value), [updateCameraState])
+  const setSession = useCallback(value => updateCameraState('session', value), [updateCameraState])
+  const setPreviewStatuses = useCallback(value => updateCameraState('previewStatuses', value), [updateCameraState])
+  const setTileZones = useCallback(value => updateCameraState('tileZones', value), [updateCameraState])
   const [status, setStatus] = useState(null)
-  const [session, setSession] = useState(null)
   const [p, setP] = useParams()
-  const [previewStatuses, setPreviewStatuses] = useState({})
   const [streamVersion, setStreamVersion] = useState({})
   const [expandedCameraId, setExpandedCameraId] = useState(null)
   const [testBusy, setTestBusy] = useState(false)
-  const [tileZones, setTileZones] = useState({})
   const retryTimers = useRef({})
   const retryAttempts = useRef({})
+  const sessionCameraId = useRef(selectedCam)
   const cameraIds = cameras.map(camera => camera.id)
   const { subscribe: subscribeLive } = useLive()
 
@@ -249,7 +271,10 @@ export default function Camera() {
 
   useEffect(() => {
     let cancelled = false
-    setSession(null)
+    if (sessionCameraId.current !== selectedCam) {
+      sessionCameraId.current = selectedCam
+      setSession(null)
+    }
     if (!selectedCam) return () => { cancelled = true }
 
     api('/api/sessions')
@@ -259,18 +284,20 @@ export default function Camera() {
           x.camera_id === selectedCam &&
           ['RUNNING', 'PAUSED', 'DISCONNECTED'].includes(x.state)
         )
-        if (active) {
-          return api(`/api/sessions/${active.id}`).then(detail => {
-            if (!cancelled) setSession(detail)
-          })
+        if (!active) {
+          if (!cancelled) setSession(null)
+          return
         }
+        return api(`/api/sessions/${active.id}`).then(detail => {
+          if (!cancelled) setSession(detail)
+        })
       })
       .catch(e => {
         if (!cancelled) setStatus({ kind: 'error', text: e.message })
       })
 
     return () => { cancelled = true }
-  }, [selectedCam])
+  }, [selectedCam, setSession])
 
 
   const test = async () => {
@@ -380,6 +407,7 @@ export default function Camera() {
                 activeSession={activeSession}
                 tileZones={tileZones}
                 setTileZones={setTileZones}
+                setStatus={setStatus}
                 subscribeZoneConfig={subscribeLive}
               />
             )

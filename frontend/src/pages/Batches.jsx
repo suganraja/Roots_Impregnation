@@ -11,7 +11,12 @@ export default function Batches() {
   const [open, setOpen] = useState(null)
   const [reportBatchId, setReportBatchId] = useState(null)
   const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString()
-  const [rep, err] = usePoll(() => api(`/api/report?${qs}`), 2000, [qs])
+  const [rep, err] = usePoll(
+    signal => api(`/api/report?${qs}`, { signal }),
+    2000,
+    [qs],
+    `batches:report:${qs}`,
+  )
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const batches = rep?.batches || []
   const rows = rep?.rows || []
@@ -102,7 +107,12 @@ export default function Batches() {
 }
 
 function Detail({ id, onClose }) {
-  const [b] = usePoll(() => api(`/api/baskets/${id}`), 2000, [id])
+  const [b] = usePoll(
+    signal => api(`/api/baskets/${id}`, { signal }),
+    2000,
+    [id],
+    `batches:basket:${id}`,
+  )
 
   useEffect(() => {
     const oldBody = document.body.style.overflow

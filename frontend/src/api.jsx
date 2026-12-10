@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000
 export const CAMERA_REQUEST_TIMEOUT_MS = 60000
+const pollSnapshotCache = new Map()
 
 export async function api(path, opts = {}) {
   const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...init } = opts
@@ -61,6 +62,32 @@ const AuthCtx = createContext({
 
 export const useAuth = () => useContext(AuthCtx)
 
+export function createPollRunner(fn, onData, onError) {
+  let pending = false
+  let controller = null
+
+  const run = async () => {
+    if (pending) return
+    pending = true
+    const requestController = new AbortController()
+    controller = requestController
+    try {
+      const data = await fn(requestController.signal)
+      onData(data)
+    } catch (error) {
+      if (error?.name !== 'AbortError') onError(error)
+    } finally {
+      if (controller === requestController) controller = null
+      pending = false
+    }
+  }
+
+  return {
+    run,
+    cancel: () => controller?.abort(),
+  }
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -86,6 +113,7 @@ export function AuthProvider({ children }) {
     const data = await api('/api/auth/login', {
       json: { username, password },
     })
+    pollSnapshotCache.clear()
     setUser(data.user || null)
     return data.user
   }
@@ -94,6 +122,7 @@ export function AuthProvider({ children }) {
     try {
       await api('/api/auth/logout', { method: 'POST' })
     } finally {
+      pollSnapshotCache.clear()
       setUser(null)
     }
   }
@@ -224,18 +253,52 @@ export function LiveProvider({ children }) {
   )
 }
 
-export function usePoll(fn, ms, deps = []) {
-  const [data, setData] = useState(null)
+export function usePoll(fn, ms, deps = [], cacheKey = null) {
+  const { user } = useAuth()
+  const userCacheId = user?.id ?? user?.username
+  const scopedCacheKey = cacheKey && userCacheId != null
+    ? `${userCacheId}:${user.role}:${cacheKey}`
+    : null
+  const [snapshot, setSnapshot] = useState(() => ({
+    key: scopedCacheKey,
+    data: scopedCacheKey && pollSnapshotCache.has(scopedCacheKey)
+      ? pollSnapshotCache.get(scopedCacheKey)
+      : null,
+  }))
   const [error, setError] = useState(null)
+  const pollerRef = useRef(null)
+  const data = snapshot.key === scopedCacheKey
+    ? snapshot.data
+    : scopedCacheKey && pollSnapshotCache.has(scopedCacheKey)
+      ? pollSnapshotCache.get(scopedCacheKey)
+      : null
+  const refresh = useCallback(() => pollerRef.current?.run(), [])
+
   useEffect(() => {
     let alive = true
-    const run = async () => {
-      try { const d = await fn(); if (alive) { setData(d); setError(null) } } catch (e) { if (alive) setError(e.message) }
+    setError(null)
+    const poller = createPollRunner(
+      signal => fn(signal),
+      value => {
+        if (!alive) return
+        if (scopedCacheKey) pollSnapshotCache.set(scopedCacheKey, value)
+        setSnapshot({ key: scopedCacheKey, data: value })
+        setError(null)
+      },
+      requestError => {
+        if (alive) setError(requestError.message)
+      },
+    )
+    pollerRef.current = poller
+    poller.run()
+    const timer = setInterval(poller.run, ms)
+    return () => {
+      alive = false
+      clearInterval(timer)
+      poller.cancel()
+      if (pollerRef.current === poller) pollerRef.current = null
     }
-    run()
-    const t = setInterval(run, ms)
-    return () => { alive = false; clearInterval(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps)
-  return [data, error]
+  }, [...deps, scopedCacheKey])
+  return [data, error, refresh]
 }

@@ -10,6 +10,7 @@ function formatDate(value) {
 
 export default function ActivityLog({ endpoint, title, description, accessLabel }) {
   const [logs, setLogs] = useState([])
+  const [hasLoaded, setHasLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -19,6 +20,7 @@ export default function ActivityLog({ endpoint, title, description, accessLabel 
     try {
       const result = await api(endpoint)
       setLogs(result.logs || [])
+      setHasLoaded(true)
     } catch (err) {
       setError(err.message || 'Unable to load activity logs')
     } finally {
@@ -51,9 +53,9 @@ export default function ActivityLog({ endpoint, title, description, accessLabel 
         </div>
 
         {error && <div role="alert" className="m-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
-        {loading ? <p className="p-6 text-sm text-slate-500">Loading activity...</p> :
-          !error && logs.length === 0 ? <p className="p-6 text-sm text-slate-500">No recorded activity found.</p> :
-          !error && (
+        {!hasLoaded
+          ? loading && <p className="p-6 text-sm text-slate-500">Loading activity...</p>
+          : logs.length === 0 ? <p className="p-6 text-sm text-slate-500">No recorded activity found.</p> : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[850px] text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">

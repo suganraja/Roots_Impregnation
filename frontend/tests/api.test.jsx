@@ -1,11 +1,47 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, fmtDur } from '../src/api.jsx'
+import { api, createPollRunner, fmtDur } from '../src/api.jsx'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
 describe('api helper', () => {
+  it('does not overlap poll requests and resumes after completion', async () => {
+    let resolveRequest
+    const request = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRequest = resolve }))
+      .mockResolvedValue('loaded')
+    const onData = vi.fn()
+    const onError = vi.fn()
+    const poll = createPollRunner(request, onData, onError)
+
+    const first = poll.run()
+    await poll.run()
+    expect(request).toHaveBeenCalledTimes(1)
+
+    resolveRequest('loaded')
+    await first
+    expect(onData).toHaveBeenCalledWith('loaded')
+    await poll.run()
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts the active poll and ignores its cancellation error', async () => {
+    const onData = vi.fn()
+    const onError = vi.fn()
+    const request = vi.fn(signal => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+    }))
+    const poll = createPollRunner(request, onData, onError)
+
+    const pending = poll.run()
+    poll.cancel()
+    await pending
+
+    expect(onData).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('sends JSON requests and returns JSON responses', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

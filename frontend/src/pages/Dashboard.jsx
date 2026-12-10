@@ -230,10 +230,10 @@ export default function Dashboard() {
   const { user } = useAuth()
   const { connected } = useLive()
 
-  const [st, err] = usePoll(() => api('/api/stats'), 2000)
-  const [rep, repErr] = usePoll(() => api('/api/report?limit=8'), 5000)
-  const [connection, connectionErr] = usePoll(() => api('/api/connection'), 5000)
-  const [analytics, analyticsErr] = usePoll(() => api('/api/reports/summary'), 15000)
+  const [st, err] = usePoll(signal => api('/api/stats', { signal }), 2000, [], 'dashboard:stats')
+  const [rep, repErr] = usePoll(signal => api('/api/report?limit=8', { signal }), 5000, [], 'dashboard:report')
+  const [connection, connectionErr] = usePoll(signal => api('/api/connection', { signal }), 5000, [], 'dashboard:connection')
+  const [analytics, analyticsErr] = usePoll(signal => api('/api/reports/summary', { signal }), 15000, [], 'dashboard:summary')
 
   const role = user?.role
   const visibleCards = navigationCards.filter(

@@ -14,7 +14,12 @@ const uptime = (s) => `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
 
 export default function LiveConnection() {
   const { connected } = useLive()
-  const [d, error] = usePoll(() => api('/api/connection'), 5000)
+  const [d, error] = usePoll(
+    signal => api('/api/connection', { signal }),
+    5000,
+    [],
+    'live-connection',
+  )
   const card = (title, status, lines) => (
     <div className="card p-4"><div className="flex items-center justify-between"><h3 className="rcpl-live-card-title">{title}</h3><S v={status} /></div>
       <div className="rcpl-live-card-details mt-2 space-y-1 text-slate-600">{lines.map((l) => <div key={l}>{l}</div>)}</div></div>)

@@ -6,7 +6,12 @@ import { PageHeader } from '../components/common.jsx'
 export default function Alerts() {
   const [filter, setFilter] = useState('ALL')
   const [search, setSearch] = useState('')
-  const [items, error] = usePoll(() => api('/api/anomalies?limit=100'), 5000)
+  const [items, error] = usePoll(
+    signal => api('/api/anomalies?limit=100', { signal }),
+    5000,
+    [],
+    'alerts:anomalies',
+  )
 
   const anomalies = Array.isArray(items) ? items : (items?.items || [])
   const kinds = [...new Set(anomalies.map((item) => item.kind).filter(Boolean))]

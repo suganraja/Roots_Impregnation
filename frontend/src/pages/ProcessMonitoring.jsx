@@ -51,10 +51,10 @@ function buildBasketJourneys(rows) {
 }
 
 export default function ProcessMonitoring() {
-  const [stats, statsError] = usePoll(() => api('/api/stats'), 5000)
-  const [report, reportError] = usePoll(() => api('/api/report?limit=100'), 5000)
-  const [sessionData, sessionError] = usePoll(() => api('/api/sessions'), 5000)
-  const [zoneData, zoneError] = usePoll(() => api('/api/cameras/CAM-01/zones'), 30000)
+  const [stats, statsError] = usePoll(signal => api('/api/stats', { signal }), 5000, [], 'process:stats')
+  const [report, reportError] = usePoll(signal => api('/api/report?limit=100', { signal }), 5000, [], 'process:report')
+  const [sessionData, sessionError] = usePoll(signal => api('/api/sessions', { signal }), 5000, [], 'process:sessions')
+  const [zoneData, zoneError] = usePoll(signal => api('/api/cameras/CAM-01/zones', { signal }), 30000, [], 'process:zones:CAM-01')
 
   const sessions = Array.isArray(sessionData) ? sessionData : (sessionData?.sessions || [])
   const rows = report?.rows || []

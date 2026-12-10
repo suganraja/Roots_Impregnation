@@ -1,5 +1,5 @@
 /* Notification Center: All / Unread / Read, severity + category filters, mark read, preferences. Real events only. */
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, usePoll } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
@@ -10,21 +10,21 @@ export default function Notifications() {
   const [tab, setTab] = useState('all')
   const [severity, setSeverity] = useState('')
   const [category, setCategory] = useState('')
-  const [data, setData] = useState(null)
   const [pref, setPref] = useState(null)
-  const [error, setError] = useState(null)
-
-  const load = useCallback(() => api(`/api/notifications?${qs({ status: tab, severity, category, limit: 100 })}`)
-    .then((d) => { setData(d); setError(null) }).catch((e) => setError(e.message)), [tab, severity, category])
-  useEffect(() => { load() }, [load])
-  usePoll(() => api('/api/notifications/unread-count').then((d) => d), 30000)   // keeps the sync running while the page is open
+  const notificationQuery = qs({ status: tab, severity, category, limit: 100 })
+  const [data, error, refreshNotifications] = usePoll(
+    signal => api(`/api/notifications?${notificationQuery}`, { signal }),
+    15000,
+    [notificationQuery],
+    `notifications:list:${notificationQuery}`,
+  )
   useEffect(() => { api('/api/notifications/preferences').then(setPref).catch(() => {}) }, [])
 
-  const markRead = async (id) => { try { await api(`/api/notifications/${id}/read`, { method: 'POST' }); load() } catch (e) { show('error', e.message) } }
-  const markAll = async () => { try { const r = await api('/api/notifications/read-all', { method: 'POST' }); show('ok', `${r.marked} marked as read`); load() } catch (e) { show('error', e.message) } }
+  const markRead = async (id) => { try { await api(`/api/notifications/${id}/read`, { method: 'POST' }); refreshNotifications() } catch (e) { show('error', e.message) } }
+  const markAll = async () => { try { const r = await api('/api/notifications/read-all', { method: 'POST' }); show('ok', `${r.marked} marked as read`); refreshNotifications() } catch (e) { show('error', e.message) } }
   const savePref = async (next) => {
     setPref(next)
-    try { await api('/api/notifications/preferences', { method: 'PUT', json: { muted_categories: next.muted_categories, min_severity: next.min_severity } }); load() }
+    try { await api('/api/notifications/preferences', { method: 'PUT', json: { muted_categories: next.muted_categories, min_severity: next.min_severity } }); refreshNotifications() }
     catch (e) { show('error', e.message) }
   }
   const toggleCat = (c) => savePref({ ...pref, muted_categories: pref.muted_categories.includes(c) ? pref.muted_categories.filter((x) => x !== c) : [...pref.muted_categories, c] })

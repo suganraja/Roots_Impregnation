@@ -48,6 +48,7 @@ export default function Reports() {
   const [f, setF] = useState({ date_from: new Date(today.getTime() - 6 * 864e5).toISOString().slice(0, 10), date_to: today.toISOString().slice(0, 10), granularity: 'day', shift_id: '' })
   const [shifts, setShifts] = useState([])
   const [data, setData] = useState(null)
+  const [loadedFilters, setLoadedFilters] = useState(null)
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(false)
 
@@ -57,13 +58,14 @@ export default function Reports() {
     let alive = true
     setLoading(true)
     api(`/api/reports/summary?${qs(f)}`)
-      .then((d) => { if (alive) { setData(d); setError(null) } })
-      .catch((e) => { if (alive) { setError(e.message); setData(null) } })
+      .then((d) => { if (alive) { setData(d); setLoadedFilters({ ...f }); setError(null) } })
+      .catch((e) => { if (alive) setError(e.message) })
       .finally(() => alive && setLoading(false))
     return () => { alive = false }
   }, [f])
 
   const set = (k) => (e) => setF((old) => ({ ...old, [k]: e.target.value }))
+  const displayedFilters = loadedFilters || f
   const series = data?.series || []
   const max = Math.max(1, ...series.map((r) => Number(r.baskets || 0)))
   const t = data?.totals
@@ -114,7 +116,7 @@ export default function Reports() {
         </div>
       </section>
 
-      {error && <Banner kind="error">{error}</Banner>}
+      {error && <Banner kind="error">{error}{data && ' Showing previously loaded results.'}</Banner>}
       {loading && !data && <Loading text="Loading report data..." />}
 
       {data && (
@@ -125,7 +127,7 @@ export default function Reports() {
                 <p className="text-xs font-bold uppercase tracking-[0.16em] text-teal-700">Selected period</p>
                 <h2 className="mt-1 text-lg font-bold text-slate-900">Production summary</h2>
               </div>
-              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{f.date_from} to {f.date_to}</span>
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{displayedFilters.date_from} to {displayedFilters.date_to}</span>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
               <SummaryCard label="Total baskets" value={t.baskets} note="Recorded in selected period" icon={PackageIcon} tone="navy" />

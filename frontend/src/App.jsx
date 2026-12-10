@@ -30,6 +30,7 @@ import Notifications from './pages/Notifications.jsx'
 import Help from './pages/Help.jsx'
 import Profile from './pages/Profile.jsx'
 import LiveConnection from './pages/LiveConnection.jsx'
+import { LiveMonitoringStateProvider } from './liveMonitoringState.jsx'
 
 const navigation = [
   {
@@ -258,7 +259,12 @@ function RoleGuard({ allowedRoles, children }) {
 function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand }) {
   const { connected } = useLive()
   const { user, logout } = useAuth()
-  const [unread] = usePoll(() => api('/api/notifications/unread-count'), 30000)   // real unread count for the badge
+  const [unread] = usePoll(
+    signal => api('/api/notifications/unread-count', { signal }),
+    30000,
+    [],
+    'notifications:unread-count',
+  )   // real unread count for the badge
 
   const visibleNavigation = navigation.map((group) => ({
     ...group,
@@ -641,34 +647,36 @@ function Shell() {
         </header>
 
         <main className={`rcpl-main mx-auto min-h-[calc(100vh-56px)] w-full max-w-[1700px] p-4 md:p-7 print:p-0 ${location.pathname === '/process' ? 'rcpl-main-process' : ''}`}>
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/digital-dashboard" element={<DigitalDashboard />} />
-            <Route path="/live" element={<Camera />} />
-            <Route path="/camera" element={<CameraManagement />} />
-            <Route path="/machines" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><MachineConnection /></RoleGuard>} />
-            <Route path="/manual" element={<UserManual />} />
-            <Route path="/video" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><VideoAnalysis /></RoleGuard>} />
-            <Route path="/zones" element={<ZoneSetup />} />
-            <Route path="/batches" element={<Batches />} />
-            <Route path="/process" element={<ProcessMonitoring />} />
-            <Route path="/alerts" element={<Alerts />} />
-            <Route path="/reports" element={<Reports />} />
-            <Route path="/shifts" element={<Shifts />} />
-            <Route path="/users" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><AccountManagement endpoint="/api/users/" accountRole="USER" title="User Management" description="Manage user accounts according to your account role and permissions." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
-            <Route path="/user-log" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/users" title="User Log" description="Monitor recorded activities performed by user accounts." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
-            <Route path="/admins" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AccountManagement endpoint="/api/admins/" accountRole="ADMIN" title="Admin Management" description="Create and manage Admin accounts across the system." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />
-            <Route path="/admin-log" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/admins" title="Admin Log" description="Monitor recorded activities performed by Admin accounts." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />
-            <Route path="/recovery-requests" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><RecoveryRequests /></RoleGuard>} />
-            <Route path="/settings" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><SystemSettings /></RoleGuard>} />
-            <Route path="/audit" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AuditLogs /></RoleGuard>} />
-            <Route path="/backup" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><Backup /></RoleGuard>} />
-            <Route path="/notifications" element={<Notifications />} />
-            <Route path="/connection" element={<LiveConnection />} />
-            <Route path="/help" element={<Help />} />
-            <Route path="/profile" element={<Profile />} />
-            <Route path="*" element={<Dashboard />} />
-          </Routes>
+          <LiveMonitoringStateProvider>
+            <Routes>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/digital-dashboard" element={<DigitalDashboard />} />
+              <Route path="/live" element={<Camera />} />
+              <Route path="/camera" element={<CameraManagement />} />
+              <Route path="/machines" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><MachineConnection /></RoleGuard>} />
+              <Route path="/manual" element={<UserManual />} />
+              <Route path="/video" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><VideoAnalysis /></RoleGuard>} />
+              <Route path="/zones" element={<ZoneSetup />} />
+              <Route path="/batches" element={<Batches />} />
+              <Route path="/process" element={<ProcessMonitoring />} />
+              <Route path="/alerts" element={<Alerts />} />
+              <Route path="/reports" element={<Reports />} />
+              <Route path="/shifts" element={<Shifts />} />
+              <Route path="/users" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><AccountManagement endpoint="/api/users/" accountRole="USER" title="User Management" description="Manage user accounts according to your account role and permissions." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
+              <Route path="/user-log" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/users" title="User Log" description="Monitor recorded activities performed by user accounts." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
+              <Route path="/admins" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AccountManagement endpoint="/api/admins/" accountRole="ADMIN" title="Admin Management" description="Create and manage Admin accounts across the system." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />
+              <Route path="/admin-log" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/admins" title="Admin Log" description="Monitor recorded activities performed by Admin accounts." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />
+              <Route path="/recovery-requests" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><RecoveryRequests /></RoleGuard>} />
+              <Route path="/settings" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><SystemSettings /></RoleGuard>} />
+              <Route path="/audit" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AuditLogs /></RoleGuard>} />
+              <Route path="/backup" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><Backup /></RoleGuard>} />
+              <Route path="/notifications" element={<Notifications />} />
+              <Route path="/connection" element={<LiveConnection />} />
+              <Route path="/help" element={<Help />} />
+              <Route path="/profile" element={<Profile />} />
+              <Route path="*" element={<Dashboard />} />
+            </Routes>
+          </LiveMonitoringStateProvider>
         </main>
       </div>
     </div>
