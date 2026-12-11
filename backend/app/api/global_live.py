@@ -21,7 +21,6 @@ from fastapi.responses import StreamingResponse
 from ..core.config import get_settings
 from ..services.camera_stream import camera_stream_manager
 from ..services.zone_config_service import (
-    ensure_camera_zone_assignments,
     get_assignments,
     get_camera_with_zones,
     get_zone_config,
@@ -46,7 +45,6 @@ router = APIRouter(
 @router.get("/cameras")
 def global_live_cameras(user=Depends(get_current_user)):
     """All five Global LIVE cameras with their assigned zones and saved-configuration state."""
-    ensure_camera_zone_assignments()
     seen = set()
     camera_ids = []
     for a in get_assignments():

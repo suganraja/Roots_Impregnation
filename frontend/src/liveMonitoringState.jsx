@@ -16,6 +16,7 @@ function createGlobalLiveState() {
   return {
     cameras: [],
     zonesByCamera: {},
+    batches: [],
     baskets: [],
     reviews: [],
     process: null,

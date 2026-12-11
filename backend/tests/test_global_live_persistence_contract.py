@@ -9,6 +9,7 @@ from app.database.global_live_models import (
     GlobalBasket,
     GlobalBasketEvent,
     GlobalBasketLink,
+    GlobalLiveBatch,
     GlobalZoneVisit,
 )
 from app.database.models import Base
@@ -24,13 +25,23 @@ def isolated_store():
 
 
 def _create_basket(persistence, session, at, basket_no):
+    batch_id = f"BATCH-{at:%Y%m%d}-001"
+    if session.get(GlobalLiveBatch, batch_id) is None:
+        session.add(GlobalLiveBatch(
+            batch_id=batch_id,
+            batch_date=at.date(),
+            daily_sequence=1,
+            status="FORMING",
+            created_at=at,
+        ))
+        session.flush()
     return persistence.create_coordinated_basket(
         session,
         at,
         "CAM-01",
         "Z1",
         0.9,
-        "BATCH-001",
+        batch_id,
         basket_no,
         {"basket_no": basket_no, "visited_zones": ["Z1"]},
     )
@@ -43,8 +54,8 @@ def test_coordinated_ids_events_and_tracker_sessions_are_idempotent(isolated_sto
         first_pk, first_id = _create_basket(persistence, db, at, 1)
         second_pk, second_id = _create_basket(persistence, db, at, 2)
 
-        assert first_id == "BASKET-001"
-        assert second_id == "BASKET-002"
+        assert first_id == f"BASKET-{at:%Y%m%d}-0001"
+        assert second_id == f"BASKET-{at:%Y%m%d}-0002"
         assert persistence.record_event(
             first_pk, "OBSERVATION:once", "OBSERVATION", at, "CAM-01", "Z1",
             session=db,
@@ -133,3 +144,4 @@ def test_session_rollback_removes_basket_and_creation_event(isolated_store):
     with isolated_store() as db:
         assert db.scalar(select(func.count()).select_from(GlobalBasket)) == 0
         assert db.scalar(select(func.count()).select_from(GlobalBasketEvent)) == 0
+        assert db.scalar(select(func.count()).select_from(GlobalLiveBatch)) == 0

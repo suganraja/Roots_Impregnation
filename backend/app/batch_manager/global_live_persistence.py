@@ -10,29 +10,20 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from ..core.config import get_settings
-from ..database.models import Batch
 from ..database.global_live_models import (
     GlobalBasket,
     GlobalBasketEvent,
     GlobalBasketLink,
     GlobalIdentityReview,
+    GlobalLiveBatch,
+    GlobalLiveBatchMembership,
     GlobalZoneVisit,
 )
 from ..database.session import session_scope
+from .global_live_ids import daily_identifier, next_daily_number
 
 
 _id_lock = threading.Lock()
-
-
-def _next_number(values: list[str | None]) -> int:
-    numbers = []
-    for value in values:
-        try:
-            numbers.append(int(value.rsplit("-", 1)[1]))
-        except (AttributeError, ValueError, IndexError):
-            continue
-    return max(numbers, default=0) + 1
 
 
 def _event_once(session, basket_pk: int, event_key: str, event_type: str,
@@ -61,6 +52,25 @@ def _event_once(session, basket_pk: int, event_key: str, event_type: str,
 class GlobalLivePersistence:
     """Atomic ID allocation and persistence for Global LIVE baskets."""
 
+    def create_batch(self, session, entry_at: datetime) -> str:
+        with _id_lock:
+            sequences = session.scalars(
+                select(GlobalLiveBatch.daily_sequence).where(
+                    GlobalLiveBatch.batch_date == entry_at.date()
+                )
+            ).all()
+            number = max(sequences, default=0) + 1
+            batch_id = daily_identifier("BATCH", entry_at, number, 3)
+            session.add(GlobalLiveBatch(
+                batch_id=batch_id,
+                batch_date=entry_at.date(),
+                daily_sequence=number,
+                status="FORMING",
+                created_at=entry_at,
+            ))
+            session.flush()
+            return batch_id
+
     def create_coordinated_basket(
         self,
         session,
@@ -79,17 +89,36 @@ class GlobalLivePersistence:
             raise ValueError("A batch ID is required for a coordinated basket.")
 
         with _id_lock:
-            existing_ids = session.scalars(select(GlobalBasket.basket_id)).all()
-            next_number = max(
-                (
-                    int(value.removeprefix("BASKET-"))
-                    for value in existing_ids
-                    if value.startswith("BASKET-")
-                    and value.removeprefix("BASKET-").isdigit()
-                ),
-                default=0,
-            ) + 1
-            basket_id = f"BASKET-{next_number:03d}"
+            batch = session.get(GlobalLiveBatch, batch_id)
+            if batch is None or batch.status != "FORMING":
+                raise ValueError("The Global LIVE batch is not accepting baskets.")
+            members = list(session.scalars(
+                select(GlobalLiveBatchMembership)
+                .where(GlobalLiveBatchMembership.batch_id == batch_id)
+                .order_by(GlobalLiveBatchMembership.slot)
+            ))
+            expected_slot = 1 if not members else 2
+            if basket_no != expected_slot or len(members) >= 2:
+                raise ValueError("A Global LIVE batch accepts exactly slots 1 and 2.")
+            if members:
+                first_basket = session.get(GlobalBasket, members[0].global_basket_id)
+                if (
+                    members[0].slot != 1
+                    or first_basket is None
+                    or first_basket.status != "ACTIVE"
+                    or first_basket.current_zone != "Z1"
+                ):
+                    raise ValueError(
+                        "The second basket can join only while slot 1 is active in Z1."
+                    )
+
+            existing_ids = session.scalars(
+                select(GlobalBasket.basket_id).where(
+                    GlobalBasket.basket_id.like(f"BASKET-{entry_at:%Y%m%d}-%")
+                )
+            ).all()
+            basket_number = next_daily_number("BASKET", entry_at, existing_ids)
+            basket_id = daily_identifier("BASKET", entry_at, basket_number, 4)
             basket = GlobalBasket(
                 basket_id=basket_id,
                 batch_id=batch_id,
@@ -104,6 +133,15 @@ class GlobalLivePersistence:
             )
             session.add(basket)
             session.flush()
+            session.add(GlobalLiveBatchMembership(
+                batch_id=batch_id,
+                global_basket_id=basket.id,
+                slot=basket_no,
+                joined_at=entry_at,
+            ))
+            if basket_no == 2:
+                batch.status = "FORMED"
+
             _event_once(
                 session,
                 basket.id,
@@ -132,96 +170,40 @@ class GlobalLivePersistence:
         join_batch_id: str | None = None,
         evidence: dict | None = None,
     ) -> tuple[int, str, str, int]:
-        cfg = get_settings()
         if zone_id != "Z1":
             raise ValueError(
                 "A new Global LIVE basket can only be created after a confirmed Z1 entry."
             )
         first_seen_at = first_seen_at or entry_at
 
-        with _id_lock:
-            with session_scope() as session:
-                basket_prefix = f"{cfg.batch_prefix}-{entry_at:%Y%m%d}-"
-                old_basket_ids = list(session.scalars(
-                    select(Batch.batch_id).where(
-                        Batch.batch_id.like(basket_prefix + "%")
-                    )
-                ))
-                global_basket_ids = list(session.scalars(
-                    select(GlobalBasket.basket_id).where(
-                        GlobalBasket.basket_id.like(basket_prefix + "%")
-                    )
-                ))
-                basket_number = _next_number(old_basket_ids + global_basket_ids)
-                basket_id = f"{basket_prefix}{basket_number:04d}"
-
-                if join_batch_id:
-                    members = list(session.scalars(
-                        select(GlobalBasket).where(
-                            GlobalBasket.batch_id == join_batch_id,
-                            GlobalBasket.status == "ACTIVE",
-                        )
-                    ))
-                    if len(members) != 1 or members[0].current_zone != "Z1":
-                        raise ValueError(
-                            "A Global LIVE batch can accept its second basket "
-                            "only while exactly one active member remains in Z1."
-                        )
-                    batch_id = join_batch_id
-                    basket_no = 2
-                else:
-                    group_prefix = f"{cfg.group_prefix}-{entry_at:%Y%m%d}-"
-                    old_group_ids = list(session.scalars(
-                        select(Batch.group_id).where(
-                            Batch.group_id.like(group_prefix + "%")
-                        ).distinct()
-                    ))
-                    global_group_ids = list(session.scalars(
-                        select(GlobalBasket.batch_id).where(
-                            GlobalBasket.batch_id.like(group_prefix + "%")
-                        ).distinct()
-                    ))
-                    group_number = _next_number(old_group_ids + global_group_ids)
-                    batch_id = f"{group_prefix}{group_number:03d}"
-                    basket_no = 1
-
-                basket = GlobalBasket(
-                    basket_id=basket_id,
-                    batch_id=batch_id,
-                    current_zone=zone_id,
-                    current_camera_id=camera_id,
-                    status="ACTIVE",
-                    tracking_status="TRACKING",
-                    confidence=float(confidence),
-                    first_seen_at=first_seen_at,
-                    last_seen_at=entry_at,
-                    review_required=False,
-                    process_state={
-                        "basket_no": basket_no,
-                        "visited_zones": [],
-                        "completed_processes": [],
-                    },
-                )
-                session.add(basket)
-                session.flush()
-
-                _event_once(
-                    session,
-                    basket.id,
-                    f"BASKET_CREATED:{basket_id}",
-                    "BASKET_CREATED",
-                    camera_id,
-                    zone_id,
-                    entry_at,
-                    {
-                        "basket_id": basket_id,
-                        "batch_id": batch_id,
-                        "basket_no": basket_no,
-                        "confidence": float(confidence),
-                        "evidence": evidence or {},
-                    },
-                )
-                return basket.id, basket_id, batch_id, basket_no
+        with session_scope() as session:
+            if join_batch_id:
+                batch_id = join_batch_id
+                basket_no = 2
+            else:
+                batch_id = self.create_batch(session, entry_at)
+                basket_no = 1
+            state = {
+                "basket_no": basket_no,
+                "visited_zones": ["Z1"],
+                "route": [],
+                "required_process_zones": [],
+                "required_process_complete": False,
+            }
+            basket_pk, basket_id = self.create_coordinated_basket(
+                session,
+                entry_at,
+                camera_id,
+                zone_id,
+                confidence,
+                batch_id,
+                basket_no,
+                state,
+                evidence,
+            )
+            if first_seen_at != entry_at:
+                session.get(GlobalBasket, basket_pk).first_seen_at = first_seen_at
+            return basket_pk, basket_id, batch_id, basket_no
 
     def update_basket(self, basket_pk: int, **fields) -> None:
         allowed = {

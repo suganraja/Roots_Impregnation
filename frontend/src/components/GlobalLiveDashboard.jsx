@@ -17,6 +17,7 @@ export async function refreshGlobalLiveData(request, updateState) {
       row.id || row.camera_id,
       (row.zones || []).filter(zone => zone.is_active && zone.points?.length >= 3),
     ]))],
+    ['batches', '/api/global-live/runtime/batches'],
     ['baskets', '/api/global-live/runtime/baskets'],
     ['reviews', '/api/global-live/runtime/identity-reviews'],
     ['process', '/api/global-live/runtime/process/status'],
@@ -79,7 +80,10 @@ function CameraCard({ camera, zones }) {
           {detections.map(detection => {
             const [x1, y1, x2, y2] = detection.bbox
             const color = detection.class_name === 'loaded_basket' ? '#22c55e' : '#f59e0b'
-            const label = `${detection.class_name === 'loaded_basket' ? 'Loaded' : 'Unloaded'} · ${Math.round(detection.confidence * 100)}% · T${detection.tracker_id} · ${detection.basket_id || 'Identity pending'}`
+            const identity = detection.basket_id
+              ? `${detection.batch_id || 'Batch pending'} · ${detection.basket_id}`
+              : 'Identity pending'
+            const label = `${detection.class_name === 'loaded_basket' ? 'Loaded' : 'Unloaded'} · ${Math.round(detection.confidence * 100)}% · T${detection.tracker_id} · ${identity}`
             return (
               <g key={`${detection.tracker_session}:${detection.tracker_id}`}>
                 <rect x={x1} y={y1} width={x2 - x1} height={y2 - y1} fill="none" stroke={color} strokeWidth="3" />
@@ -104,7 +108,7 @@ export default function GlobalLiveDashboard() {
   const { subscribe } = useLive()
   const { globalState, updateGlobalState, globalRefreshInFlight } = useLiveMonitoringState()
   const {
-    cameras, zonesByCamera, baskets, reviews, process, timeline, selectedBasketId,
+    cameras, zonesByCamera, batches, baskets, reviews, process, timeline, selectedBasketId,
     basketDetail, selection, availabilityReason,
   } = globalState
   const report = globalState.report || {
@@ -113,6 +117,8 @@ export default function GlobalLiveDashboard() {
   }
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const [routeDraft, setRouteDraft] = useState([])
+  const [capacityDraft, setCapacityDraft] = useState({})
   const refreshTimer = useRef(null)
   const canResolve = ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
   const alerts = [
@@ -131,6 +137,10 @@ export default function GlobalLiveDashboard() {
         message: `${event.event_type.replaceAll('_', ' ')} for ${event.basket_id} at ${event.zone_id || 'unknown zone'}.`,
       })),
   ]
+
+  useEffect(() => {
+    setRouteDraft(basketDetail?.required_process_zones || [])
+  }, [basketDetail])
 
   const refresh = useCallback(async () => {
     if (globalRefreshInFlight.current) return
@@ -220,6 +230,46 @@ export default function GlobalLiveDashboard() {
     }
   }
 
+  async function saveBasketRoute() {
+    if (!basketDetail) return
+    setBusy(`route-${basketDetail.basket_id}`)
+    try {
+      const updated = await api(
+        `/api/global-live/runtime/baskets/${encodeURIComponent(basketDetail.basket_id)}/route`,
+        { method: 'PUT', json: { required_zones: routeDraft } },
+      )
+      updateGlobalState('basketDetail', previous => previous
+        ? { ...previous, ...updated, process_route_configured: Boolean(updated.required_process_zones?.length) }
+        : previous)
+      await refresh()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function updateCapacity(zoneId) {
+    const raw = capacityDraft[zoneId] ?? process?.occupancy?.find(zone => zone.zone_id === zoneId)?.capacity
+    const capacity = Number(raw)
+    if (!Number.isInteger(capacity) || capacity < 1) {
+      setError(`Enter a positive whole-number capacity for ${zoneId}.`)
+      return
+    }
+    setBusy(`capacity-${zoneId}`)
+    try {
+      await api(`/api/global-live/runtime/process/capacity/${zoneId}`, {
+        method: 'PUT',
+        json: { capacity },
+      })
+      await refresh()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   return (
     <section id="global-live-dashboard" className="space-y-5 border-t border-slate-200 pt-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -283,7 +333,11 @@ export default function GlobalLiveDashboard() {
                   <td className="px-4 py-3">{basket.basket_state?.replaceAll('_', ' ') || 'Unknown'}</td>
                   <td className="px-4 py-3">{basket.status}</td>
                   <td className="px-4 py-3">{basket.tracking_status}</td>
-                  <td className="px-4 py-3">{basket.required_process_complete ? 'Complete' : 'Incomplete'}</td>
+                  <td className="px-4 py-3">
+                    {basket.required_process_complete === null
+                      ? 'Route not configured'
+                      : basket.required_process_complete ? 'Complete' : 'Incomplete'}
+                  </td>
                 </tr>
               ))}
               {!baskets.length && <tr><td className="px-4 py-5 text-slate-500" colSpan="7">No persisted baskets yet.</td></tr>}
@@ -304,6 +358,40 @@ export default function GlobalLiveDashboard() {
             <button type="button" className="btn btn-ghost" onClick={() => updateGlobalState('selectedBasketId', '')}>
               Close
             </button>
+          </div>
+          <div className="border-b border-slate-200 p-4">
+            <h4 className="text-sm font-semibold">Required process tanks</h4>
+            <p className="mt-1 text-xs text-slate-500">
+              Selected tanks may be visited in any order. Completion is recorded only after the configured route is completed and exited.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              {['Z4', 'Z5', 'Z6', 'Z7'].map(zoneId => (
+                <label key={zoneId} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={routeDraft.includes(zoneId)}
+                    disabled={!canResolve || !basketDetail.process_route_editable || busy === `route-${basketDetail.basket_id}`}
+                    onChange={event => setRouteDraft(previous => event.target.checked
+                      ? [...previous, zoneId]
+                      : previous.filter(item => item !== zoneId))}
+                  />
+                  {zoneId}
+                </label>
+              ))}
+              {canResolve && basketDetail.process_route_editable && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy === `route-${basketDetail.basket_id}`}
+                  onClick={saveBasketRoute}
+                >
+                  Save route
+                </button>
+              )}
+              {!basketDetail.process_route_configured && (
+                <span className="text-sm text-amber-700">No required tank route configured.</span>
+              )}
+            </div>
           </div>
           <div className="grid gap-4 p-4 xl:grid-cols-2">
             <div className="overflow-x-auto">
@@ -407,9 +495,37 @@ export default function GlobalLiveDashboard() {
           </div>
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
             {(process?.occupancy || []).map(zone => (
-              <div key={zone.zone_id} className="flex justify-between rounded-md bg-slate-50 px-3 py-2 text-sm">
-                <span>{zone.zone_id} · {zone.name}</span>
-                <span>{zone.occupancy}{zone.capacity ? ` / ${zone.capacity}` : ''}</span>
+              <div key={zone.zone_id} className="rounded-md bg-slate-50 px-3 py-2 text-sm">
+                <div className="flex justify-between gap-2">
+                  <span>{zone.zone_id} · {zone.name}</span>
+                  <span>{zone.occupancy} / {zone.capacity_configured ? zone.capacity : 'Not configured'}</span>
+                </div>
+                {canResolve && ['Z4', 'Z5', 'Z6', 'Z7'].includes(zone.zone_id) && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <label className="text-xs text-slate-600" htmlFor={`capacity-${zone.zone_id}`}>Capacity</label>
+                    <input
+                      id={`capacity-${zone.zone_id}`}
+                      className="input w-20 text-xs"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={capacityDraft[zone.zone_id] ?? (zone.capacity ?? '')}
+                      onChange={event => setCapacityDraft(previous => ({
+                        ...previous,
+                        [zone.zone_id]: event.target.value,
+                      }))}
+                      aria-label={`${zone.zone_id} capacity`}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={busy === `capacity-${zone.zone_id}` || !String(capacityDraft[zone.zone_id] ?? zone.capacity ?? '').trim()}
+                      onClick={() => updateCapacity(zone.zone_id)}
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -478,6 +594,34 @@ export default function GlobalLiveDashboard() {
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="border-b border-slate-200 px-4 py-3">
+          <h3 className="font-semibold text-slate-900">Two-basket batch tracking</h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+              <tr>{['Batch ID', 'Status', 'Confirmed baskets', 'Slot 1', 'Slot 2'].map(label =>
+                <th key={label} className="px-4 py-3">{label}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {batches.map(batch => (
+                <tr key={batch.batch_id}>
+                  <td className="px-4 py-3 font-semibold">{batch.batch_id}</td>
+                  <td className="px-4 py-3">{batch.status}</td>
+                  <td className="px-4 py-3">{batch.basket_count} / 2</td>
+                  {[1, 2].map(slot => {
+                    const member = batch.baskets?.find(item => item.slot === slot)
+                    return <td key={slot} className="px-4 py-3">{member?.basket_id || 'Waiting for basket'}</td>
+                  })}
+                </tr>
+              ))}
+              {!batches.length && <tr><td className="px-4 py-5 text-slate-500" colSpan={5}>No persisted batches yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="border-b border-slate-200 px-4 py-3">
           <h3 className="font-semibold text-slate-900">Global LIVE report</h3>
         </div>
         <div className="overflow-x-auto">
@@ -504,6 +648,7 @@ export default function GlobalLiveDashboard() {
             <li key={`${event.basket_id}-${event.event_type}-${event.occurred_at}-${index}`} className="flex flex-wrap gap-x-3 border-l-2 border-orange-400 pl-3">
               <time className="text-xs text-slate-500">{event.occurred_at}</time>
               <strong>{event.basket_id}</strong>
+              <span>{event.batch_id || ''}</span>
               <span>{event.event_type}</span>
               <span>{event.zone_id || ''}</span>
             </li>

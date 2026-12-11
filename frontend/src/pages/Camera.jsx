@@ -390,6 +390,7 @@ export default function Camera() {
               <CameraTile
                 key={id}
                 id={id}
+                index={index}
                 tileOrder={index + 1}
                 cam={cam}
                 selected={selected}

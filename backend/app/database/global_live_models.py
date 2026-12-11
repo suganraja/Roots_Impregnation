@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from sqlalchemy import (
-    DateTime, Float, ForeignKey, Integer, JSON, String, Text, Boolean,
+    CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text, Boolean,
     UniqueConstraint, Index
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -29,6 +29,41 @@ class GlobalBasket(Base):
     process_state: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class GlobalLiveBatch(Base):
+    __tablename__ = "global_live_batches"
+    __table_args__ = (
+        UniqueConstraint("batch_date", "daily_sequence"),
+        CheckConstraint("daily_sequence > 0"),
+        CheckConstraint("status IN ('FORMING', 'FORMED', 'COMPLETED')"),
+    )
+
+    batch_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    batch_date: Mapped[date] = mapped_column(Date, index=True)
+    daily_sequence: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(24), default="FORMING", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class GlobalLiveBatchMembership(Base):
+    __tablename__ = "global_live_batch_memberships"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "slot"),
+        UniqueConstraint("global_basket_id"),
+        CheckConstraint("slot IN (1, 2)"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    batch_id: Mapped[str] = mapped_column(
+        ForeignKey("global_live_batches.batch_id"), index=True
+    )
+    global_basket_id: Mapped[int] = mapped_column(
+        ForeignKey("global_baskets.id"), index=True
+    )
+    slot: Mapped[int] = mapped_column(Integer)
+    joined_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class GlobalZoneVisit(Base):
@@ -189,4 +224,13 @@ class GlobalLiveZoneAvailabilityHistory(Base):
     status: Mapped[str] = mapped_column(String(20))
     reason: Mapped[str] = mapped_column(Text, default="")
     updated_by: Mapped[str] = mapped_column(String(80), default="system")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class GlobalZoneCapacity(Base):
+    __tablename__ = "global_zone_capacity"
+
+    zone_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    capacity: Mapped[int] = mapped_column(Integer)
+    occupied: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

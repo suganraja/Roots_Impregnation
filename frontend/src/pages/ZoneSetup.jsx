@@ -37,6 +37,8 @@ export default function ZoneSetup() {
   const [drafts, setDrafts] = useState({})        // cameraId => {zones, origW, origH, encW, encH}
   const [status, setStatus] = useState(null)      // {kind, text} banner
   const [saving, setSaving] = useState({})        // `${cameraId}:${zoneId}` => true
+  const [deleting, setDeleting] = useState({})
+  const [editorResetKey, setEditorResetKey] = useState(0)
   const [cameraStatus, setCameraStatus] = useState({})
   const [toast] = useToast()
 
@@ -78,19 +80,25 @@ export default function ZoneSetup() {
   }, [cameras])
 
   /* ---------- draft history (undo/redo) ---------- */
-  const pushHistory = (cid, zones) => {
-    const stack = undoStack.current[cid] || []
+  const historyKey = (cid, zoneId) => zoneId ? `${cid}:${zoneId}` : cid
+  const pushHistory = (cid, zones, zoneId = null) => {
+    const key = historyKey(cid, zoneId)
+    const stack = undoStack.current[key] || []
     const last = stack[stack.length - 1]
     if (last && JSON.stringify(last) === JSON.stringify(zones)) return
     stack.push(JSON.parse(JSON.stringify(zones)))
     if (stack.length > 50) stack.shift()
-    undoStack.current[cid] = stack
-    redoStack.current[cid] = []
+    undoStack.current[key] = stack
+    redoStack.current[key] = []
   }
-  const commitZones = useCallback((cid, next) => {
+  const commitZones = useCallback((cid, next, options = {}) => {
     const current = draftRef.current[cid]?.zones || []
     const resolved = typeof next === 'function' ? next(current) : next
-    pushHistory(cid, current)          // capture the state before this edit
+    if (options.begin) {
+      pushHistory(cid, current, options.zoneId)
+    } else if (options.record !== false) {
+      pushHistory(cid, current, options.zoneId)
+    }
     const d = draftRef.current[cid] || { zones: [], origW: 0, origH: 0, encW: 0, encH: 0 }
     d.zones = resolved
     draftRef.current[cid] = d
@@ -99,27 +107,32 @@ export default function ZoneSetup() {
 
   const undo = useCallback(() => {
     if (!selectedCameraId) return
-    const stack = undoStack.current[selectedCameraId] || []
+    const zoneId = draftRef.current[selectedCameraId]?.zones[selectedZoneIndex]?.zone_id
+    const key = historyKey(selectedCameraId, zoneId)
+    const stack = undoStack.current[key] || undoStack.current[selectedCameraId] || []
     const prev = stack.pop()
     if (!prev) return
-    redoStack.current[selectedCameraId].push(JSON.parse(JSON.stringify(draftRef.current[selectedCameraId]?.zones || [])))
+    redoStack.current[key] = redoStack.current[key] || []
+    redoStack.current[key].push(JSON.parse(JSON.stringify(draftRef.current[selectedCameraId]?.zones || [])))
     const d = draftRef.current[selectedCameraId] || {}
     d.zones = prev
     draftRef.current[selectedCameraId] = d
     setDrafts((prevState) => ({ ...prevState, [selectedCameraId]: d }))
     setSelectedZoneIndex((i) => (i == null || i >= prev.length ? Math.max(0, prev.length - 1) : i))
-  }, [selectedCameraId])
+  }, [selectedCameraId, selectedZoneIndex])
 
   const redo = useCallback(() => {
     if (!selectedCameraId) return
-    const stack = redoStack.current[selectedCameraId] || []
+    const zoneId = draftRef.current[selectedCameraId]?.zones[selectedZoneIndex]?.zone_id
+    const key = historyKey(selectedCameraId, zoneId)
+    const stack = redoStack.current[key] || redoStack.current[selectedCameraId] || []
     const nxt = stack.pop()
     if (!nxt) return
     const d = draftRef.current[selectedCameraId] || {}
     d.zones = nxt
     draftRef.current[selectedCameraId] = d
     setDrafts((prevState) => ({ ...prevState, [selectedCameraId]: d }))
-  }, [selectedCameraId])
+  }, [selectedCameraId, selectedZoneIndex])
 
   /* ---------- frame loading ---------- */
   const loadFrame = useCallback(async (cid) => {
@@ -146,7 +159,7 @@ export default function ZoneSetup() {
           }
         })
         d.encW = encW; d.encH = encH
-        commitZones(cid, d.zones)
+        commitZones(cid, d.zones, { record: false })
       }
     } catch (e) {
       setFrame({ imageUrl: null, encW: 0, encH: 0, origW: 0, origH: 0, status: 'error',
@@ -159,6 +172,7 @@ export default function ZoneSetup() {
   const selectCamera = useCallback(async (cid) => {
     setSelectedCameraId(cid)
     setSelectedZoneIndex(null)
+    setEditorResetKey((key) => key + 1)
     setFrame(null)
 
     const cam = cameras.find((c) => c.camera_id === cid)
@@ -173,6 +187,10 @@ export default function ZoneSetup() {
     setDrafts((prev) => ({ ...prev, [cid]: draft }))
     undoStack.current[cid] = []
     redoStack.current[cid] = []
+    zones.forEach((zone) => {
+      undoStack.current[historyKey(cid, zone.zone_id)] = []
+      redoStack.current[historyKey(cid, zone.zone_id)] = []
+    })
     setSelectedZoneIndex(zones.length ? 0 : null)
 
     await loadFrame(cid)
@@ -187,13 +205,13 @@ export default function ZoneSetup() {
   /* ---------- derived ---------- */
   const currentDraft = useMemo(() => {
     if (!selectedCameraId) return null
-    return draftRef.current[selectedCameraId]
-  }, [selectedCameraId])
+    return drafts[selectedCameraId] || draftRef.current[selectedCameraId] || null
+  }, [drafts, selectedCameraId])
 
   const currentZone = useMemo(() => {
     if (!currentDraft || selectedZoneIndex == null) return null
     return currentDraft.zones[selectedZoneIndex] || null
-  }, [currentDraft, selectedZoneIndex])
+  }, [drafts, currentDraft, selectedZoneIndex])
 
   const cam = useMemo(() => cameras.find((c) => c.camera_id === selectedCameraId) || {}, [cameras, selectedCameraId])
   const totalZoneCount = cameras.reduce((total, camera) => total + (camera.zones?.length || 0), 0)
@@ -223,7 +241,7 @@ export default function ZoneSetup() {
     z.points = toDisplay(savedPointsOriginal, oW, oH, eW, eH)
     z.saved = true
     z.version = (z.version || 0) + 1
-    commitZones(cid, d.zones)
+    commitZones(cid, d.zones, { record: false, zoneId })
     setDrafts((prev) => ({ ...prev, [cid]: { ...prev[cid] } }))
   }, [encW, encH, origW, origH, commitZones])
 
@@ -235,6 +253,7 @@ export default function ZoneSetup() {
       return
     }
     const key = `${selectedCameraId}:${currentZone.zone_id}`
+    if (saving[key]) return
     setSaving((prev) => ({ ...prev, [key]: true }))
     try {
       const saved = await api('/api/global-live/zones/config', {
@@ -268,11 +287,17 @@ export default function ZoneSetup() {
     } finally {
       setSaving((prev) => ({ ...prev, [key]: false }))
     }
-  }, [selectedCameraId, currentZone, frame, encW, encH, origW, origH, markZoneSaved])
+  }, [selectedCameraId, currentZone, frame, encW, encH, origW, origH, markZoneSaved, saving])
 
   const cancelZone = useCallback(() => {
     if (!selectedCameraId || !currentZone) return
     const saved = (cam.zones || []).find((z) => z.zone_id === currentZone.zone_id)
+    const savedPts = saved?.points?.length
+      ? toDisplay(saved.points, saved.frame_width || origW, saved.frame_height || origH, encW, encH)
+      : []
+    const unsaved = !pointsEqual(currentZone.points || [], savedPts)
+    if (unsaved &&
+        !window.confirm(`Discard unsaved changes to ${currentZone.zone_id} ${currentZone.name}?`)) return
     const d = draftRef.current[selectedCameraId]
     const z = d && d.zones.find((z) => z.zone_id === currentZone.zone_id)
     if (!saved || !z) return
@@ -282,13 +307,19 @@ export default function ZoneSetup() {
       ? toDisplay(saved.points, saved.frame_width || origW, saved.frame_height || origH, eW, eH)
       : []
     z.saved = Boolean(saved.points && saved.points.length >= MIN_POINTS)
-    commitZones(selectedCameraId, d.zones)
+    commitZones(selectedCameraId, d.zones, { record: false, zoneId: currentZone.zone_id })
+    undoStack.current[historyKey(selectedCameraId, currentZone.zone_id)] = []
+    redoStack.current[historyKey(selectedCameraId, currentZone.zone_id)] = []
+    setEditorResetKey((key) => key + 1)
     setStatus({ kind: 'info', text: `${currentZone.zone_id} reverted to the last saved configuration.` })
   }, [selectedCameraId, currentZone, cam, encW, encH, origW, origH, commitZones])
 
   const deleteZone = useCallback(async () => {
     if (!selectedCameraId || !currentZone) return
     if (!window.confirm(`Delete the saved polygon for ${currentZone.zone_id} ${currentZone.name}?`)) return
+    const key = `${selectedCameraId}:${currentZone.zone_id}`
+    if (deleting[key]) return
+    setDeleting((prev) => ({ ...prev, [key]: true }))
     try {
       await api(`/api/global-live/zones/${selectedCameraId}/${currentZone.zone_id}/clear`, { method: 'POST' })
       const d = draftRef.current[selectedCameraId]
@@ -298,7 +329,7 @@ export default function ZoneSetup() {
           z.points = []
           z.saved = false
         }
-        commitZones(selectedCameraId, d.zones)
+        commitZones(selectedCameraId, d.zones, { record: false, zoneId: currentZone.zone_id })
       }
       setCameras((rows) => rows.map((row) => row.camera_id === selectedCameraId
         ? {
@@ -308,11 +339,16 @@ export default function ZoneSetup() {
               : zone),
           }
         : row))
+      undoStack.current[historyKey(selectedCameraId, currentZone.zone_id)] = []
+      redoStack.current[historyKey(selectedCameraId, currentZone.zone_id)] = []
+      setEditorResetKey((key) => key + 1)
       setStatus({ kind: 'ok', text: `${currentZone.zone_id} polygon deleted.` })
     } catch (e) {
       setStatus({ kind: 'error', text: `Delete failed: ${e.message}` })
+    } finally {
+      setDeleting((prev) => ({ ...prev, [key]: false }))
     }
-  }, [selectedCameraId, currentZone, commitZones])
+  }, [selectedCameraId, currentZone, commitZones, deleting])
 
   const zoneUnsaved = useCallback((z) => {
     if (!selectedCameraId) return false
@@ -506,7 +542,11 @@ export default function ZoneSetup() {
                 imageUrl={frame.imageUrl}
                 zones={currentDraft?.zones || []}
                 selectedIndex={selectedZoneIndex ?? 0}
-                setZones={(next) => commitZones(selectedCameraId, next)}
+                resetKey={editorResetKey}
+                setZones={(next, options = {}) => commitZones(selectedCameraId, next, {
+                  ...options,
+                  zoneId: currentZone?.zone_id,
+                })}
               />
             )}
           </div>
@@ -515,8 +555,22 @@ export default function ZoneSetup() {
           <div className="zone-editor-toolbar">
             {currentZone ? (
               <>
-                <button className="btn btn-ghost" disabled={!undoStack.current[selectedCameraId]?.length} onClick={undo}>Undo</button>
-                <button className="btn btn-ghost" disabled={!redoStack.current[selectedCameraId]?.length} onClick={redo}>Redo</button>
+                <button
+                  className="btn btn-ghost"
+                  disabled={!undoStack.current[historyKey(selectedCameraId, currentZone.zone_id)]?.length &&
+                            !undoStack.current[selectedCameraId]?.length}
+                  onClick={undo}
+                >
+                  Undo
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  disabled={!redoStack.current[historyKey(selectedCameraId, currentZone.zone_id)]?.length &&
+                            !redoStack.current[selectedCameraId]?.length}
+                  onClick={redo}
+                >
+                  Redo
+                </button>
                 <span className="zone-editor-hint">
                   Draw: click to add points &bull; double-click edge to add a point &bull; drag vertex to reshape &bull; drag inside to move &bull; Scale +/- to resize &bull; double-click vertex to delete
                 </span>
@@ -535,7 +589,13 @@ export default function ZoneSetup() {
                     {saving[`${selectedCameraId}:${currentZone.zone_id}`] ? 'Saving&hellip;' : `Save ${currentZone.zone_id} polygon`}
                   </button>
                   <button className="btn btn-ghost" disabled={!zoneUnsaved(currentZone)} onClick={cancelZone}>Cancel</button>
-                  <button className="btn btn-ghost" disabled={!currentZone.saved} onClick={deleteZone}>Delete Zone</button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!currentZone.saved || deleting[`${selectedCameraId}:${currentZone.zone_id}`]}
+                    onClick={deleteZone}
+                  >
+                    {deleting[`${selectedCameraId}:${currentZone.zone_id}`] ? 'Deleting\u2026' : 'Delete Zone'}
+                  </button>
                   <span className="zone-save-state">
                     {currentZone.saved ? `saved v${currentZone.version}` : 'not saved'}
                   </span>
@@ -569,7 +629,23 @@ export default function ZoneSetup() {
               return (
                 <div
                   key={z.zone_id}
-                  onClick={() => setSelectedZoneIndex(sel ? null : i)}
+                  onClick={() => {
+                    if (sel) return
+                    if (currentZone) {
+                      const saved = (cam.zones || []).find((item) => item.zone_id === currentZone.zone_id)
+                      const savedPts = saved?.points?.length
+                        ? toDisplay(saved.points, saved.frame_width || origW, saved.frame_height || origH, encW, encH)
+                        : []
+                      if (!pointsEqual(currentZone.points || [], savedPts) &&
+                          !window.confirm(`Discard unsaved changes to ${currentZone.zone_id} ${currentZone.name}?`)) return
+                    }
+                    if (currentZone) {
+                      undoStack.current[historyKey(selectedCameraId, currentZone.zone_id)] = []
+                      redoStack.current[historyKey(selectedCameraId, currentZone.zone_id)] = []
+                    }
+                    setEditorResetKey((key) => key + 1)
+                    setSelectedZoneIndex(i)
+                  }}
                   className={`zone-config-card${sel ? ' zone-config-selected' : ''}${z.saved ? ' zone-config-saved' : ''}`}
                 >
                   <div className="zone-config-card-heading">

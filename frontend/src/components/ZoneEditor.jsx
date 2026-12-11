@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 const HIT_DISTANCE = 10
 const DOUBLE_CLICK_DISTANCE = 8
 
-export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, onImageSize }) {
+export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, onImageSize, resetKey = 0 }) {
   const canvasRef = useRef(null)
   const imgRef = useRef(null)
   const dragRef = useRef(null)
@@ -12,6 +12,10 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
   const [cursorPoint, setCursorPoint] = useState(null)
   const [status, setStatus] = useState('Select a zone, then start drawing.')
   const selected = zones[selectedIndex ?? 0] || null
+
+  const pushZoneChange = useCallback((next, options = {}) => {
+    setZones(next, options)
+  }, [setZones])
 
   useEffect(() => {
     if (!imageUrl) {
@@ -28,10 +32,16 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
     image.src = imageUrl
   }, [imageUrl, onImageSize])
 
-  const updateSelected = useCallback((update) => {
+  useEffect(() => {
+    setDrawing(false)
+    setCursorPoint(null)
+    setStatus('Select a zone, then start drawing.')
+  }, [resetKey])
+
+  const updateSelected = useCallback((update, options = {}) => {
     if (!selected) return
-    setZones((all) => all.map((zone, index) => index === (selectedIndex ?? 0) ? update(zone) : zone))
-  }, [selected, selectedIndex, setZones])
+    pushZoneChange((all) => all.map((zone, index) => index === (selectedIndex ?? 0) ? update(zone) : zone), options)
+  }, [selected, selectedIndex, pushZoneChange])
 
   const pointFromEvent = useCallback((event) => {
     const canvas = canvasRef.current
@@ -136,7 +146,7 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
       setStatus('Select a zone before starting drawing.')
       return
     }
-    updateSelected(zone => ({ ...zone, points: [] }))
+    updateSelected(zone => ({ ...zone, points: [] }), { record: true })
     setDrawing(true)
     setCursorPoint(null)
     setStatus('Drawing started. Click to add points.')
@@ -157,7 +167,7 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
       setStatus(validationError)
       return
     }
-    updateSelected(zone => ({ ...zone, points }))
+    updateSelected(zone => ({ ...zone, points }), { record: true })
     setDrawing(false)
     setCursorPoint(null)
     setStatus('Polygon completed.')
@@ -168,7 +178,7 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
       setStatus('Start drawing before undoing a point.')
       return
     }
-    updateSelected(zone => ({ ...zone, points: (zone.points || []).slice(0, -1) }))
+    updateSelected(zone => ({ ...zone, points: (zone.points || []).slice(0, -1) }), { record: true })
     setStatus('Last point removed.')
   }
 
@@ -195,6 +205,19 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
     setStatus('Editing existing zone. Drag points or start a redraw.')
   }
 
+  const pointInPolygon = (point, polygon) => {
+    const [px, py] = point
+    let inside = false
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const [xi, yi] = polygon[i]
+      const [xj, yj] = polygon[j]
+      const intersects = ((yi > py) !== (yj > py)) &&
+        (px < ((xj - xi) * (py - yi)) / ((yj - yi) || Number.EPSILON) + xi)
+      if (intersects) inside = !inside
+    }
+    return inside
+  }
+
   const onPointerDown = (event) => {
     if (!size.w) return
     event.preventDefault()
@@ -207,7 +230,7 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
         setStatus('Duplicate point ignored.')
         return
       }
-      updateSelected(zone => ({ ...zone, points: [...(zone.points || []), point] }))
+      updateSelected(zone => ({ ...zone, points: [...(zone.points || []), point] }), { record: true })
       setStatus(`${(current.length + 1)} point(s). Click to add more; double-click or Finish to complete.`)
       return
     }
@@ -222,6 +245,13 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
     if (vertexIndex >= 0) {
       dragRef.current = { type: 'vertex', index: vertexIndex }
       canvasRef.current.setPointerCapture(event.pointerId)
+      pushZoneChange((all) => all, { begin: true })
+      return
+    }
+    if (pointInPolygon(point, selected.points || [])) {
+      dragRef.current = { type: 'move', start: point, points: (selected.points || []).map(p => [...p]) }
+      canvasRef.current.setPointerCapture(event.pointerId)
+      pushZoneChange((all) => all, { begin: true })
     }
   }
 
@@ -231,10 +261,22 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
     if (drawing) setCursorPoint(point)
     const drag = dragRef.current
     if (!drag) return
-    updateSelected(zone => ({
-      ...zone,
-      points: zone.points.map((vertex, index) => index === drag.index ? point : vertex),
-    }))
+    if (drag.type === 'vertex') {
+      updateSelected(zone => ({
+        ...zone,
+        points: zone.points.map((vertex, index) => index === drag.index ? point : vertex),
+      }), { record: false })
+    } else if (drag.type === 'move') {
+      const dx = point[0] - drag.start[0]
+      const dy = point[1] - drag.start[1]
+      updateSelected(zone => ({
+        ...zone,
+        points: drag.points.map(([x, y]) => [
+          Math.max(0, Math.min(size.w, x + dx)),
+          Math.max(0, Math.min(size.h, y + dy)),
+        ]),
+      }), { record: false })
+    }
   }
 
   const onPointerUp = (event) => {
@@ -247,7 +289,39 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
   const onDoubleClick = (event) => {
     event.preventDefault()
     event.stopPropagation()
-    if (drawing) finishDrawing(true)
+    if (drawing) {
+      finishDrawing(true)
+      return
+    }
+    const point = pointFromEvent(event)
+    if (!point || !selected) return
+    const rect = canvasRef.current.getBoundingClientRect()
+    const scaleX = rect.width / size.w
+    const scaleY = rect.height / size.h
+    const index = selected.points.findIndex(([x, y]) =>
+      Math.hypot((x - point[0]) * scaleX, (y - point[1]) * scaleY) < HIT_DISTANCE
+    )
+    if (index >= 0) {
+      updateSelected(zone => ({
+        ...zone,
+        points: zone.points.filter((_, vertexIndex) => vertexIndex !== index),
+      }), { record: true })
+      setStatus('Vertex removed.')
+    }
+  }
+
+  const resizePolygon = (factor) => {
+    if (!selected || (selected.points || []).length < 3) return
+    const points = selected.points
+    const cx = points.reduce((sum, p) => sum + p[0], 0) / points.length
+    const cy = points.reduce((sum, p) => sum + p[1], 0) / points.length
+    updateSelected(zone => ({
+      ...zone,
+      points: zone.points.map(([x, y]) => [
+        Math.max(0, Math.min(size.w, cx + (x - cx) * factor)),
+        Math.max(0, Math.min(size.h, cy + (y - cy) * factor)),
+      ]),
+    }), { record: true })
   }
 
   const ready = Boolean(size.w && size.h && selected)
@@ -258,20 +332,17 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
         <button type="button" className="btn btn-amber" disabled={!ready} onClick={startDrawing}>
           Start Drawing
         </button>
-        <button type="button" className="btn btn-ghost" disabled={!drawing || !(selected?.points?.length)} onClick={undoLastPoint}>
-          Undo Last Point
-        </button>
-        <button type="button" className="btn btn-ghost" disabled={!selected?.points?.length} onClick={clearDrawing}>
-          Clear Current Drawing
-        </button>
         <button type="button" className="btn btn-primary" disabled={!drawing} onClick={() => finishDrawing(false)}>
           Finish Drawing
         </button>
-        <button type="button" className="btn btn-ghost" disabled={!drawing} onClick={cancelDrawing}>
-          Cancel Drawing
-        </button>
         <button type="button" className="btn btn-ghost" disabled={!selected?.points?.length || drawing} onClick={editExistingZone}>
           Edit Existing Zone
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={!selected?.points?.length || drawing} onClick={() => resizePolygon(0.95)}>
+          Scale -
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={!selected?.points?.length || drawing} onClick={() => resizePolygon(1.05)}>
+          Scale +
         </button>
         <span className="text-xs text-slate-600 self-center" role="status">{status}</span>
       </div>
@@ -288,7 +359,7 @@ export default function ZoneEditor({ imageUrl, zones, setZones, selectedIndex, o
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
             onDoubleClick={onDoubleClick}
-            onContextMenu={event => event.preventEvent?.()}
+            onContextMenu={event => event.preventDefault()}
           />
         )}
       </div>

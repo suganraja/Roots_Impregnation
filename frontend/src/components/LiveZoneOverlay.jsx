@@ -19,8 +19,9 @@ export default function LiveZoneOverlay({ imageRef, zones }) {
     if (width <= 0 || height <= 0) return
 
     canvas.style.position = 'absolute'
-    canvas.style.left = `${Math.round(img.offsetLeft)}px`
-    canvas.style.top = `${Math.round(img.offsetTop)}px`
+    const parentRect = canvas.parentElement?.getBoundingClientRect()
+    canvas.style.left = `${Math.round(left - (parentRect?.left || left))}px`
+    canvas.style.top = `${Math.round(top - (parentRect?.top || top))}px`
     canvas.style.width = `${Math.round(width)}px`
     canvas.style.height = `${Math.round(height)}px`
     canvas.style.pointerEvents = 'none'
@@ -61,7 +62,7 @@ export default function LiveZoneOverlay({ imageRef, zones }) {
         [Infinity, Infinity]
       )
       const label = `${z.zone_id} ${z.name || ''}`
-      g.font = 'bold 12px sans-serif'
+      g.font = 'bold 12px Arial'
       g.textBaseline = 'top'
       const tw = g.measureText(label).width
       g.fillStyle = z.color
@@ -77,10 +78,15 @@ export default function LiveZoneOverlay({ imageRef, zones }) {
     img.addEventListener('load', draw)
     const onResize = () => window.requestAnimationFrame(draw)
     window.addEventListener('resize', onResize)
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(onResize)
+      : null
+    resizeObserver?.observe(img)
     draw()
     return () => {
       img.removeEventListener('load', draw)
       window.removeEventListener('resize', onResize)
+      resizeObserver?.disconnect()
     }
   }, [draw])
 

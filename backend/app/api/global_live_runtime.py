@@ -11,6 +11,9 @@ from ..database.global_live_models import (
     GlobalBasketEvent,
     GlobalBasketLink,
     GlobalIdentityReview,
+    GlobalLiveBatch,
+    GlobalLiveBatchMembership,
+    GlobalZoneCapacity,
     GlobalLiveZoneAvailabilityHistory,
     GlobalZoneVisit,
 )
@@ -47,8 +50,18 @@ class AvailabilityUpdate(BaseModel):
     reason: str = Field(default="", max_length=300)
 
 
+class CapacityUpdate(BaseModel):
+    capacity: int = Field(ge=1, le=100)
+
+
+class BasketRouteUpdate(BaseModel):
+    required_zones: list[str] = Field(default_factory=list, max_length=4)
+
+
 def _basket_payload(db, basket: GlobalBasket) -> dict:
     state = basket.process_state or {}
+    required_zones = list(state.get("required_process_zones") or [])
+    public_state = {key: value for key, value in state.items() if not key.startswith("_")}
     return {
         "basket_id": basket.basket_id,
         "batch_id": basket.batch_id,
@@ -63,10 +76,58 @@ def _basket_payload(db, basket: GlobalBasket) -> dict:
         "completed_at": basket.completed_at.isoformat() if basket.completed_at else None,
         "review_required": basket.review_required,
         "review_reason": basket.review_reason,
-        "process_state": state,
-        "required_process_complete": bool(state.get("required_process_complete")) and basket.status == "COMPLETED",
+        "process_state": public_state,
+        "required_process_zones": required_zones,
+        "process_route_configured": bool(required_zones),
+        "process_route_editable": (
+            basket.status == "ACTIVE"
+            and basket.current_zone in {"Z1", "Z2", "Z3", None}
+            and not set(state.get("visited_zones", [])) & {"Z4", "Z5", "Z6", "Z7"}
+        ),
+        "required_process_complete": (
+            bool(state.get("required_process_complete")) and basket.status == "COMPLETED"
+            if required_zones else None
+        ),
         "basket_no": state.get("basket_no"),
     }
+
+
+@router.get("/batches")
+def batches(user=Depends(get_current_user)):
+    with session_scope() as db:
+        batch_rows = list(db.scalars(
+            select(GlobalLiveBatch).order_by(
+                GlobalLiveBatch.created_at.desc(), GlobalLiveBatch.daily_sequence.desc()
+            )
+        ))
+        result = []
+        for batch in batch_rows:
+            memberships = list(db.scalars(
+                select(GlobalLiveBatchMembership)
+                .where(GlobalLiveBatchMembership.batch_id == batch.batch_id)
+                .order_by(GlobalLiveBatchMembership.slot)
+            ))
+            member_rows = []
+            for membership in memberships:
+                basket = db.get(GlobalBasket, membership.global_basket_id)
+                if basket is None:
+                    continue
+                member_rows.append({
+                    "slot": membership.slot,
+                    "basket_id": basket.basket_id,
+                    "status": basket.status,
+                    "current_zone": basket.current_zone,
+                    "tracking_status": basket.tracking_status,
+                })
+            result.append({
+                "batch_id": batch.batch_id,
+                "status": batch.status,
+                "basket_count": len(member_rows),
+                "baskets": member_rows,
+                "created_at": batch.created_at.isoformat() if batch.created_at else None,
+                "completed_at": batch.completed_at.isoformat() if batch.completed_at else None,
+            })
+        return result
 
 
 @router.get("/baskets")
@@ -168,6 +229,26 @@ def _review_payload(row: GlobalIdentityReview) -> dict:
     }
 
 
+@router.put("/baskets/{basket_id}/route")
+def configure_basket_route(
+    basket_id: str,
+    payload: BasketRouteUpdate,
+    user=Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
+    if len(set(payload.required_zones)) != len(payload.required_zones):
+        raise HTTPException(status_code=422, detail="required_zones must not contain duplicates")
+    if any(zone not in {"Z4", "Z5", "Z6", "Z7"} for zone in payload.required_zones):
+        raise HTTPException(status_code=422, detail="required_zones must contain only Z4-Z7")
+    try:
+        return global_live_coordinator.set_basket_route(
+            basket_id,
+            payload.required_zones,
+            getattr(user, "username", None) or str(getattr(user, "id", "admin")),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.get("/identity-reviews")
 def identity_reviews(status: str = "PENDING", user=Depends(get_current_user)):
     with session_scope() as db:
@@ -227,13 +308,19 @@ def zone_occupancy(user=Depends(get_current_user)):
         for basket in baskets:
             if basket.current_zone in occupied:
                 occupied[basket.current_zone].append(basket.basket_id)
-        return [{
-            "zone_id": zone_id,
-            "name": definition["name"],
-            "capacity": 2 if zone_id == "Z1" else 1 if zone_id in {"Z2", "Z3"} else None,
-            "occupancy": len(occupied[zone_id]),
-            "basket_ids": occupied[zone_id],
-        } for zone_id, definition in ZONE_DEFINITIONS.items()]
+        result = []
+        for zone_id, definition in ZONE_DEFINITIONS.items():
+            capacity_row = db.get(GlobalZoneCapacity, zone_id)
+            capacity = int(capacity_row.capacity) if capacity_row else None
+            result.append({
+                "zone_id": zone_id,
+                "name": definition["name"],
+                "capacity": capacity,
+                "capacity_configured": capacity is not None,
+                "occupancy": len(occupied[zone_id]),
+                "basket_ids": occupied[zone_id],
+            })
+        return result
 
 
 @router.get("/process/status")
@@ -291,6 +378,22 @@ def set_process_availability(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.put("/process/capacity/{zone_id}")
+def set_process_capacity(
+    zone_id: str,
+    payload: CapacityUpdate,
+    user=Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
+    try:
+        return global_live_coordinator.set_zone_capacity(
+            zone_id,
+            payload.capacity,
+            getattr(user, "username", None) or str(getattr(user, "id", "admin")),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.get("/process/timeline")
 def process_timeline(limit: int = 300, user=Depends(get_current_user)):
     with session_scope() as db:
@@ -303,12 +406,13 @@ def process_timeline(limit: int = 300, user=Depends(get_current_user)):
             if basket is None:
                 continue
             result.append({
-            "basket_id": basket.basket_id,
-            "event_type": row.event_type,
-            "camera_id": row.camera_id,
-            "zone_id": row.zone_id,
-            "occurred_at": row.occurred_at.isoformat(),
-            "detail": row.detail or {},
+                "basket_id": basket.basket_id,
+                "batch_id": basket.batch_id,
+                "event_type": row.event_type,
+                "camera_id": row.camera_id,
+                "zone_id": row.zone_id,
+                "occurred_at": row.occurred_at.isoformat(),
+                "detail": row.detail or {},
             })
         return result
 
@@ -332,10 +436,16 @@ def global_live_report(user=Depends(get_current_user)):
             ))
             last_visit = visits[-1] if visits else None
             last_zone = last_visit.zone_id if last_visit else None
+            process_visits = [visit for visit in visits if visit.zone_id in {"Z4", "Z5", "Z6", "Z7"}]
+            last_process_visit = process_visits[-1] if process_visits else None
             duration = (basket.completed_at or now) - basket.first_seen_at
+            state = basket.process_state or {}
+            required_zones = list(state.get("required_process_zones") or [])
             required_complete = (
-                basket.status == "COMPLETED"
-                and bool((basket.process_state or {}).get("required_process_complete"))
+                "YES" if required_zones and basket.status == "COMPLETED"
+                and bool(state.get("required_process_complete"))
+                else "NO" if required_zones
+                else "NOT CONFIGURED"
             )
             actual = (
                 max(0.0, ((last_visit.exit_at or now) - last_visit.entry_at).total_seconds())
@@ -345,8 +455,11 @@ def global_live_report(user=Depends(get_current_user)):
                 "Batch ID": basket.batch_id,
                 "Basket ID": basket.basket_id,
                 "Zone Name": ZONE_DEFINITIONS.get(last_zone, {}).get("name") if last_zone else None,
-                "Last Processed Tank": ZONE_DEFINITIONS.get(last_zone, {}).get("name") if last_zone else None,
-                "Required Process Complete": "YES" if required_complete else "NO",
+                "Last Processed Tank": (
+                    ZONE_DEFINITIONS.get(last_process_visit.zone_id, {}).get("name")
+                    if last_process_visit else None
+                ),
+                "Required Process Complete": required_complete,
                 "Entry": basket.first_seen_at.isoformat() if basket.first_seen_at else None,
                 "Exit": basket.completed_at.isoformat() if basket.completed_at else None,
                 "Actual": actual,

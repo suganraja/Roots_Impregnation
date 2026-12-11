@@ -10,6 +10,9 @@ from app.database.global_live_models import (
     GlobalBasketEvent,
     GlobalBasketLink,
     GlobalIdentityReview,
+    GlobalLiveBatch,
+    GlobalLiveBatchMembership,
+    GlobalZoneCapacity,
     GlobalLiveZoneAvailabilityHistory,
     GlobalZoneVisit,
 )
@@ -44,8 +47,8 @@ def isolated_store(monkeypatch):
 
 def _basket(number, zone, visited, at):
     return GlobalBasket(
-        basket_id=f"BASKET-{number:03d}",
-        batch_id="BATCH-001",
+        basket_id=f"BASKET-{at:%Y%m%d}-{number:04d}",
+        batch_id=f"BATCH-{at:%Y%m%d}-001",
         current_zone=zone,
         status="ACTIVE",
         tracking_status="TRACKING",
@@ -55,14 +58,47 @@ def _basket(number, zone, visited, at):
             "basket_no": number,
             "visited_zones": visited,
             "route": visited,
+            "required_process_zones": [],
             "required_process_complete": False,
         },
     )
 
 
+def _batch_with_members(db, at, first, second, *, status="FORMED"):
+    batch_id = first.batch_id
+    db.add(GlobalLiveBatch(
+        batch_id=batch_id,
+        batch_date=at.date(),
+        daily_sequence=int(batch_id.rsplit("-", 1)[1]),
+        status=status,
+        created_at=at,
+    ))
+    db.flush()
+    db.add_all([
+        GlobalLiveBatchMembership(
+            batch_id=batch_id,
+            global_basket_id=first.id,
+            slot=1,
+            joined_at=at,
+        ),
+        GlobalLiveBatchMembership(
+            batch_id=batch_id,
+            global_basket_id=second.id,
+            slot=2,
+            joined_at=at,
+        ),
+    ])
+    db.add_all([
+        GlobalZoneCapacity(zone_id="Z2", capacity=1, occupied=0, updated_at=at),
+        GlobalZoneCapacity(zone_id="Z3", capacity=1, occupied=0, updated_at=at),
+    ])
+
+
 def test_z1_allocates_two_baskets_and_rejects_third(isolated_store):
     coordinator = GlobalLiveCoordinator()
     at = datetime.utcnow()
+    with isolated_store.begin() as db:
+        db.add(GlobalZoneCapacity(zone_id="Z1", capacity=2, occupied=0, updated_at=at))
     detection = {
         "confidence": 0.94,
         "bbox": [10, 20, 50, 80],
@@ -94,18 +130,23 @@ def test_z1_allocates_two_baskets_and_rejects_third(isolated_store):
         reviews = list(db.scalars(select(GlobalIdentityReview)))
 
     assert first is not None and second is not None and rejected is None
-    assert [basket.basket_id for basket in baskets] == ["BASKET-001", "BASKET-002"]
+    assert [basket.basket_id for basket in baskets] == [
+        f"BASKET-{at:%Y%m%d}-0001",
+        f"BASKET-{at:%Y%m%d}-0002",
+    ]
     assert [basket.process_state["basket_no"] for basket in baskets] == [1, 2]
-    assert baskets[0].batch_id == baskets[1].batch_id == "BATCH-001"
+    assert baskets[0].batch_id == baskets[1].batch_id == f"BATCH-{at:%Y%m%d}-001"
     assert all(basket.process_state["zone_config_versions"]["Z1"] == 3 for basket in baskets)
     assert len(links) == 2
     assert any(event.event_type == "CAPACITY_REJECTED" for event in events)
-    assert any(review.review_type == "CAPACITY_REJECTION" for review in reviews)
+    assert not reviews
 
 
 def test_new_z1_batch_does_not_reuse_an_existing_batch_slot(isolated_store):
     coordinator = GlobalLiveCoordinator()
     at = datetime.utcnow()
+    with isolated_store.begin() as db:
+        db.add(GlobalZoneCapacity(zone_id="Z1", capacity=2, occupied=0, updated_at=at))
     detection = {"confidence": 0.9, "bbox": [1, 2, 30, 40], "zone_config_version": 1}
     coordinator._create_z1_basket("CAM-01", "session-a:1", detection, at, {"session-a:1"})
     coordinator._create_z1_basket(
@@ -116,8 +157,11 @@ def test_new_z1_batch_does_not_reuse_an_existing_batch_slot(isolated_store):
         {"session-a:1", "session-a:2"},
     )
     with isolated_store.begin() as db:
-        second = db.scalar(select(GlobalBasket).where(GlobalBasket.basket_id == "BASKET-002"))
+        second = db.scalar(select(GlobalBasket).where(
+            GlobalBasket.basket_id == f"BASKET-{at:%Y%m%d}-0002"
+        ))
         second.current_zone = "Z2"
+        second.process_state = {**second.process_state, "visited_zones": ["Z1", "Z2"]}
 
     third = coordinator._create_z1_basket(
         "CAM-01",
@@ -127,20 +171,22 @@ def test_new_z1_batch_does_not_reuse_an_existing_batch_slot(isolated_store):
         {"session-a:1", "session-b:3"},
     )
     with isolated_store() as db:
-        first = db.scalar(select(GlobalBasket).where(GlobalBasket.basket_id == "BASKET-001"))
+        first = db.scalar(select(GlobalBasket).where(
+            GlobalBasket.basket_id == f"BASKET-{at:%Y%m%d}-0001"
+        ))
         new_basket = db.get(GlobalBasket, third)
         assert coordinator._transition_allowed(db, first, "Z3")
 
-    assert new_basket.basket_id == "BASKET-003"
-    assert new_basket.batch_id == "BATCH-002"
+    assert new_basket.basket_id == f"BASKET-{at:%Y%m%d}-0003"
+    assert new_basket.batch_id == f"BATCH-{at:%Y%m%d}-002"
     assert new_basket.process_state["basket_no"] == 1
 
 
 def test_lifo_and_alternative_process_routes(isolated_store):
     coordinator = GlobalLiveCoordinator()
     coordinator._availability = {
-        "Z4": {"status": "UNAVAILABLE"},
-        "Z5": {"status": "CLEANING"},
+        "Z4": {"status": "AVAILABLE"},
+        "Z5": {"status": "AVAILABLE"},
         "Z6": {"status": "AVAILABLE"},
         "Z7": {"status": "AVAILABLE"},
     }
@@ -149,8 +195,15 @@ def test_lifo_and_alternative_process_routes(isolated_store):
     with isolated_store() as db:
         first = _basket(1, "Z1", ["Z1"], at)
         second = _basket(2, "Z1", ["Z1"], at)
+        first.process_state["required_process_zones"] = ["Z4", "Z5", "Z6", "Z7"]
+        second.process_state["required_process_zones"] = ["Z4", "Z5", "Z6", "Z7"]
         db.add_all([first, second])
         db.flush()
+        _batch_with_members(db, at, first, second)
+        db.add_all([
+            GlobalZoneCapacity(zone_id=zone, capacity=1, occupied=0, updated_at=at)
+            for zone in ("Z4", "Z5", "Z6", "Z7")
+        ])
 
         assert coordinator._transition_allowed(db, second, "Z2")
         assert not coordinator._transition_allowed(db, first, "Z3")
@@ -167,16 +220,30 @@ def test_lifo_and_alternative_process_routes(isolated_store):
             **first.process_state,
             "visited_zones": ["Z1", "Z3"],
         }
+        assert coordinator._transition_allowed(db, first, "Z4")
         assert coordinator._transition_allowed(db, first, "Z6")
-        assert not coordinator._transition_allowed(db, first, "Z4")
 
         first.current_zone = None
         first.process_state = {
             **first.process_state,
             "visited_zones": ["Z1", "Z3", "Z6"],
         }
+        assert coordinator._transition_allowed(db, first, "Z5")
         assert coordinator._transition_allowed(db, first, "Z7")
-        assert not coordinator._transition_allowed(db, first, "Z5")
+
+
+def test_unconfigured_process_capacity_fails_closed(isolated_store):
+    coordinator = GlobalLiveCoordinator()
+    coordinator._availability = {zone: {"status": "AVAILABLE"} for zone in ("Z4", "Z5", "Z6", "Z7")}
+    coordinator._availability_loaded = True
+    at = datetime.utcnow()
+    with isolated_store() as db:
+        first = _basket(1, "Z3", ["Z1", "Z3"], at)
+        second = _basket(2, "Z2", ["Z1", "Z2"], at)
+        db.add_all([first, second])
+        db.flush()
+        _batch_with_members(db, at, first, second)
+        assert not coordinator._transition_allowed(db, first, "Z4")
 
 
 def test_zone_availability_persists_across_coordinator_restart(isolated_store, monkeypatch):
@@ -204,9 +271,43 @@ def test_process_completion_requires_all_configured_stages(isolated_store):
     at = datetime.utcnow()
     with isolated_store.begin() as db:
         complete = _basket(1, "Z5", ["Z1", "Z3", "Z4", "Z5"], at)
-        incomplete = _basket(2, "Z5", ["Z1", "Z3", "Z5"], at)
+        incomplete = _basket(2, "Z5", ["Z1", "Z2", "Z5"], at)
+        incomplete.batch_id = f"BATCH-{at:%Y%m%d}-002"
+        complete.process_state["required_process_zones"] = ["Z4", "Z5"]
+        incomplete.process_state["required_process_zones"] = ["Z4", "Z5"]
         db.add_all([complete, incomplete])
         db.flush()
+        db.add_all([
+            GlobalLiveBatch(
+                batch_id=complete.batch_id,
+                batch_date=at.date(),
+                daily_sequence=1,
+                status="FORMING",
+                created_at=at,
+            ),
+            GlobalLiveBatch(
+                batch_id=incomplete.batch_id,
+                batch_date=at.date(),
+                daily_sequence=2,
+                status="FORMING",
+                created_at=at,
+            ),
+        ])
+        db.flush()
+        db.add_all([
+            GlobalLiveBatchMembership(
+                batch_id=complete.batch_id,
+                global_basket_id=complete.id,
+                slot=1,
+                joined_at=at,
+            ),
+            GlobalLiveBatchMembership(
+                batch_id=incomplete.batch_id,
+                global_basket_id=incomplete.id,
+                slot=2,
+                joined_at=at,
+            ),
+        ])
         db.add_all([
             GlobalZoneVisit(
                 global_basket_id=complete.id,

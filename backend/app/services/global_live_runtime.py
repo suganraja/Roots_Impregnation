@@ -15,6 +15,7 @@ from ..detection.detector import ByteTrackSession, Detector, EXPECTED_CLASSES, g
 from ..services.camera_stream import camera_stream_manager
 from ..services.global_live_coordinator import global_live_coordinator
 from ..services.zone_config_service import get_camera_with_zones
+from ..tracking.association import appearance_signature
 from ..websocket.hub import hub
 from ..zones.geometry import Zone, ZoneSet
 
@@ -182,6 +183,7 @@ class CameraWorker:
                     if label not in {"loaded_basket", "unloaded_basket"}:
                         continue
                     zone_id, fraction = zone_set.best_zone(item["bbox"], width, height)
+                    signature = appearance_signature(frame, item["bbox"])
                     detections.append({
                         "camera_id": self.camera_id,
                         "tracker_session": self.tracker_session,
@@ -193,17 +195,22 @@ class CameraWorker:
                         "zone_id": zone_id if fraction >= settings.enter_fraction else None,
                         "zone_config_version": zone_versions.get(zone_id) if zone_id else None,
                         "timestamp": datetime.utcnow().isoformat(timespec="milliseconds") + "Z",
+                        "_identity_signature": signature.tolist() if signature is not None else None,
                     })
+                tracking_lost = False
+                global_live_coordinator.observe_frame(self.camera_id, detections)
+                public_detections = [
+                    {key: value for key, value in detection.items() if not key.startswith("_")}
+                    for detection in detections
+                ]
                 self._set(
                     status="CONNECTED",
                     error=None,
                     last_frame_at=camera_status.get("last_frame_at"),
                     frame_width=width,
                     frame_height=height,
-                    detections=detections,
+                    detections=public_detections,
                 )
-                tracking_lost = False
-                global_live_coordinator.observe_frame(self.camera_id, detections)
                 hub.publish({
                     "type": "global_live",
                     "event": "camera_update",
@@ -212,7 +219,7 @@ class CameraWorker:
                     "last_frame_at": camera_status.get("last_frame_at"),
                     "frame_width": width,
                     "frame_height": height,
-                    "detections": detections,
+                    "detections": public_detections,
                 })
             except Exception as exc:
                 # The camera stream service reports sanitized status; never forward RTSP/ONVIF details.
