@@ -88,17 +88,10 @@ def _batch_with_members(db, at, first, second, *, status="FORMED"):
             joined_at=at,
         ),
     ])
-    db.add_all([
-        GlobalZoneCapacity(zone_id="Z2", capacity=1, occupied=0, updated_at=at),
-        GlobalZoneCapacity(zone_id="Z3", capacity=1, occupied=0, updated_at=at),
-    ])
-
 
 def test_z1_allocates_two_baskets_and_rejects_third(isolated_store):
     coordinator = GlobalLiveCoordinator()
     at = datetime.utcnow()
-    with isolated_store.begin() as db:
-        db.add(GlobalZoneCapacity(zone_id="Z1", capacity=2, occupied=0, updated_at=at))
     detection = {
         "confidence": 0.94,
         "bbox": [10, 20, 50, 80],
@@ -145,8 +138,6 @@ def test_z1_allocates_two_baskets_and_rejects_third(isolated_store):
 def test_new_z1_batch_does_not_reuse_an_existing_batch_slot(isolated_store):
     coordinator = GlobalLiveCoordinator()
     at = datetime.utcnow()
-    with isolated_store.begin() as db:
-        db.add(GlobalZoneCapacity(zone_id="Z1", capacity=2, occupied=0, updated_at=at))
     detection = {"confidence": 0.9, "bbox": [1, 2, 30, 40], "zone_config_version": 1}
     coordinator._create_z1_basket("CAM-01", "session-a:1", detection, at, {"session-a:1"})
     coordinator._create_z1_basket(
@@ -182,7 +173,7 @@ def test_new_z1_batch_does_not_reuse_an_existing_batch_slot(isolated_store):
     assert new_basket.process_state["basket_no"] == 1
 
 
-def test_lifo_and_alternative_process_routes(isolated_store):
+def test_independent_drain_entries_and_alternative_process_routes(isolated_store):
     coordinator = GlobalLiveCoordinator()
     coordinator._availability = {
         "Z4": {"status": "AVAILABLE"},
@@ -206,14 +197,14 @@ def test_lifo_and_alternative_process_routes(isolated_store):
         ])
 
         assert coordinator._transition_allowed(db, second, "Z2")
-        assert not coordinator._transition_allowed(db, first, "Z3")
-
-        second.current_zone = "Z2"
-        second.process_state = {
-            **second.process_state,
-            "visited_zones": ["Z1", "Z2"],
-        }
         assert coordinator._transition_allowed(db, first, "Z3")
+        db.add_all([
+            _basket(3, "Z2", ["Z1", "Z2"], at),
+            _basket(4, "Z3", ["Z1", "Z3"], at),
+        ])
+        db.flush()
+        assert not coordinator._transition_allowed(db, second, "Z2")
+        assert not coordinator._transition_allowed(db, first, "Z3")
 
         first.current_zone = None
         first.process_state = {
@@ -230,6 +221,54 @@ def test_lifo_and_alternative_process_routes(isolated_store):
         }
         assert coordinator._transition_allowed(db, first, "Z5")
         assert coordinator._transition_allowed(db, first, "Z7")
+
+
+def test_uncertain_cross_camera_match_holds_identity_without_review_or_visit(isolated_store):
+    coordinator = GlobalLiveCoordinator()
+    coordinator._availability = {
+        "Z4": {"status": "AVAILABLE"},
+        "Z5": {"status": "AVAILABLE"},
+        "Z6": {"status": "AVAILABLE"},
+        "Z7": {"status": "AVAILABLE"},
+    }
+    coordinator._availability_loaded = True
+    at = datetime.utcnow()
+    with isolated_store.begin() as db:
+        basket = _basket(1, "Z3", ["Z1", "Z3"], at)
+        basket.process_state["required_process_zones"] = ["Z4"]
+        basket.process_state["_identity_signature"] = [1.0, 0.0]
+        db.add(basket)
+        db.add(GlobalZoneCapacity(
+            zone_id="Z4", capacity=1, occupied=0, updated_at=at,
+        ))
+        db.flush()
+        basket_pk = basket.id
+        basket_id = basket.basket_id
+
+    result = coordinator._resolve_or_hold(
+        "CAM-03",
+        "new-session:9",
+        {"confidence": 0.8},
+        "Z4",
+        at + timedelta(seconds=1),
+    )
+
+    with isolated_store() as db:
+        baskets = list(db.scalars(select(GlobalBasket)))
+        reviews = list(db.scalars(select(GlobalIdentityReview)))
+        visits = list(db.scalars(select(GlobalZoneVisit)))
+        links = list(db.scalars(select(GlobalBasketLink)))
+        held = db.get(GlobalBasket, basket_pk)
+
+    assert result is None
+    assert len(baskets) == 1
+    assert held.basket_id == basket_id
+    assert held.tracking_status == "IDENTITY_HOLD"
+    assert held.review_required is False
+    assert held.review_reason is None
+    assert not reviews
+    assert not visits
+    assert not links
 
 
 def test_unconfigured_process_capacity_fails_closed(isolated_store):

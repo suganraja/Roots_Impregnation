@@ -9,7 +9,7 @@ SCHEMA: dict[str, dict] = {
     "app.plant_name":            dict(type="str",  default="RCPL Impregnation Plant", max=120, group="Application", label="Plant name (shown in PDF reports)"),
     "security.session_hours":    dict(type="int",  default=8,   min=1, max=24,   group="Security", label="Session length (hours, applies to new logins)"),
     "security.max_login_attempts": dict(type="int", default=5,  min=3, max=20,   group="Security", label="Failed logins before lockout"),
-    "security.lockout_minutes":  dict(type="int",  default=15,  min=1, max=240,  group="Security", label="Lockout duration (minutes)"),
+    "security.lockout_minutes":  dict(type="int",  default=1,  min=1, max=5,  group="Security", label="Short login retry limit window (minutes)"),
     "notification.enabled":      dict(type="bool", default=True, group="Notification", label="Generate in-app notifications"),
     "notification.anomaly_alerts": dict(type="bool", default=True, group="Notification", label="Notify on new anomalies / review items"),
     "connectivity.stale_after_s": dict(type="int", default=60,  min=10, max=3600, group="Connectivity", label="Mark machine communication stale after (seconds)"),

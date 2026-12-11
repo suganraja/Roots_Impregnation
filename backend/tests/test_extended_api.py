@@ -58,11 +58,11 @@ def test_all_roles_routes(path, sup, adm, usr):
 
 
 # ---------- auth hardening ----------
-def test_login_lockout_and_audit(app):
+def test_login_short_window_rate_limit_and_audit(app):
     from app.api.auth import reset_rate_limits
     reset_rate_limits()
     c = TestClient(app)
-    for _ in range(5):
+    for _ in range(10):
         assert c.post("/api/auth/login", json=dict(username="t_user", password="wrong")).status_code == 401
     r = c.post("/api/auth/login", json=dict(username="t_user", password="Passw0rd!x"))
     assert r.status_code == 429 and "Retry-After" in r.headers

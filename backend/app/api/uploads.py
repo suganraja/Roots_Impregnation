@@ -5,6 +5,7 @@ import os
 import uuid
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -54,6 +55,24 @@ def _job_dict(j: VideoJob) -> dict:
                 width=j.width, height=j.height, fps=j.fps, duration_s=j.duration_s, created_at=j.created_at.isoformat())
 
 
+def _chunk_upload_details(uid: str) -> tuple[str, int, int]:
+    with session_scope() as db:
+        job = db.get(VideoJob, uid)
+        if not job or job.status != "UPLOADING":
+            raise HTTPException(404, "Unknown or finished upload")
+        return job.path, job.size_bytes, job.received_bytes
+
+
+def _save_received_bytes(uid: str, received_bytes: int) -> None:
+    with session_scope() as db:
+        db.get(VideoJob, uid).received_bytes = received_bytes
+
+
+def _truncate_upload(path: str, offset: int) -> None:
+    with open(path, "r+b") as output:
+        output.truncate(offset)
+
+
 # ---------- LIMITS ----------
 @router.get("/limits")
 def limits():
@@ -96,29 +115,26 @@ def status(uid: str):
 # Oru chunk-ah directly disk-ku stream pannum (memory-la full file hold pannathu)
 @router.put("/{uid}/chunk", dependencies=[Depends(require_roles("ADMIN", "SUPER_ADMIN"))])
 async def chunk(uid: str, request: Request, offset: int):
-    with session_scope() as db:
-        j = db.get(VideoJob, uid)
-        if not j or j.status != "UPLOADING":
-            raise HTTPException(404, "Unknown or finished upload")
-        path, size, received = j.path, j.size_bytes, j.received_bytes
+    path, size, received = await run_in_threadpool(_chunk_upload_details, uid)
     if offset != received:
         raise HTTPException(409, detail=dict(message="Offset mismatch", received=received))
     written = 0
     try:
-        with open(path, "ab") as f:
+        output = await run_in_threadpool(open, path, "ab")
+        try:
             async for part in request.stream():          # streamed: never buffers the whole chunk/file
                 if received + written + len(part) > size:
                     raise HTTPException(413, "Upload exceeds declared size")
-                f.write(part)
+                await run_in_threadpool(output.write, part)
                 written += len(part)
+        finally:
+            await run_in_threadpool(output.close)
     except HTTPException:
         raise
     except Exception as e:                                # client dropped mid-chunk: roll back this chunk
-        with open(path, "r+b") as f:
-            f.truncate(received)
+        await run_in_threadpool(_truncate_upload, path, received)
         raise HTTPException(400, f"Chunk failed: {e}")
-    with session_scope() as db:
-        db.get(VideoJob, uid).received_bytes = received + written
+    await run_in_threadpool(_save_received_bytes, uid, received + written)
     return dict(received=received + written)
 
 

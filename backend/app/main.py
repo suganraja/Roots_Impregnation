@@ -1,9 +1,11 @@
 """RCPL Impregnation Monitor - FastAPI entry point.  Run:  uvicorn app.main:app --port 8000"""
 from __future__ import annotations
 import os
+import threading
 import jwt
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -34,14 +36,30 @@ async def lifespan(app: FastAPI):
         ensure_camera(f"CAM-{camera_no:02d}", f"Impregnation Camera {camera_no}")
     ensure_camera_zone_assignments()   # persistent camera-zone ownership (idempotent)
     app.state.model_error = None
-    try:
-        get_model()                       # load best.pt once, verify class mapping
-        live_runtime.start()
-    except Exception as e:                # API still starts so the UI can show the problem
-        app.state.model_error = str(e)
+    runtime_lifecycle_lock = threading.Lock()
+    runtime_shutting_down = False
+
+    def start_detection_runtime() -> None:
+        try:
+            get_model()                       # load best.pt once, verify class mapping
+            with runtime_lifecycle_lock:
+                if runtime_shutting_down:
+                    return
+                live_runtime.start()
+        except Exception as exc:              # API stays responsive while model/camera startup recovers
+            app.state.model_error = str(exc)
+
+    runtime_thread = threading.Thread(
+        target=start_detection_runtime,
+        name="global-live-runtime-startup",
+        daemon=True,
+    )
+    runtime_thread.start()
     try:
         yield
     finally:
+        with runtime_lifecycle_lock:
+            runtime_shutting_down = True
         live_runtime.stop()
         camera_stream_manager.shutdown()
 
@@ -83,6 +101,20 @@ def health():
                 classes=detector.EXPECTED_CLASSES)
 
 
+def _websocket_user_role(user_id: int, token_id: str | None) -> str | None:
+    with session_scope() as db:
+        if token_id and db.get(RevokedToken, token_id):
+            raise ValueError("Session was logged out")
+        user = db.get(User, user_id)
+        if (
+            user is not None
+            and user.is_active
+            and user.role in {"USER", "ADMIN", "SUPER_ADMIN"}
+        ):
+            return user.role
+    return None
+
+
 @app.websocket("/ws")
 async def ws(websocket: WebSocket):
     token = websocket.cookies.get(auth.COOKIE_NAME)
@@ -103,17 +135,9 @@ async def ws(websocket: WebSocket):
 
         user_id = int(payload["sub"])
 
-        with session_scope() as db:
-            if payload.get("jti") and db.get(RevokedToken, payload["jti"]):
-                raise ValueError("Session was logged out")
-            user = db.get(User, user_id)
-            user_role = (
-                user.role
-                if user is not None
-                and user.is_active
-                and user.role in {"USER", "ADMIN", "SUPER_ADMIN"}
-                else None
-            )
+        user_role = await run_in_threadpool(
+            _websocket_user_role, user_id, payload.get("jti")
+        )
 
         if user_role is None:
             await websocket.close(code=1008, reason="User inactive or role not permitted")

@@ -2,8 +2,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import GlobalLiveDashboard, { refreshGlobalLiveData } from './GlobalLiveDashboard.jsx'
+import GlobalLiveDashboardPage from '../pages/GlobalLiveDashboard.jsx'
 import { LiveMonitoringStateProvider } from '../liveMonitoringState.jsx'
 import { CAMERA_ZONES, ZONE_COLORS, ZONE_NAMES } from '../api.jsx'
+import { GLOBAL_LIVE_REPORT_COLUMNS } from './globalLiveReport.js'
 
 describe('Global LIVE dashboard structure', () => {
   it('renders five live camera feeds and the report table', () => {
@@ -19,12 +21,38 @@ describe('Global LIVE dashboard structure', () => {
     }
 
     expect(markup).toContain('Global LIVE report')
+    expect(markup).toContain('Active batches')
+    expect(markup).toContain('Identity holds')
     expect(markup).toContain('Batch ID</th>')
     expect(markup).toContain('Required Process Complete</th>')
     expect(markup).toContain('Status</th>')
+    expect(markup).toContain('/api/global-live/runtime/reports/export.csv')
+  })
+
+  it('renders the complete AI Process Dashboard with five camera feeds', () => {
+    const markup = renderToStaticMarkup(createElement(
+      LiveMonitoringStateProvider,
+      null,
+      createElement(GlobalLiveDashboardPage),
+    ))
+
+    expect(markup).toContain('AI Process Dashboard')
+    for (const cameraId of ['CAM-01', 'CAM-02', 'CAM-03', 'CAM-04', 'CAM-05']) {
+      expect(markup).toContain(`alt="${cameraId} live feed"`)
+      expect(markup).toContain(`/api/global-live/cameras/${cameraId}/stream`)
+      expect(markup).toContain(`aria-label="${cameraId} YOLO detections"`)
+    }
+    expect(markup).toContain('Global basket identity and process')
+    expect(markup).toContain('Two-basket batch tracking')
+    expect(markup).toContain('Global LIVE report')
+    expect(markup).toContain('Factory process timeline')
+    expect(markup).not.toContain('Camera Monitoring')
+    expect(markup).not.toContain('Live Analysis Configuration')
+    expect(markup).not.toContain('Start Analysis')
   })
 
   it('updates successful sections when another Global LIVE request fails', async () => {
+    const onEndpointStatus = vi.fn()
     const request = async path => {
       if (path === '/api/global-live/runtime/reports') throw new Error('Request timed out')
       if (path === '/api/global-live/cameras') {
@@ -40,14 +68,96 @@ describe('Global LIVE dashboard structure', () => {
     }
     const updateState = vi.fn()
 
-    const failures = await refreshGlobalLiveData(request, updateState)
+    const failures = await refreshGlobalLiveData(
+      request,
+      updateState,
+      {},
+      { onEndpointStatus },
+    )
 
     expect(failures).toEqual(['report: Request timed out'])
+    expect(onEndpointStatus).toHaveBeenCalledWith('cameras', expect.objectContaining({ state: 'ready' }))
+    expect(onEndpointStatus).toHaveBeenCalledWith('report', { state: 'error', error: 'Request timed out' })
     expect(updateState).toHaveBeenCalledWith('cameras', [])
     expect(updateState).toHaveBeenCalledWith('zonesByCamera', {
       'CAM-01': [{ zone_id: 'Z4', is_active: true, points: [[0, 0], [1, 0], [1, 1]] }],
     })
     expect(updateState).not.toHaveBeenCalledWith('report', expect.anything())
+  })
+
+  it('applies date and ID filters to the persisted report request', async () => {
+    const request = vi.fn(async path => {
+      if (path.startsWith('/api/global-live/runtime/reports')) {
+        return { columns: GLOBAL_LIVE_REPORT_COLUMNS, rows: [] }
+      }
+      if (path === '/api/global-live/cameras') return []
+      return []
+    })
+    const updateState = vi.fn()
+
+    await refreshGlobalLiveData(request, updateState, {
+      date_from: '2026-12-01',
+      date_to: '2026-12-11',
+      q: 'BATCH-20261211-001',
+    })
+
+    expect(request).toHaveBeenCalledWith(
+      '/api/global-live/runtime/reports?date_from=2026-12-01&date_to=2026-12-11&q=BATCH-20261211-001',
+    )
+    expect(updateState).toHaveBeenCalledWith('report', {
+      columns: GLOBAL_LIVE_REPORT_COLUMNS,
+      rows: [],
+    })
+  })
+
+  it('omits the full production report from live-only refreshes', async () => {
+    const request = vi.fn(async () => [])
+    const updateState = vi.fn()
+
+    await refreshGlobalLiveData(
+      request,
+      updateState,
+      {},
+      { includeReport: false },
+    )
+
+    expect(request).toHaveBeenCalledTimes(7)
+    expect(request).not.toHaveBeenCalledWith(
+      '/api/global-live/runtime/reports',
+    )
+    expect(updateState).not.toHaveBeenCalledWith('report', expect.anything())
+  })
+
+  it('passes cancellation signals and does not update state after cancellation', async () => {
+    const controller = new AbortController()
+    const request = vi.fn((path, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        const error = new Error('Aborted')
+        error.name = 'AbortError'
+        reject(error)
+      }, { once: true })
+    }))
+    const updateState = vi.fn()
+    const onEndpointStatus = vi.fn()
+    const refresh = refreshGlobalLiveData(
+      request,
+      updateState,
+      {},
+      { signal: controller.signal, onEndpointStatus },
+    )
+
+    controller.abort()
+
+    expect(await refresh).toEqual([])
+    expect(request).toHaveBeenCalledWith(
+      '/api/global-live/runtime/cameras',
+      { signal: controller.signal },
+    )
+    expect(updateState).not.toHaveBeenCalled()
+    expect(onEndpointStatus).not.toHaveBeenCalledWith(
+      'cameras',
+      expect.objectContaining({ state: 'error' }),
+    )
   })
 
   it('preserves the exact seven-zone camera ownership and color mapping', () => {

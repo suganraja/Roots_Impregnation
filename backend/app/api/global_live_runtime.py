@@ -1,9 +1,12 @@
 """Authenticated Global LIVE monitoring, identity, process, and report APIs."""
-from datetime import datetime
+import csv
+from datetime import date, datetime, time
+from io import StringIO
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .auth import get_current_user, require_roles
 from ..database.global_live_models import (
@@ -58,22 +61,230 @@ class BasketRouteUpdate(BaseModel):
     required_zones: list[str] = Field(default_factory=list, max_length=4)
 
 
-def _basket_payload(db, basket: GlobalBasket) -> dict:
+PROCESS_ZONE_IDS = ("Z4", "Z5", "Z6", "Z7")
+GLOBAL_LIVE_REPORT_COLUMNS = [
+    "Batch ID", "Basket ID", "Zone Name", "Last Processed Tank",
+    "Required Process Complete", "Entry", "Exit", "Actual",
+    "Total Duration", "Tracking", "Status",
+]
+
+
+def _elapsed_seconds(start: datetime | None, end: datetime | None) -> float | None:
+    if start is None or end is None or end < start:
+        return None
+    return max(0.0, (end - start).total_seconds())
+
+
+def _visit_duration(visit: GlobalZoneVisit) -> float | None:
+    if visit.exit_at is None:
+        return None
+    return _elapsed_seconds(visit.entry_at, visit.exit_at)
+
+
+def _report_status(
+    basket: GlobalBasket,
+    state: dict,
+    visits: list[GlobalZoneVisit],
+) -> str:
+    required_zones = set(state.get("required_process_zones") or [])
+    visited_zones = set(state.get("visited_zones") or [])
+    closed_zones = {
+        visit.zone_id for visit in visits if _visit_duration(visit) is not None
+    }
+    drain_zone = "Z2" if state.get("basket_no") == 2 else "Z3"
+    completed = (
+        basket.status == "COMPLETED"
+        and basket.completed_at is not None
+        and bool(required_zones)
+        and state.get("required_process_complete") is True
+        and required_zones.issubset(closed_zones)
+        and {"Z1", drain_zone}.issubset(closed_zones)
+    )
+    if completed:
+        return "COMPLETED"
+    if basket.tracking_status == "IDENTITY_HOLD":
+        return "IDENTITY_HOLD"
+    if required_zones.intersection(visited_zones):
+        return "IN_PROGRESS"
+    return "PENDING"
+
+
+def _report_rows(
+    baskets: list[GlobalBasket],
+    visits_by_basket: dict[int, list[GlobalZoneVisit]],
+    now: datetime,
+) -> list[dict]:
+    rows = []
+    for basket in baskets:
+        visits = sorted(
+            visits_by_basket.get(basket.id, []),
+            key=lambda visit: (visit.entry_at, visit.visit_no),
+        )
+        state = basket.process_state or {}
+        required_zones = list(state.get("required_process_zones") or [])
+        required_complete = (
+            "YES"
+            if required_zones
+            and _report_status(basket, state, visits) == "COMPLETED"
+            else "NO" if required_zones else "NOT CONFIGURED"
+        )
+        completed_process_visits = [
+            visit for visit in visits
+            if visit.zone_id in PROCESS_ZONE_IDS
+            and _visit_duration(visit) is not None
+        ]
+        last_process_visit = completed_process_visits[-1] if completed_process_visits else None
+        last_processed_tank = (
+            ZONE_DEFINITIONS.get(last_process_visit.zone_id, {}).get("name")
+            if last_process_visit else None
+        )
+        total_duration = _elapsed_seconds(
+            basket.first_seen_at,
+            basket.completed_at or now,
+        )
+
+        for visit in visits or [None]:
+            rows.append({
+                "Batch ID": basket.batch_id,
+                "Basket ID": basket.basket_id,
+                "Zone Name": (
+                    ZONE_DEFINITIONS.get(visit.zone_id, {}).get("name")
+                    if visit else None
+                ),
+                "Last Processed Tank": last_processed_tank,
+                "Required Process Complete": required_complete,
+                "Entry": visit.entry_at.isoformat() if visit and visit.entry_at else None,
+                "Exit": visit.exit_at.isoformat() if visit and visit.exit_at else None,
+                "Actual": _visit_duration(visit) if visit else None,
+                "Total Duration": total_duration,
+                "Tracking": basket.tracking_status,
+                "Status": _report_status(basket, state, visits),
+            })
+    return rows
+
+
+def _global_live_report_data(
+    date_from: date | None = None,
+    date_to: date | None = None,
+    q: str | None = None,
+) -> dict:
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=422, detail="date_from must not be after date_to")
+
+    with session_scope() as db:
+        query = select(GlobalBasket).order_by(
+            GlobalBasket.first_seen_at, GlobalBasket.basket_id
+        )
+        if date_from:
+            query = query.where(
+                GlobalBasket.first_seen_at >= datetime.combine(date_from, time.min)
+            )
+        if date_to:
+            query = query.where(
+                GlobalBasket.first_seen_at <= datetime.combine(date_to, time.max)
+            )
+        search = (q or "").strip()
+        if search:
+            pattern = f"%{search}%"
+            query = query.where(or_(
+                GlobalBasket.batch_id.ilike(pattern),
+                GlobalBasket.basket_id.ilike(pattern),
+            ))
+
+        baskets = list(db.scalars(query))
+        visits_by_basket: dict[int, list[GlobalZoneVisit]] = {}
+        if baskets:
+            visits = db.scalars(
+                select(GlobalZoneVisit)
+                .where(GlobalZoneVisit.global_basket_id.in_(
+                    [basket.id for basket in baskets]
+                ))
+                .order_by(
+                    GlobalZoneVisit.global_basket_id,
+                    GlobalZoneVisit.entry_at,
+                    GlobalZoneVisit.visit_no,
+                )
+            )
+            for visit in visits:
+                visits_by_basket.setdefault(visit.global_basket_id, []).append(visit)
+
+        return {
+            "columns": GLOBAL_LIVE_REPORT_COLUMNS,
+            "rows": _report_rows(baskets, visits_by_basket, datetime.utcnow()),
+        }
+
+
+def _last_process_visits_by_basket(db, basket_ids: list[int]) -> dict[int, GlobalZoneVisit]:
+    if not basket_ids:
+        return {}
+    latest_visit_id = (
+        select(GlobalZoneVisit.id)
+        .where(
+            GlobalZoneVisit.global_basket_id == GlobalBasket.id,
+            GlobalZoneVisit.zone_id.in_(PROCESS_ZONE_IDS),
+            GlobalZoneVisit.exit_at.is_not(None),
+        )
+        .order_by(GlobalZoneVisit.entry_at.desc(), GlobalZoneVisit.visit_no.desc())
+        .limit(1)
+        .correlate(GlobalBasket)
+        .scalar_subquery()
+    )
+    rows = db.execute(
+        select(GlobalBasket.id, GlobalZoneVisit)
+        .outerjoin(GlobalZoneVisit, GlobalZoneVisit.id == latest_visit_id)
+        .where(GlobalBasket.id.in_(basket_ids))
+    )
+    return {
+        basket_id: visit
+        for basket_id, visit in rows
+        if visit is not None
+    }
+
+
+def _basket_payload(
+    db,
+    basket: GlobalBasket,
+    last_process_visit: GlobalZoneVisit | None = None,
+    *,
+    load_last_process_visit: bool = True,
+) -> dict:
     state = basket.process_state or {}
     required_zones = list(state.get("required_process_zones") or [])
     public_state = {key: value for key, value in state.items() if not key.startswith("_")}
+    if load_last_process_visit:
+        last_process_visit = db.scalar(
+            select(GlobalZoneVisit)
+            .where(
+                GlobalZoneVisit.global_basket_id == basket.id,
+                GlobalZoneVisit.zone_id.in_(PROCESS_ZONE_IDS),
+                GlobalZoneVisit.exit_at.is_not(None),
+            )
+            .order_by(GlobalZoneVisit.entry_at.desc(), GlobalZoneVisit.visit_no.desc())
+            .limit(1)
+        )
+    last_processed_tank = (
+        ZONE_DEFINITIONS.get(last_process_visit.zone_id, {}).get("name")
+        if last_process_visit and _visit_duration(last_process_visit) is not None
+        else None
+    )
+    now = datetime.utcnow()
     return {
         "basket_id": basket.basket_id,
         "batch_id": basket.batch_id,
         "status": basket.status,
         "tracking_status": basket.tracking_status,
         "current_zone": basket.current_zone,
+        "previous_zone": state.get("previous_zone"),
         "current_camera_id": basket.current_camera_id,
+        "last_processed_tank": last_processed_tank,
         "confidence": basket.confidence,
         "basket_state": state.get("basket_state"),
         "first_seen_at": basket.first_seen_at.isoformat() if basket.first_seen_at else None,
         "last_seen_at": basket.last_seen_at.isoformat() if basket.last_seen_at else None,
         "completed_at": basket.completed_at.isoformat() if basket.completed_at else None,
+        "total_duration_s": _elapsed_seconds(
+            basket.first_seen_at, basket.completed_at or now
+        ),
         "review_required": basket.review_required,
         "review_reason": basket.review_reason,
         "process_state": public_state,
@@ -85,7 +296,9 @@ def _basket_payload(db, basket: GlobalBasket) -> dict:
             and not set(state.get("visited_zones", [])) & {"Z4", "Z5", "Z6", "Z7"}
         ),
         "required_process_complete": (
-            bool(state.get("required_process_complete")) and basket.status == "COMPLETED"
+            bool(state.get("required_process_complete"))
+            and basket.status == "COMPLETED"
+            and basket.completed_at is not None
             if required_zones else None
         ),
         "basket_no": state.get("basket_no"),
@@ -100,34 +313,35 @@ def batches(user=Depends(get_current_user)):
                 GlobalLiveBatch.created_at.desc(), GlobalLiveBatch.daily_sequence.desc()
             )
         ))
-        result = []
-        for batch in batch_rows:
-            memberships = list(db.scalars(
-                select(GlobalLiveBatchMembership)
-                .where(GlobalLiveBatchMembership.batch_id == batch.batch_id)
-                .order_by(GlobalLiveBatchMembership.slot)
-            ))
-            member_rows = []
-            for membership in memberships:
-                basket = db.get(GlobalBasket, membership.global_basket_id)
-                if basket is None:
-                    continue
-                member_rows.append({
+        batch_ids = [batch.batch_id for batch in batch_rows]
+        members_by_batch: dict[str, list[dict]] = {batch_id: [] for batch_id in batch_ids}
+        if batch_ids:
+            memberships = db.execute(
+                select(GlobalLiveBatchMembership, GlobalBasket)
+                .join(
+                    GlobalBasket,
+                    GlobalBasket.id == GlobalLiveBatchMembership.global_basket_id,
+                )
+                .where(GlobalLiveBatchMembership.batch_id.in_(batch_ids))
+                .order_by(GlobalLiveBatchMembership.batch_id, GlobalLiveBatchMembership.slot)
+            )
+            for membership, basket in memberships:
+                members_by_batch[membership.batch_id].append({
                     "slot": membership.slot,
                     "basket_id": basket.basket_id,
                     "status": basket.status,
                     "current_zone": basket.current_zone,
                     "tracking_status": basket.tracking_status,
                 })
-            result.append({
+        return [{
                 "batch_id": batch.batch_id,
                 "status": batch.status,
-                "basket_count": len(member_rows),
-                "baskets": member_rows,
+                "basket_count": len(members_by_batch[batch.batch_id]),
+                "baskets": members_by_batch[batch.batch_id],
                 "created_at": batch.created_at.isoformat() if batch.created_at else None,
                 "completed_at": batch.completed_at.isoformat() if batch.completed_at else None,
-            })
-        return result
+            }
+            for batch in batch_rows]
 
 
 @router.get("/baskets")
@@ -137,7 +351,16 @@ def baskets(status: str | None = None, user=Depends(get_current_user)):
         if status:
             query = query.where(GlobalBasket.status == status.upper())
         rows = list(db.scalars(query))
-        return [_basket_payload(db, row) for row in rows]
+        last_visits = _last_process_visits_by_basket(db, [row.id for row in rows])
+        return [
+            _basket_payload(
+                db,
+                row,
+                last_visits.get(row.id),
+                load_last_process_visit=False,
+            )
+            for row in rows
+        ]
 
 
 @router.get("/baskets/{basket_id}")
@@ -303,40 +526,96 @@ def reject_identity_review(
 @router.get("/zones/occupancy")
 def zone_occupancy(user=Depends(get_current_user)):
     with session_scope() as db:
-        occupied = {zone_id: [] for zone_id in ZONE_DEFINITIONS}
-        baskets = db.scalars(select(GlobalBasket).where(GlobalBasket.status == "ACTIVE"))
-        for basket in baskets:
-            if basket.current_zone in occupied:
-                occupied[basket.current_zone].append(basket.basket_id)
-        result = []
-        for zone_id, definition in ZONE_DEFINITIONS.items():
-            capacity_row = db.get(GlobalZoneCapacity, zone_id)
-            capacity = int(capacity_row.capacity) if capacity_row else None
-            result.append({
-                "zone_id": zone_id,
-                "name": definition["name"],
-                "capacity": capacity,
-                "capacity_configured": capacity is not None,
-                "occupancy": len(occupied[zone_id]),
-                "basket_ids": occupied[zone_id],
-            })
-        return result
+        return _zone_occupancy(db)
+
+
+def _zone_occupancy(db) -> list[dict]:
+    occupied = {zone_id: [] for zone_id in ZONE_DEFINITIONS}
+    baskets = db.scalars(select(GlobalBasket).where(GlobalBasket.status == "ACTIVE"))
+    for basket in baskets:
+        if basket.current_zone in occupied:
+            occupied[basket.current_zone].append(basket.basket_id)
+    capacities = {
+        row.zone_id: int(row.capacity)
+        for row in db.scalars(select(GlobalZoneCapacity))
+    }
+    return [{
+        "zone_id": zone_id,
+        "name": definition["name"],
+        "capacity": capacities.get(zone_id),
+        "capacity_configured": zone_id in capacities,
+        "occupancy": len(occupied[zone_id]),
+        "basket_ids": occupied[zone_id],
+    } for zone_id, definition in ZONE_DEFINITIONS.items()]
 
 
 @router.get("/process/status")
 def process_status(user=Depends(get_current_user)):
     with session_scope() as db:
         rows = list(db.scalars(select(GlobalBasket).order_by(GlobalBasket.first_seen_at)))
-        return {
-            "active_baskets": [_basket_payload(db, row) for row in rows if row.status == "ACTIVE"],
-            "completed_count": sum(row.status == "COMPLETED" for row in rows),
+        now = datetime.utcnow()
+        active_baskets = [row for row in rows if row.status == "ACTIVE"]
+        completed_baskets = [
+            row for row in rows
+            if row.status == "COMPLETED"
+            and row.completed_at is not None
+            and (row.process_state or {}).get("required_process_complete") is True
+        ]
+        process_started = lambda row: bool(
+            set((row.process_state or {}).get("required_process_zones") or [])
+            & set((row.process_state or {}).get("visited_zones") or [])
+        )
+        in_progress_count = sum(process_started(row) for row in active_baskets)
+        pending_count = len(active_baskets) - in_progress_count
+        total_elapsed_s = sum(
+            elapsed
+            for row in rows
+            if (elapsed := _elapsed_seconds(
+                row.first_seen_at, row.completed_at or now
+            )) is not None
+        )
+        active_elapsed_s = sum(
+            elapsed
+            for row in active_baskets
+            if (elapsed := _elapsed_seconds(row.first_seen_at, now)) is not None
+        )
+        active_batch_count = db.scalar(
+            select(func.count()).select_from(GlobalLiveBatch).where(
+                GlobalLiveBatch.status.in_(("FORMING", "FORMED"))
+            )
+        ) or 0
+        last_visits = _last_process_visits_by_basket(
+            db, [row.id for row in active_baskets]
+        )
+        result = {
+            "active_batches_count": active_batch_count,
+            "active_baskets_count": len(active_baskets),
+            "active_baskets": [
+                _basket_payload(
+                    db,
+                    row,
+                    last_visits.get(row.id),
+                    load_last_process_visit=False,
+                )
+                for row in active_baskets
+            ],
+            "completed_count": len(completed_baskets),
+            "completed_baskets_count": len(completed_baskets),
+            "in_progress_baskets_count": in_progress_count,
+            "pending_process_count": pending_count,
+            "identity_hold_count": sum(
+                row.tracking_status == "IDENTITY_HOLD" for row in active_baskets
+            ),
+            "total_elapsed_s": total_elapsed_s,
+            "active_elapsed_s": active_elapsed_s,
             "identity_review_count": db.scalar(
                 select(func.count()).select_from(GlobalIdentityReview)
                 .where(GlobalIdentityReview.status == "PENDING")
             ),
-            "occupancy": zone_occupancy(),
-            "availability": global_live_coordinator.availability_snapshot(),
+            "occupancy": _zone_occupancy(db),
         }
+    result["availability"] = global_live_coordinator.availability_snapshot()
+    return result
 
 
 @router.get("/process/availability")
@@ -397,15 +676,13 @@ def set_process_capacity(
 @router.get("/process/timeline")
 def process_timeline(limit: int = 300, user=Depends(get_current_user)):
     with session_scope() as db:
-        rows = db.scalars(
-            select(GlobalBasketEvent).order_by(GlobalBasketEvent.occurred_at.desc()).limit(min(max(limit, 1), 1000))
+        rows = db.execute(
+            select(GlobalBasketEvent, GlobalBasket)
+            .join(GlobalBasket, GlobalBasket.id == GlobalBasketEvent.global_basket_id)
+            .order_by(GlobalBasketEvent.occurred_at.desc())
+            .limit(min(max(limit, 1), 1000))
         )
-        result = []
-        for row in rows:
-            basket = db.get(GlobalBasket, row.global_basket_id)
-            if basket is None:
-                continue
-            result.append({
+        return [{
                 "basket_id": basket.basket_id,
                 "batch_id": basket.batch_id,
                 "event_type": row.event_type,
@@ -413,58 +690,39 @@ def process_timeline(limit: int = 300, user=Depends(get_current_user)):
                 "zone_id": row.zone_id,
                 "occurred_at": row.occurred_at.isoformat(),
                 "detail": row.detail or {},
-            })
-        return result
+            }
+            for row, basket in rows]
 
 
 @router.get("/reports")
-def global_live_report(user=Depends(get_current_user)):
-    labels = [
-        "Batch ID", "Basket ID", "Zone Name", "Last Processed Tank",
-        "Required Process Complete", "Entry", "Exit", "Actual",
-        "Total Duration", "Tracking", "Status",
-    ]
-    with session_scope() as db:
-        baskets = list(db.scalars(select(GlobalBasket).order_by(GlobalBasket.first_seen_at)))
-        rows = []
-        now = datetime.utcnow()
-        for basket in baskets:
-            visits = list(db.scalars(
-                select(GlobalZoneVisit)
-                .where(GlobalZoneVisit.global_basket_id == basket.id)
-                .order_by(GlobalZoneVisit.entry_at)
-            ))
-            last_visit = visits[-1] if visits else None
-            last_zone = last_visit.zone_id if last_visit else None
-            process_visits = [visit for visit in visits if visit.zone_id in {"Z4", "Z5", "Z6", "Z7"}]
-            last_process_visit = process_visits[-1] if process_visits else None
-            duration = (basket.completed_at or now) - basket.first_seen_at
-            state = basket.process_state or {}
-            required_zones = list(state.get("required_process_zones") or [])
-            required_complete = (
-                "YES" if required_zones and basket.status == "COMPLETED"
-                and bool(state.get("required_process_complete"))
-                else "NO" if required_zones
-                else "NOT CONFIGURED"
-            )
-            actual = (
-                max(0.0, ((last_visit.exit_at or now) - last_visit.entry_at).total_seconds())
-                if last_visit else None
-            )
-            rows.append({
-                "Batch ID": basket.batch_id,
-                "Basket ID": basket.basket_id,
-                "Zone Name": ZONE_DEFINITIONS.get(last_zone, {}).get("name") if last_zone else None,
-                "Last Processed Tank": (
-                    ZONE_DEFINITIONS.get(last_process_visit.zone_id, {}).get("name")
-                    if last_process_visit else None
-                ),
-                "Required Process Complete": required_complete,
-                "Entry": basket.first_seen_at.isoformat() if basket.first_seen_at else None,
-                "Exit": basket.completed_at.isoformat() if basket.completed_at else None,
-                "Actual": actual,
-                "Total Duration": max(0.0, duration.total_seconds()),
-                "Tracking": basket.tracking_status,
-                "Status": basket.status,
-            })
-    return {"columns": labels, "rows": rows}
+def global_live_report(
+    date_from: date | None = None,
+    date_to: date | None = None,
+    q: str | None = None,
+    user=Depends(get_current_user),
+):
+    return _global_live_report_data(date_from, date_to, q)
+
+
+@router.get("/reports/export.csv")
+def export_global_live_report(
+    date_from: date | None = None,
+    date_to: date | None = None,
+    q: str | None = None,
+    user=Depends(get_current_user),
+):
+    report = _global_live_report_data(date_from, date_to, q)
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(report["columns"])
+    writer.writerows(
+        [row.get(column) for column in report["columns"]]
+        for row in report["rows"]
+    )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="rcpl-global-live-report.csv"'
+        },
+    )

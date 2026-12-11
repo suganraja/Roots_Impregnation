@@ -81,7 +81,11 @@ describe('api helper', () => {
     })))
 
     await expect(api('/api/slow', { timeoutMs: 5 }))
-      .rejects.toThrow('Request timed out after 5 ms')
+      .rejects.toMatchObject({
+        name: 'TimeoutError',
+        code: 'REQUEST_TIMEOUT',
+        status: 0,
+      })
   })
 })
 

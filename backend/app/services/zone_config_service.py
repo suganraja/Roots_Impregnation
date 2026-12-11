@@ -229,6 +229,77 @@ def get_assignments() -> list[dict]:
     return [dict(camera_id=r.camera_id, zone_id=r.zone_id, is_active=bool(r.is_active)) for r in rows]
 
 
+def get_cameras_with_zones() -> list[dict]:
+    """Return all assigned cameras and zone configuration with one scoped DB session."""
+    with session_scope() as s:
+        assignment_rows = (
+            s.query(GlobalLiveCameraZoneAssignment)
+            .order_by(GlobalLiveCameraZoneAssignment.camera_id, GlobalLiveCameraZoneAssignment.zone_id)
+            .all()
+        )
+        if assignment_rows:
+            camera_ids = sorted({row.camera_id for row in assignment_rows})
+            assignments_by_camera: dict[str, dict[str, bool]] = {}
+            for row in assignment_rows:
+                assignments_by_camera.setdefault(row.camera_id, {})[row.zone_id] = bool(row.is_active)
+        else:
+            camera_ids = sorted(CAMERA_ZONE_MAP)
+            assignments_by_camera = {
+                camera_id: {zone_id: True for zone_id in zone_ids}
+                for camera_id, zone_ids in CAMERA_ZONE_MAP.items()
+            }
+
+        cameras = {
+            row.id: row
+            for row in s.query(Camera).filter(Camera.id.in_(camera_ids)).all()
+        } if camera_ids else {}
+        missing_camera = next((camera_id for camera_id in camera_ids if camera_id not in cameras), None)
+        if missing_camera is not None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+
+        saved_by_camera: dict[str, dict[str, GlobalLiveZoneConfig]] = {}
+        if camera_ids:
+            for row in s.query(GlobalLiveZoneConfig).filter(
+                GlobalLiveZoneConfig.camera_id.in_(camera_ids)
+            ).all():
+                saved_by_camera.setdefault(row.camera_id, {})[row.zone_id] = row
+
+        result = []
+        for camera_id in camera_ids:
+            camera = cameras[camera_id]
+            configured = bool(
+                camera.ip_address and camera.username and camera.password_encrypted
+            ) or bool(camera.rtsp_url)
+            saved_rows = saved_by_camera.get(camera_id, {})
+            assignments = assignments_by_camera.get(camera_id, {})
+            zones = []
+            for zone_id in zones_for_camera(camera_id):
+                definition = _zone_def_map(camera_id).get(zone_id, {})
+                row = saved_rows.get(zone_id)
+                zones.append({
+                    "zone_id": zone_id,
+                    "name": definition.get("name", zone_id),
+                    "process": definition.get("process", ""),
+                    "seq": int(definition.get("seq", 0)),
+                    "color": definition.get("color", "#64748b"),
+                    "assigned": bool(assignments.get(zone_id, True)),
+                    "saved": bool(row is not None and len(row.points or []) >= MIN_POLYGON_POINTS),
+                    "points": [[float(point[0]), float(point[1])] for point in row.points] if row else [],
+                    "frame_width": int(row.frame_width) if row else 0,
+                    "frame_height": int(row.frame_height) if row else 0,
+                    "version": int(row.version) if row else 0,
+                    "is_active": bool(row.is_active) if row else False,
+                })
+            zones.sort(key=lambda zone: zone["seq"])
+            result.append({
+                "camera_id": camera_id,
+                "name": camera.name,
+                "connection_configured": configured,
+                "zones": zones,
+            })
+        return result
+
+
 def _zone_def_map(camera_id: str) -> dict[str, dict]:
     """Zone definitions for the zones assigned to a camera, ordered by seq."""
     out: dict[str, dict] = {}

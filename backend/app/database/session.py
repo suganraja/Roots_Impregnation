@@ -40,6 +40,7 @@ def init_db(url: str | None = None):
         def _pragma(conn, _):
             cur = conn.cursor()
             cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA busy_timeout=5000")
             cur.execute("PRAGMA journal_mode=WAL")
             cur.close()
     Base.metadata.create_all(_engine)

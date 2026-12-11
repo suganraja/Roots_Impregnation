@@ -30,6 +30,8 @@ _DUMMY_HASH = password_hasher.hash("rcpl-timing-equalizer")   # unknown username
 # =====================  LOGIN RATE LIMIT / LOCKOUT  =====================
 _fail_lock = threading.Lock()
 _failures: dict[str, list[float]] = {}          # key "username|ip" -> failure timestamps
+SHORT_LOCKOUT_SECONDS = 60
+MINIMUM_RATE_LIMIT_ATTEMPTS = 10
 
 
 def _fail_key(username: str, request: Request) -> str:
@@ -39,8 +41,9 @@ def _fail_key(username: str, request: Request) -> str:
 
 def _locked_for(key: str) -> int:
     """Seconds still locked (0 = allowed)."""
-    window = int(get_setting("security.lockout_minutes")) * 60
-    limit = int(get_setting("security.max_login_attempts"))
+    window = SHORT_LOCKOUT_SECONDS
+    configured_limit = int(get_setting("security.max_login_attempts"))
+    limit = max(configured_limit, MINIMUM_RATE_LIMIT_ATTEMPTS)
     now = time.time()
     with _fail_lock:
         recent = [t for t in _failures.get(key, []) if now - t < window]
@@ -138,8 +141,12 @@ def login(body: LoginBody, response: Response, request: Request):
 
     wait = _locked_for(key)
     if wait:
-        raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait // 60 + 1} minute(s).",
-                            headers={"Retry-After": str(wait)})
+        retry_seconds = max(1, wait)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many sign-in attempts. Try again in {retry_seconds} second(s).",
+            headers={"Retry-After": str(retry_seconds)},
+        )
 
     with session_scope() as db:
         user = db.query(User).filter(User.username == username).first()

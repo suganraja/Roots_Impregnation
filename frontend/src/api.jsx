@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 15000
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30000
+export const LOGIN_REQUEST_TIMEOUT_MS = 30000
 export const CAMERA_REQUEST_TIMEOUT_MS = 60000
 const pollSnapshotCache = new Map()
 
@@ -44,7 +45,15 @@ export async function api(path, opts = {}) {
     return ct.includes('json') ? await r.json() : r
   } catch (error) {
     if (timedOut) {
-      throw new Error(`Request timed out after ${timeoutMs} ms`)
+      const timeoutError = new Error(`The server did not respond within ${Math.ceil(timeoutMs / 1000)} seconds`)
+      timeoutError.name = 'TimeoutError'
+      timeoutError.code = 'REQUEST_TIMEOUT'
+      timeoutError.status = 0
+      throw timeoutError
+    }
+    if (error instanceof TypeError) {
+      error.status = 0
+      error.name = 'NetworkError'
     }
     throw error
   } finally {
@@ -91,6 +100,7 @@ export function createPollRunner(fn, onData, onError) {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
+  const loginPromise = useRef(null)
 
   useEffect(() => {
     let active = true
@@ -110,12 +120,22 @@ export function AuthProvider({ children }) {
   }, [])
 
   const login = async (username, password) => {
-    const data = await api('/api/auth/login', {
-      json: { username, password },
-    })
-    pollSnapshotCache.clear()
-    setUser(data.user || null)
-    return data.user
+    if (loginPromise.current) return loginPromise.current
+    const request = (async () => {
+      const data = await api('/api/auth/login', {
+        json: { username, password },
+        timeoutMs: LOGIN_REQUEST_TIMEOUT_MS,
+      })
+      pollSnapshotCache.clear()
+      setUser(data.user || null)
+      return data.user
+    })()
+    loginPromise.current = request
+    try {
+      return await request
+    } finally {
+      loginPromise.current = null
+    }
   }
 
   const logout = async () => {

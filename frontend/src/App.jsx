@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   LayoutDashboard, Radio, Video, Camera as CameraIcon, Layers, Package,
   Activity, Bell, FileSpreadsheet, BarChart3,
@@ -8,7 +8,7 @@ import {
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, LiveProvider, useLive, useAuth, usePoll, api } from './api.jsx'
 import Dashboard from './pages/Dashboard.jsx'
-import Camera from './pages/Camera.jsx'
+import GlobalLiveDashboardPage from './pages/GlobalLiveDashboard.jsx'
 import VideoAnalysis from './pages/VideoAnalysis.jsx'
 import ZoneSetup from './pages/ZoneSetup.jsx'
 import Batches from './pages/Batches.jsx'
@@ -37,7 +37,7 @@ const navigation = [
     title: 'MAIN MENU',
     items: [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-      { to: '/live', label: 'Live Monitoring', icon: Radio },
+      { to: '/live', label: 'AI Process Dashboard', icon: Radio },
       { to: '/video', label: 'Video Analysis', icon: Video },
       { to: '/camera', label: 'Camera Management', icon: CameraIcon },
       { to: '/machines', label: 'Machine Connection', icon: Cpu },
@@ -76,6 +76,7 @@ pageTitles['/profile'] = 'Profile'
 
 function LoginPage() {
   const { login } = useAuth()
+  const loginInFlight = useRef(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -88,13 +89,28 @@ function LoginPage() {
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (loginInFlight.current) return
+    loginInFlight.current = true
     setError('')
     setSubmitting(true)
     try {
       await login(username.trim(), password)
     } catch (err) {
-      setError(err?.message || 'Login failed. Check your username and password.')
+      if (err?.code === 'REQUEST_TIMEOUT' || err?.name === 'TimeoutError') {
+        setError('The RCPL server did not respond in time. Verify the service is running and try again.')
+      } else if (err?.status === 429) {
+        setError(err?.message || 'Too many sign-in attempts. Please wait briefly and retry.')
+      } else if ([502, 503, 504].includes(err?.status)) {
+        setError('RCPL service is temporarily unavailable. Please try again shortly.')
+      } else if (err?.status === 401) {
+        setError(err?.message || 'Invalid username or password.')
+      } else if (err?.name === 'NetworkError' || err?.name === 'TypeError') {
+        setError('Unable to reach the RCPL service. Check the connection and try again.')
+      } else {
+        setError(err?.message || 'Login failed. Check your username and password.')
+      }
     } finally {
+      loginInFlight.current = false
       setSubmitting(false)
     }
   }
@@ -651,7 +667,7 @@ function Shell() {
             <Routes>
               <Route path="/" element={<Dashboard />} />
               <Route path="/digital-dashboard" element={<DigitalDashboard />} />
-              <Route path="/live" element={<Camera />} />
+              <Route path="/live" element={<GlobalLiveDashboardPage />} />
               <Route path="/camera" element={<CameraManagement />} />
               <Route path="/machines" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><MachineConnection /></RoleGuard>} />
               <Route path="/manual" element={<UserManual />} />

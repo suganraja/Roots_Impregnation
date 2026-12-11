@@ -18,7 +18,7 @@ const zones = [
 ]
 
 const navigationCards = [
-  { label: 'Live Monitoring', path: '/live', icon: Radio, description: 'View live camera monitoring', accent: '#e85d04', soft: '#fff0e5' },
+  { label: 'AI Process Dashboard', path: '/live', icon: Radio, description: 'Global LIVE production dashboard', accent: '#e85d04', soft: '#fff0e5' },
   { label: 'Video Analysis', path: '/video', icon: Video, description: 'Video processing and detection', roles: ['ADMIN', 'SUPER_ADMIN'], accent: '#e85d04', soft: '#fff0e5' },
   { label: 'Camera Management', path: '/camera', icon: Camera, description: 'Camera setup and configuration', accent: '#e85d04', soft: '#fff0e5' },
   { label: 'Machine Connection', path: '/machines', icon: Cpu, description: 'Machine connectivity', roles: ['ADMIN', 'SUPER_ADMIN'], accent: '#e85d04', soft: '#fff0e5' },

@@ -300,8 +300,8 @@ class GlobalLiveCoordinator:
                 self._mark_identity_hold(uncertain_candidates)
                 return None
             else:
-                capacity = self._zone_capacity(db, "Z1")
-                if capacity is None or len(occupying) >= capacity:
+                capacity = 2
+                if len(occupying) >= capacity:
                     if occupying:
                         self._insert_event(
                             db,
@@ -347,7 +347,8 @@ class GlobalLiveCoordinator:
                 self._insert_visit(db, basket_pk, camera_id, "Z1", 1, at, detection)
                 self._insert_event(
                     db, basket_pk, f"ZONE_ENTER:{basket_id}:Z1:1", "ZONE_ENTER",
-                    camera_id, "Z1", at, detection,
+                    camera_id, "Z1", at,
+                    {**detection, "previous_zone": None, "current_zone": "Z1"},
                 )
                 db.flush()
                 detection["basket_id"] = basket_id
@@ -561,20 +562,6 @@ class GlobalLiveCoordinator:
             expected = "Z2" if membership.slot == 2 else "Z3"
             if zone_id != expected:
                 return False
-            if zone_id == "Z3":
-                slot_two = db.scalar(
-                    select(GlobalLiveBatchMembership).where(
-                        GlobalLiveBatchMembership.batch_id == membership.batch_id,
-                        GlobalLiveBatchMembership.slot == 2,
-                    )
-                )
-                second = db.get(GlobalBasket, slot_two.global_basket_id) if slot_two else None
-                if (
-                    second is None
-                    or "Z2" not in set((second.process_state or {}).get("visited_zones", []))
-                    or second.current_zone == "Z1"
-                ):
-                    return False
             return self._capacity_available(db, basket.id, zone_id)
         if zone_id not in PROCESS_ZONES:
             return False
@@ -688,6 +675,25 @@ class GlobalLiveCoordinator:
             if basket.status != "ACTIVE":
                 raise ValueError("A completed basket route cannot be changed.")
             state = dict(basket.process_state or {})
+            existing_zones = set(state.get("required_process_zones") or [])
+            newly_required = set(zones) - existing_zones
+            unavailable_new = [
+                zone for zone in newly_required if not self._zone_available(zone)
+            ]
+            if unavailable_new:
+                raise ValueError(
+                    "Unavailable process tanks cannot be added to a basket route: "
+                    + ", ".join(sorted(unavailable_new))
+                )
+            if existing_zones != set(zones):
+                unavailable_existing = [
+                    zone for zone in existing_zones if not self._zone_available(zone)
+                ]
+                if unavailable_existing:
+                    raise ValueError(
+                        "A saved route is held while a required tank is unavailable: "
+                        + ", ".join(sorted(unavailable_existing))
+                    )
             visited = set(state.get("visited_zones", []))
             if basket.current_zone not in {"Z1", "Z2", "Z3", None} or visited & PROCESS_ZONES:
                 raise ValueError(
@@ -756,7 +762,7 @@ class GlobalLiveCoordinator:
 
     @classmethod
     def _capacity_available(cls, db, basket_pk: int, zone_id: str) -> bool:
-        capacity = cls._zone_capacity(db, zone_id)
+        capacity = 1 if zone_id in {"Z2", "Z3"} else cls._zone_capacity(db, zone_id)
         if capacity is None:
             return False
         occupied = db.scalar(select(func.count()).select_from(GlobalBasket).where(
@@ -784,11 +790,17 @@ class GlobalLiveCoordinator:
             if not self._transition_allowed(db, basket, zone_id):
                 return self._reject_transition(db, basket, camera_id, zone_id, at, detection)
             previous = basket.current_zone
+            previous_location = previous or state.get("previous_zone")
             if previous:
                 self._close_current_visit(db, basket, previous, at, detection)
                 self._insert_event(
                     db, basket.id, f"ZONE_EXIT:{basket.basket_id}:{previous}:{self._visit_no(db, basket.id, previous)}",
-                    "ZONE_EXIT", camera_id, previous, at, detection,
+                    "ZONE_EXIT", camera_id, previous, at,
+                    {
+                        **detection,
+                        "previous_location": previous,
+                        "current_location": zone_id,
+                    },
                 )
             visit_no = self._visit_no(db, basket.id, zone_id) + 1
             self._insert_visit(db, basket.id, camera_id, zone_id, visit_no, at, detection)
@@ -803,6 +815,7 @@ class GlobalLiveCoordinator:
             versions[zone_id] = detection.get("zone_config_version")
             state["zone_config_versions"] = versions
             state["basket_state"] = detection.get("class_name", state.get("basket_state"))
+            state["previous_zone"] = previous_location
             self._remember_detection(state, detection)
             basket.current_zone = zone_id
             basket.current_camera_id = camera_id
@@ -812,14 +825,19 @@ class GlobalLiveCoordinator:
             basket.process_state = state
             self._insert_event(
                 db, basket.id, f"ZONE_ENTER:{basket.basket_id}:{zone_id}:{visit_no}",
-                "ZONE_ENTER", camera_id, zone_id, at, detection,
+                "ZONE_ENTER", camera_id, zone_id, at,
+                {
+                    **detection,
+                    "previous_location": previous_location,
+                    "current_location": zone_id,
+                },
             )
             event = {
                 "type": "global_live",
                 "event": "zone_transition",
                 "basket_id": basket.basket_id,
                 "camera_id": camera_id,
-                "from_zone": previous,
+                "from_zone": previous_location,
                 "to_zone": zone_id,
                 "timestamp": at.isoformat(),
             }
@@ -835,9 +853,14 @@ class GlobalLiveCoordinator:
             was_active = basket.status == "ACTIVE"
             self._close_current_visit(db, basket, zone_id, at, detection, allow_complete=True)
             visit_no = self._visit_no(db, basket.id, zone_id)
+            transition_detail = {
+                **detection,
+                "previous_location": zone_id,
+                "current_location": None,
+            }
             self._insert_event(
                 db, basket.id, f"ZONE_EXIT:{basket.basket_id}:{zone_id}:{visit_no}",
-                "ZONE_EXIT", camera_id, zone_id, at, detection,
+                "ZONE_EXIT", camera_id, zone_id, at, transition_detail,
             )
             if was_active and basket.status == "COMPLETED":
                 self._insert_event(
@@ -845,6 +868,9 @@ class GlobalLiveCoordinator:
                     "PROCESS_COMPLETED", camera_id, zone_id, at,
                     {"required_process_complete": True},
                 )
+            state = dict(basket.process_state or {})
+            state["previous_zone"] = zone_id
+            basket.process_state = state
             basket.current_zone = None
             basket.current_camera_id = camera_id
             basket.last_seen_at = at
