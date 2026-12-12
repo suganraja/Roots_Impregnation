@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api.jsx'
+import { formatIST } from '../time.js'
 import { PageHeader } from '../components/common.jsx'
 
 function formatDate(value) {
-  if (!value) return '—'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString()
+  return formatIST(value)
 }
 
 export default function ActivityLog({ endpoint, title, description, accessLabel }) {

@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api.jsx'
 import { PageHeader } from '../components/common.jsx'
+import { formatIST } from '../time.js'
 
 const inputClass = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
 const buttonClass = "rounded-lg px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50"
 
 function formatDate(value) {
-  if (!value) return '?'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '?' : date.toLocaleString()
+  return formatIST(value)
 }
 
 export default function RecoveryRequests() {

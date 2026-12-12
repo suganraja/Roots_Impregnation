@@ -18,14 +18,11 @@ function createGlobalLiveState() {
     zonesByCamera: {},
     batches: [],
     baskets: [],
-    reviews: [],
     process: null,
     timeline: [],
     report: null,
     selectedBasketId: '',
     basketDetail: null,
-    selection: {},
-    availabilityReason: {},
   }
 }
 

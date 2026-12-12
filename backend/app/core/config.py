@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     cookie_secure: bool = False     # true when served over HTTPS (also auto-true if request scheme is https)
     backup_dir: str = ""            # empty => <data_dir>/backups
 
-    # ---- Secret strength check (weak/placeholder key irundha app start aagadhu) ----
+    # ---- Secret strength check (reject weak or placeholder keys before startup) ----
     @field_validator("auth_secret_key")
     @classmethod
     def _strong_secret(cls, v: str) -> str:

@@ -14,7 +14,10 @@ const zones = [
   { id: 'Z1', name: 'VIP Tank', color: '#e85d04' },
   { id: 'Z2', name: 'Drain Tank 1', color: '#f48c06' },
   { id: 'Z3', name: 'Drain Tank 2', color: '#ffba08' },
-  { id: 'Z4', name: 'Cold Water Tank', color: '#c94b00' },
+  { id: 'Z4', name: 'Cold Water 1', color: '#22c55e' },
+  { id: 'Z5', name: 'Hot Water 1', color: '#3b82f6' },
+  { id: 'Z6', name: 'Cold Water 2', color: '#a855f7' },
+  { id: 'Z7', name: 'Hot Water 2', color: '#ec4899' },
 ]
 
 const navigationCards = [
@@ -234,6 +237,12 @@ export default function Dashboard() {
   const [rep, repErr] = usePoll(signal => api('/api/report?limit=8', { signal }), 5000, [], 'dashboard:report')
   const [connection, connectionErr] = usePoll(signal => api('/api/connection', { signal }), 5000, [], 'dashboard:connection')
   const [analytics, analyticsErr] = usePoll(signal => api('/api/reports/summary', { signal }), 15000, [], 'dashboard:summary')
+  const [globalProcess, globalProcessErr] = usePoll(
+    signal => api('/api/global-live/runtime/process/status', { signal }),
+    5000,
+    [],
+    'dashboard:global-process',
+  )
 
   const role = user?.role
   const visibleCards = navigationCards.filter(
@@ -241,10 +250,16 @@ export default function Dashboard() {
   )
 
   const byZone = st?.by_zone || {}
-  const zoneValues = zones.map(zone => ({
-    ...zone,
-    count: Number(byZone[zone.id] || 0),
-  }))
+  const globalOccupancy = Array.isArray(globalProcess?.occupancy)
+    ? globalProcess.occupancy
+    : []
+  const zoneValues = zones.map(zone => {
+    const liveZone = globalOccupancy.find(item => item.zone_id === zone.id)
+    return {
+      ...zone,
+      count: liveZone ? Number(liveZone.occupancy || 0) : Number(byZone[zone.id] || 0),
+    }
+  })
   const zoneTotal = zoneValues.reduce((sum, zone) => sum + zone.count, 0)
   const maxZone = Math.max(1, ...zoneValues.map(zone => zone.count))
 
@@ -1159,6 +1174,7 @@ export default function Dashboard() {
       </PageHeader>
 
       {err && <Banner kind="error">Production statistics unavailable: {err}</Banner>}
+      {globalProcessErr && <Banner kind="error">Global LIVE process data unavailable: {globalProcessErr}</Banner>}
 
       <section className="rd-section">
         <SectionHeading
@@ -1170,7 +1186,14 @@ export default function Dashboard() {
         <div className="rd-metrics-grid">
           <MetricCard label="Total batches" value={st ? st.batches : '—'} note="Recorded production batches" icon={Boxes} tone="orange" index={1} />
           <MetricCard label="Total baskets" value={st ? st.total : '—'} note="All recorded basket records" icon={Package} tone="teal" index={2} />
-          <MetricCard label="Active baskets" value={st ? st.active : '—'} note="Currently in process" icon={Activity} tone="blue" index={3} />
+          <MetricCard
+            label="Active baskets"
+            value={globalProcess?.active_baskets_count ?? (st ? st.active : '—')}
+            note="Currently in process"
+            icon={Activity}
+            tone="blue"
+            index={3}
+          />
           <MetricCard label="Completed baskets" value={st ? st.completed : '—'} note="Completed production records" icon={CheckCircle2} tone="green" index={4} />
           <MetricCard label="Average duration" value={st ? fmtDur(st.avg_duration_s) : '—'} note="Completed records with duration" icon={Clock3} tone="purple" index={5} />
           <MetricCard label="Incomplete baskets" value={st ? st.incomplete : '—'} note="Recorded incomplete status" icon={Gauge} tone="rose" index={6} />
@@ -1188,7 +1211,7 @@ export default function Dashboard() {
             <span className="rd-tank-total-icon"><Droplets size={21} /></span>
             <p>Current tank baskets</p>
             <strong>{st ? zoneTotal : '—'}</strong>
-            <span>Across 4 process tanks</span>
+            <span>Across 7 process zones</span>
             <div className="rd-tank-total-decoration" />
           </div>
           <div className="rd-tank-zones">
@@ -1240,7 +1263,7 @@ export default function Dashboard() {
         {totals && (
           <div className="rd-period-strip">
             <div><span>Period baskets</span><strong>{totals.baskets}</strong></div>
-            <div><span>Reached final tank · Z4</span><strong>{totals.reached_final_tank}</strong></div>
+            <div><span>Global LIVE active baskets</span><strong>{globalProcess?.active_baskets_count ?? '—'}</strong></div>
             <div><span>Period average duration</span><strong>{fmtDur(totals.avg_duration_s)}</strong></div>
           </div>
         )}

@@ -3,6 +3,7 @@
 import { api, useLive, usePoll } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { Loading, PageHeader, Pill } from '../components/common.jsx'
+import { formatIST } from '../time.js'
 
 const CLS = {
   ONLINE: 'bg-green-100 text-green-800', HEALTHY: 'bg-green-100 text-green-800', STREAMING: 'bg-green-100 text-green-800', CONNECTED: 'bg-green-100 text-green-800',
@@ -88,7 +89,7 @@ export default function LiveConnection() {
       {error && <Banner kind="error">Cannot reach the backend: {error}</Banner>}
       {!d ? <Loading /> : (
         <>
-          <div className="flex flex-wrap items-center gap-3 text-sm"><span>Overall</span><S v={d.overall} /><span className="text-slate-400">checked {d.checked_at.replace('T', ' ')} UTC</span></div>
+          <div className="flex flex-wrap items-center gap-3 text-sm"><span>Overall</span><S v={d.overall} /><span className="text-slate-400">Checked {formatIST(d.checked_at)}</span></div>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {card('Backend API', d.backend.status, [`Uptime ${uptime(d.backend.uptime_s)}`, `Version ${d.backend.version}`])}
             {card('Database', d.database.status, [d.database.engine, d.database.latency_ms != null ? `Latency ${d.database.latency_ms} ms` : d.database.error || ''])}
@@ -104,7 +105,7 @@ export default function LiveConnection() {
             {d.machines.length === 0 ? <div className="p-6 text-center text-sm text-slate-400">No machine registered. Status stays NOT CONFIGURED until a real controller adapter is set up.</div> : (
               <table className="rcpl-live-table"><colgroup><col style={{ width: "170px" }} /><col style={{ width: "140px" }} /><col style={{ width: "130px" }} /><col style={{ width: "190px" }} /><col style={{ width: "260px" }} /></colgroup><thead><tr><th>Machine</th><th>Protocol</th><th>Status</th><th>Last communication</th><th>Last error</th></tr></thead>
                 <tbody>{d.machines.map((m) => <tr key={m.id}><td className="font-medium">{m.name}</td><td>{m.protocol}</td><td><S v={m.status} />{m.stale && <span className="rcpl-live-stale ml-2 text-amber-700">stale</span>}</td>
-                  <td>{m.last_communication_at?.replace('T', ' ') || 'never'}</td><td className="min-w-[240px] whitespace-normal break-words">{m.last_error || '—'}</td></tr>)}</tbody></table>)}
+                  <td>{m.last_communication_at ? formatIST(m.last_communication_at) : 'Never'}</td><td className="min-w-[240px] whitespace-normal break-words">{m.last_error || '—'}</td></tr>)}</tbody></table>)}
           </section>
         </>)}
     </div>

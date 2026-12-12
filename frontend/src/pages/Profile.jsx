@@ -1,6 +1,7 @@
 /* Profile: own details, session information, recent activity, change password. Role is read-only. */
 import { useEffect, useState } from 'react'
 import { api } from '../api.jsx'
+import { formatIST } from '../time.js'
 import { Banner } from '../components/ui.jsx'
 import { Loading, PageHeader, Pill, useToast } from '../components/common.jsx'
 
@@ -40,13 +41,13 @@ export default function Profile() {
       <div className="grid gap-5 lg:grid-cols-2">
         <section className="card p-4"><h2 className="mb-2 font-semibold">User information</h2>
           {row('Username', u.username)}{row('Role', <Pill cls="bg-blue-100 text-blue-800">{u.role}</Pill>)}
-          {row('Account created', u.created_at?.replace('T', ' '))}{row('Last sign-in', u.last_login_at?.replace('T', ' '))}{row('Created by', u.created_by)}
+          {row('Account created', formatIST(u.created_at))}{row('Last sign-in', formatIST(u.last_login_at))}{row('Created by', u.created_by)}
           <form onSubmit={saveName} className="mt-3 flex items-end gap-2">
             <div className="flex-1"><label className="label" htmlFor="p-name">Full name</label><input id="p-name" className="input w-full" required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></div>
             <button className="btn btn-primary" disabled={name.trim() === u.full_name}>Save</button></form>
         </section>
         <section className="card p-4"><h2 className="mb-2 font-semibold">Current session</h2>
-          {row('Signed in at', data.session.issued_at?.replace('T', ' '))}{row('Expires at', data.session.expires_at?.replace('T', ' '))}{row('Client address', data.session.client_ip)}
+          {row('Signed in at', formatIST(data.session.issued_at))}{row('Expires at', formatIST(data.session.expires_at))}{row('Client address', data.session.client_ip)}
           <p className="mt-3 text-xs text-slate-400">Logout ends this session on the server immediately.</p>
         </section>
       </div>
@@ -60,7 +61,7 @@ export default function Profile() {
       </form>
       <section className="card overflow-x-auto"><div className="border-b px-4 py-3"><h2 className="font-semibold">My recent activity</h2></div>
         <table className="w-full"><thead><tr><th>Time</th><th>Action</th><th>Target</th></tr></thead>
-          <tbody>{data.recent_activity.map((a, i) => <tr key={i}><td>{a.at}</td><td className="font-mono text-xs">{a.action}</td><td>{a.resource_type} {a.resource_id}</td></tr>)}</tbody></table></section>
+          <tbody>{data.recent_activity.map((a, i) => <tr key={i}><td>{formatIST(a.at)}</td><td className="font-mono text-xs">{a.action}</td><td>{a.resource_type} {a.resource_id}</td></tr>)}</tbody></table></section>
     </div>
   )
 }

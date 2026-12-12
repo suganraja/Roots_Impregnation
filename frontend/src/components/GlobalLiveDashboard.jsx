@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAuth, useLive } from '../api.jsx'
 import { useLiveMonitoringState } from '../liveMonitoringState.jsx'
 import LiveZoneOverlay from './LiveZoneOverlay.jsx'
+import { formatIST, parseTimestamp } from '../time.js'
 import { PageHeader } from './common.jsx'
 import { Banner } from './ui.jsx'
 import {
@@ -9,36 +10,14 @@ import {
   normalizeGlobalLiveReport,
 } from './globalLiveReport.js'
 import {
-  Activity, AlertTriangle, Boxes, Camera, CheckCircle2, Clock3,
-  FileSpreadsheet, Layers3, Package, Radio, RefreshCw, ShieldAlert, Wifi,
+  Activity, Boxes, Camera, CheckCircle2, Clock3,
+  FileSpreadsheet, Layers3, Package, Radio, RefreshCw, ShieldAlert,
 } from 'lucide-react'
 
 const CAMERA_IDS = ['CAM-01', 'CAM-02', 'CAM-03', 'CAM-04', 'CAM-05']
-const AVAILABILITY_ZONES = ['Z4', 'Z5', 'Z6', 'Z7']
-const GLOBAL_LIVE_ENDPOINTS = [
-  ['cameras', 'Cameras'],
-  ['zonesByCamera', 'Zones by camera'],
-  ['batches', 'Batches'],
-  ['baskets', 'Baskets'],
-  ['reviews', 'Identity reviews'],
-  ['process', 'Process status'],
-  ['timeline', 'Process timeline'],
-  ['report', 'Production report'],
-]
 const REFRESH_INTERVAL_MS = 2000
 const REPORT_REFRESH_INTERVAL_MS = 15000
 const MAX_RETRY_DELAY_MS = 30000
-const ENDPOINT_ICONS = {
-  cameras: Camera,
-  zonesByCamera: Layers3,
-  batches: Boxes,
-  baskets: Package,
-  reviews: ShieldAlert,
-  process: Activity,
-  timeline: Clock3,
-  report: FileSpreadsheet,
-}
-const ENDPOINT_TONES = ['orange', 'blue', 'teal', 'purple']
 
 function DashboardSectionHeading({ title, note, icon: Icon, action }) {
   return (
@@ -55,16 +34,10 @@ function DashboardSectionHeading({ title, note, icon: Icon, action }) {
   )
 }
 
-function DashboardPanelHeading({ title, note, action }) {
-  return (
-    <div className="rd-panel-heading">
-      <div>
-        <h3>{title}</h3>
-        {note && <p>{note}</p>}
-      </div>
-      {action}
-    </div>
-  )
+function formatReportValue(column, value) {
+  if (value == null || value === '') return '—'
+  if (column === 'Entry' || column === 'Exit') return formatIST(value)
+  return value
 }
 
 export async function refreshGlobalLiveData(
@@ -85,7 +58,6 @@ export async function refreshGlobalLiveData(
     ]))],
     ['batches', '/api/global-live/runtime/batches'],
     ['baskets', '/api/global-live/runtime/baskets'],
-    ['reviews', '/api/global-live/runtime/identity-reviews'],
     ['process', '/api/global-live/runtime/process/status'],
     ['timeline', '/api/global-live/runtime/process/timeline?limit=80'],
     ['report', reportPath, normalizeGlobalLiveReport],
@@ -98,7 +70,10 @@ export async function refreshGlobalLiveData(
     if (signal?.aborted) return null
     onEndpointStatus?.(key, { state: 'loading', error: '' })
     try {
-      const data = signal ? await request(path, { signal }) : await request(path)
+      const data = await request(path, {
+        signal,
+        timeoutMs: key === 'report' ? 20000 : 12000,
+      })
       if (signal?.aborted) return null
       updateState(key, transform ? transform(data) : data)
       onEndpointStatus?.(key, {
@@ -123,6 +98,14 @@ function CameraCard({ camera, zones, zonesStatus }) {
   const width = camera.frame_width || 640
   const height = camera.frame_height || 360
   const detections = camera.detections || []
+  const lastFrame = parseTimestamp(camera.last_frame_at)
+  const frameIsStale = camera.status === 'CONNECTED'
+    && (!lastFrame || Date.now() - lastFrame.getTime() > 15000)
+  const displayStatus = frameIsStale
+    ? 'RECONNECTING'
+    : camera.status === 'CONNECTED' && !camera.last_frame_at
+      ? 'DISCONNECTED'
+      : camera.status || 'DISCONNECTED'
 
   return (
     <article className="rd-panel !p-0 overflow-hidden">
@@ -133,15 +116,16 @@ function CameraCard({ camera, zones, zonesStatus }) {
             {zonesStatus.state === 'error'
               ? 'Zones unavailable'
               : zonesStatus.state !== 'ready'
-                ? 'Loading zones...'
+                ? 'Saved zones pending'
                 : zones.map(zone => zone.zone_id).join(', ') || 'No saved zones'}
           </p>
         </div>
         <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
-          camera.status === 'CONNECTED' ? 'bg-emerald-100 text-emerald-800'
-            : camera.status === 'ERROR' ? 'bg-red-100 text-red-800'
+          displayStatus === 'CONNECTED' ? 'bg-emerald-100 text-emerald-800'
+            : displayStatus === 'ERROR' ? 'bg-red-100 text-red-800'
+              : displayStatus === 'RECONNECTING' ? 'bg-amber-100 text-amber-800'
               : 'bg-amber-100 text-amber-800'
-        }`}>{camera.status || 'DISCONNECTED'}</span>
+        }`}>{displayStatus}</span>
       </header>
       <div className="relative overflow-hidden bg-slate-950">
         <img
@@ -182,7 +166,7 @@ function CameraCard({ camera, zones, zonesStatus }) {
         </svg>
       </div>
       <div className="flex flex-wrap justify-between gap-2 border-t border-slate-100 px-4 py-2 text-xs text-slate-500">
-        <span>Last frame: {camera.last_frame_at || 'Waiting for frame'}</span>
+        <span>Last frame: {camera.last_frame_at ? formatIST(camera.last_frame_at) : 'Waiting for frame'}</span>
         <span>{detections.length} tracked basket{detections.length === 1 ? '' : 's'}</span>
       </div>
     </article>
@@ -204,8 +188,8 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
   const { subscribe } = useLive()
   const { globalState, updateGlobalState, globalRefreshInFlight } = useLiveMonitoringState()
   const {
-    cameras, zonesByCamera, batches, baskets, reviews, process, timeline, selectedBasketId,
-    basketDetail, selection, availabilityReason,
+    cameras, zonesByCamera, batches, baskets, process, timeline, selectedBasketId,
+    basketDetail,
   } = globalState
   const report = globalState.report || {
     columns: GLOBAL_LIVE_REPORT_COLUMNS,
@@ -213,11 +197,11 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
   }
   const [error, setError] = useState('')
   const [endpointStatuses, setEndpointStatuses] = useState(() => Object.fromEntries(
-    GLOBAL_LIVE_ENDPOINTS.map(([key]) => [key, { state: 'idle', error: '', lastSuccessAt: null }]),
+    ['cameras', 'zonesByCamera', 'batches', 'baskets', 'process', 'timeline', 'report']
+      .map(key => [key, { state: 'idle', error: '', lastSuccessAt: null }]),
   ))
   const [busy, setBusy] = useState('')
   const [routeDraft, setRouteDraft] = useState([])
-  const [capacityDraft, setCapacityDraft] = useState({})
   const [reportFilterDraft, setReportFilterDraft] = useState({
     date_from: '',
     date_to: '',
@@ -228,28 +212,15 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
   const refreshController = useRef(null)
   const canResolve = ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
   const routeUnavailable = Boolean(basketDetail?.required_process_zones?.some(zoneId => (
-    process?.availability?.some(item => item.zone_id === zoneId && item.status !== 'AVAILABLE')
+    process?.availability?.some(item => (
+      item.zone_id === zoneId
+      && ['CLEANING', 'MAINTENANCE', 'UNAVAILABLE', 'UNKNOWN', 'NOT_CONFIGURED'].includes(item.status)
+    ))
   )))
   const reportQuery = new URLSearchParams(
     Object.entries(reportFilters).filter(([, value]) => String(value || '').trim()),
   ).toString()
   const reportExportHref = `/api/global-live/runtime/reports/export.csv${reportQuery ? `?${reportQuery}` : ''}`
-  const alerts = [
-    ...cameras
-      .filter(camera => ['DISCONNECTED', 'ERROR'].includes(camera.status))
-      .map(camera => ({
-        key: `camera-${camera.camera_id}`,
-        time: camera.last_frame_at,
-        message: `${camera.camera_id} is ${camera.status.toLowerCase()}.`,
-      })),
-    ...timeline
-      .filter(event => ['CAPACITY_REJECTED', 'TRANSITION_REJECTED'].includes(event.event_type))
-      .map((event, index) => ({
-        key: `${event.basket_id}-${event.event_type}-${event.occurred_at}-${index}`,
-        time: event.occurred_at,
-        message: `${event.event_type.replaceAll('_', ' ')} for ${event.basket_id} at ${event.zone_id || 'unknown zone'}.`,
-      })),
-  ]
 
   useEffect(() => {
     setRouteDraft(basketDetail?.required_process_zones || [])
@@ -361,41 +332,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
     }
   }, [selectedBasketId, updateGlobalState])
 
-  async function resolveReview(review, accepted) {
-    const choice = selection[review.id] || review.candidate_basket_ids?.[0]
-    if (accepted && !choice) {
-      setError('Choose a basket before confirming this identity review.')
-      return
-    }
-    setBusy(`review-${review.id}`)
-    try {
-      await api(`/api/global-live/runtime/identity-reviews/${review.id}/${accepted ? 'confirm' : 'reject'}`, {
-        method: 'POST',
-        ...(accepted ? { json: { basket_id: choice } } : {}),
-      })
-      await refresh()
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  async function updateAvailability(zoneId, status) {
-    setBusy(`availability-${zoneId}`)
-    try {
-      await api(`/api/global-live/runtime/process/availability/${zoneId}`, {
-        method: 'PUT',
-        json: { status, reason: availabilityReason[zoneId] || '' },
-      })
-      await refresh()
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusy('')
-    }
-  }
-
   async function saveBasketRoute() {
     if (!basketDetail) return
     setBusy(`route-${basketDetail.basket_id}`)
@@ -407,27 +343,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
       updateGlobalState('basketDetail', previous => previous
         ? { ...previous, ...updated, process_route_configured: Boolean(updated.required_process_zones?.length) }
         : previous)
-      await refresh()
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  async function updateCapacity(zoneId) {
-    const raw = capacityDraft[zoneId] ?? process?.occupancy?.find(zone => zone.zone_id === zoneId)?.capacity
-    const capacity = Number(raw)
-    if (!Number.isInteger(capacity) || capacity < 1) {
-      setError(`Enter a positive whole-number capacity for ${zoneId}.`)
-      return
-    }
-    setBusy(`capacity-${zoneId}`)
-    try {
-      await api(`/api/global-live/runtime/process/capacity/${zoneId}`, {
-        method: 'PUT',
-        json: { capacity },
-      })
       await refresh()
     } catch (requestError) {
       setError(requestError.message)
@@ -454,38 +369,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
 
       {error && <Banner kind="error">{error}</Banner>}
 
-      <section aria-label="Global LIVE API status" className="rd-section">
-        <DashboardSectionHeading
-          title="API connectivity"
-          note="Readiness and latest response from Global LIVE services"
-          icon={Wifi}
-        />
-        <div className="rd-connectivity-grid">
-          {GLOBAL_LIVE_ENDPOINTS.map(([key, label], index) => {
-            const status = endpointStatuses[key]
-            const Icon = ENDPOINT_ICONS[key] || Activity
-            const tone = ENDPOINT_TONES[index % ENDPOINT_TONES.length]
-            return (
-              <div key={key} className="rd-connect-card">
-                <span className={`rd-connect-icon rd-connect-${tone}`}><Icon size={19} /></span>
-                <div>
-                  <small>{label}</small>
-                  <strong className={status.error ? 'text-red-700' : ''}>{status.state}</strong>
-                </div>
-                {status.error && (
-                  <span className="rd-connect-caption break-words text-red-700">Error: {status.error}</span>
-                )}
-                <span className="rd-connect-caption">
-                  {status.lastSuccessAt
-                    ? `Last success: ${status.lastSuccessAt}`
-                    : status.error ? 'No successful response yet' : 'Awaiting first response'}
-                </span>
-              </div>
-            )
-          })}
-        </div>
-      </section>
-
       <section className="rd-section">
         <DashboardSectionHeading
           title="Global LIVE production summary"
@@ -500,7 +383,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
             ['Pending process', process?.pending_process_count ?? '—', 'Required process steps still pending', Clock3, 'purple'],
             ['Completed baskets', process?.completed_baskets_count ?? '—', 'Persisted completed basket records', CheckCircle2, 'green'],
             ['Identity holds', process?.identity_hold_count ?? '—', 'Basket identity held for reliable matching', ShieldAlert, 'rose'],
-            ['Identity reviews', process?.identity_review_count ?? '—', 'Persisted identity review records', AlertTriangle, 'orange'],
             ['Completed processes', process?.completed_count ?? '—', 'Recorded completed process routes', Layers3, 'teal'],
             ['Elapsed production', formatElapsedSeconds(process?.total_elapsed_s), 'Recorded production elapsed time', Clock3, 'blue'],
             ['Connected cameras', endpointStatuses.cameras.state === 'ready'
@@ -535,7 +417,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                 camera_id: cameraId,
                 status: endpointStatuses.cameras.state === 'error'
                   ? 'ERROR'
-                  : endpointStatuses.cameras.state === 'ready' ? 'DISCONNECTED' : 'LOADING',
+                  : endpointStatuses.cameras.state === 'ready' ? 'DISCONNECTED' : 'RECONNECTING',
                 detections: [],
               }
               return (
@@ -600,7 +482,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                     {endpointStatuses.baskets.error
                       || (endpointStatuses.baskets.state === 'ready'
                         ? 'No persisted baskets yet.'
-                        : 'Loading baskets...')}
+                        : 'Waiting for basket records')}
                   </td></tr>
                 )}
               </tbody>
@@ -638,7 +520,9 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                       || !basketDetail.process_route_editable
                       || routeUnavailable
                       || (!routeDraft.includes(zoneId)
-                        && process?.availability?.find(item => item.zone_id === zoneId)?.status !== 'AVAILABLE')
+                        && ['CLEANING', 'MAINTENANCE', 'UNAVAILABLE', 'UNKNOWN', 'NOT_CONFIGURED'].includes(
+                          process?.availability?.find(item => item.zone_id === zoneId)?.status,
+                        ))
                       || busy === `route-${basketDetail.basket_id}`
                     }
                     onChange={event => setRouteDraft(previous => event.target.checked
@@ -700,7 +584,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                 <ol className="space-y-2 text-xs">
                   {(basketDetail.events || []).map((event, index) => (
                     <li key={`${event.event_type}-${event.occurred_at}-${index}`} className="border-l-2 border-orange-400 pl-3">
-                      <time className="text-slate-500">{event.occurred_at}</time>
+                      <time className="text-slate-500">{formatIST(event.occurred_at)}</time>
                       <div className="font-semibold">{event.event_type} · {event.zone_id || '—'}</div>
                     </li>
                   ))}
@@ -736,162 +620,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
         </section>
       )}
 
-      <section className="rd-section rd-analytics-grid">
-        <article className="rd-panel">
-          <DashboardPanelHeading
-            title="Factory availability and occupancy"
-            note="Current availability, basket occupancy and configured capacity"
-          />
-          <div className="mt-3 grid gap-2 sm:grid-cols-2">
-            {(process?.availability || []).map(item => (
-              <div key={item.zone_id} className="rounded-lg border border-slate-100 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <strong className="text-sm">{item.zone_id}</strong>
-                  <span className="text-xs text-slate-500">{item.status}</span>
-                </div>
-                {canResolve && (
-                  <>
-                    <input
-                      className="input mt-2 w-full text-xs"
-                      value={availabilityReason[item.zone_id] ?? ''}
-                      onChange={event => updateGlobalState('availabilityReason', previous => ({ ...previous, [item.zone_id]: event.target.value }))}
-                      placeholder="Cleaning / maintenance reason"
-                      aria-label={`${item.zone_id} availability reason`}
-                    />
-                    <select
-                      className="input mt-2 w-full text-xs"
-                      value={item.status}
-                      disabled={busy === `availability-${item.zone_id}`}
-                      onChange={event => updateAvailability(item.zone_id, event.target.value)}
-                      aria-label={`${item.zone_id} availability`}
-                    >
-                      <option value="AVAILABLE">Available</option>
-                      <option value="UNAVAILABLE">Unavailable</option>
-                      <option value="CLEANING">Under cleaning</option>
-                    </select>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="mt-4 grid gap-2 sm:grid-cols-2">
-            {(process?.occupancy || []).map(zone => (
-              <div key={zone.zone_id} className="rounded-md bg-slate-50 px-3 py-2 text-sm">
-                <div className="flex justify-between gap-2">
-                  <span>{zone.zone_id} · {zone.name}</span>
-                  <span>{zone.occupancy} / {zone.capacity_configured ? zone.capacity : 'Not configured'}</span>
-                </div>
-                <p className="mt-1 text-xs text-slate-500">
-                  Baskets: {zone.basket_ids?.join(', ') || 'None'}
-                </p>
-                {canResolve && ['Z4', 'Z5', 'Z6', 'Z7'].includes(zone.zone_id) && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <label className="text-xs text-slate-600" htmlFor={`capacity-${zone.zone_id}`}>Capacity</label>
-                    <input
-                      id={`capacity-${zone.zone_id}`}
-                      className="input w-20 text-xs"
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={capacityDraft[zone.zone_id] ?? (zone.capacity ?? '')}
-                      onChange={event => setCapacityDraft(previous => ({
-                        ...previous,
-                        [zone.zone_id]: event.target.value,
-                      }))}
-                      aria-label={`${zone.zone_id} capacity`}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      disabled={busy === `capacity-${zone.zone_id}` || !String(capacityDraft[zone.zone_id] ?? zone.capacity ?? '').trim()}
-                      onClick={() => updateCapacity(zone.zone_id)}
-                    >
-                      Save
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </article>
-
-        <article className="rd-panel">
-          <DashboardPanelHeading
-            title="Identity review"
-            note="Review persisted identity decisions and supporting evidence"
-          />
-          <div className="mt-3 space-y-3">
-            {reviews.map(review => {
-              const candidate = selection[review.id] || review.candidate_basket_ids?.[0] || ''
-              const canConfirm = canResolve && review.review_type !== 'CAPACITY_REJECTION'
-              return (
-                <article key={review.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
-                  <div className="flex flex-wrap justify-between gap-2">
-                    <strong className="text-sm">{review.review_type.replaceAll('_', ' ')}</strong>
-                    <span className="text-xs text-slate-500">{review.status}</span>
-                  </div>
-                  <p className="mt-1 text-sm text-slate-700">{review.reason}</p>
-                  {review.evidence && (
-                    <p className="mt-1 text-xs text-slate-600">
-                      {review.evidence.camera_id || 'Unknown camera'}
-                      {review.evidence.zone_id ? ` · ${review.evidence.zone_id}` : ''}
-                      {review.evidence.tracker ? ` · Tracker ${review.evidence.tracker}` : ''}
-                    </p>
-                  )}
-                  {canResolve && review.status === 'PENDING' && review.review_type !== 'CAPACITY_REJECTION' && (
-                    <select
-                      className="input mt-2 w-full"
-                      value={candidate}
-                      onChange={event => updateGlobalState('selection', previous => ({ ...previous, [review.id]: event.target.value }))}
-                      aria-label={`Basket for review ${review.id}`}
-                    >
-                      <option value="">Select basket</option>
-                      {(review.candidate_basket_ids?.length
-                        ? baskets.filter(basket => review.candidate_basket_ids.includes(basket.basket_id))
-                        : baskets.filter(basket => basket.status === 'ACTIVE')
-                      ).map(basket => <option key={basket.basket_id} value={basket.basket_id}>{basket.basket_id}</option>)}
-                    </select>
-                  )}
-                  {canResolve && review.status === 'PENDING' && (
-                    <div className="mt-2 flex gap-2">
-                      {canConfirm && <button className="btn btn-primary" disabled={busy === `review-${review.id}`} onClick={() => resolveReview(review, true)}>Confirm</button>}
-                      <button className="btn btn-ghost" disabled={busy === `review-${review.id}`} onClick={() => resolveReview(review, false)}>Reject / dismiss</button>
-                    </div>
-                  )}
-                </article>
-              )
-            })}
-            {!reviews.length && (
-              <p className="text-sm text-slate-500">
-                {endpointStatuses.reviews.error
-                  || (endpointStatuses.reviews.state === 'ready'
-                    ? 'No pending identity reviews.'
-                    : 'Loading identity reviews...')}
-              </p>
-            )}
-          </div>
-        </article>
-      </section>
-
-      <section className="rd-section">
-        <DashboardSectionHeading
-          title="Operational alerts"
-          note="Camera and process events requiring attention"
-          icon={AlertTriangle}
-        />
-        <div className="rd-panel border-amber-200">
-          <ul className="space-y-2 text-sm">
-            {alerts.map(alert => (
-              <li key={alert.key} className="flex flex-wrap gap-x-3">
-                <time className="text-xs text-slate-500">{alert.time || 'No frame received'}</time>
-                <span>{alert.message}</span>
-              </li>
-            ))}
-            {!alerts.length && <li className="text-slate-500">No camera or process alerts.</li>}
-          </ul>
-        </div>
-      </section>
-
       <section className="rd-section rd-activity-section">
         <DashboardSectionHeading
           title="Two-basket batch tracking"
@@ -922,7 +650,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                     {endpointStatuses.batches.error
                       || (endpointStatuses.batches.state === 'ready'
                         ? 'No persisted batches yet.'
-                        : 'Loading batches...')}
+                        : 'Waiting for batch records')}
                   </td></tr>
                 )}
               </tbody>
@@ -1002,7 +730,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
               <tbody className="divide-y divide-slate-100">
                 {report.rows.map((row, index) => (
                   <tr key={`${row['Basket ID']}-${index}`}>
-                    {report.columns.map(column => <td key={column} className="px-3 py-3">{row[column] ?? '—'}</td>)}
+                    {report.columns.map(column => <td key={column} className="px-3 py-3">{formatReportValue(column, row[column])}</td>)}
                   </tr>
                 ))}
                 {!report.rows.length && (
@@ -1010,7 +738,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                     {endpointStatuses.report.error
                       || (endpointStatuses.report.state === 'ready'
                         ? 'No report rows.'
-                        : 'Loading report...')}
+                        : 'Waiting for production report')}
                   </td></tr>
                 )}
               </tbody>
@@ -1029,7 +757,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
           <ol className="max-h-72 space-y-2 overflow-auto text-sm">
             {timeline.map((event, index) => (
               <li key={`${event.basket_id}-${event.event_type}-${event.occurred_at}-${index}`} className="flex flex-wrap gap-x-3 border-l-2 border-orange-400 pl-3">
-                <time className="text-xs text-slate-500">{event.occurred_at}</time>
+                <time className="text-xs text-slate-500">{formatIST(event.occurred_at)}</time>
                 <strong>{event.basket_id}</strong>
                 <span>{event.batch_id || ''}</span>
                 <span>{event.event_type}</span>
@@ -1041,7 +769,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                 {endpointStatuses.timeline.error
                   || (endpointStatuses.timeline.state === 'ready'
                     ? 'No process events recorded.'
-                    : 'Loading process timeline...')}
+                    : 'Waiting for process timeline')}
               </li>
             )}
           </ol>

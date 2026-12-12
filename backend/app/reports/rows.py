@@ -12,7 +12,7 @@ from __future__ import annotations
 
 COLUMNS = [("batch_id", "Batch ID"), ("basket_id", "Basket ID"),
            ("zone_name", "Zone name"), ("last_processed_tank", "Last Processed Tank"),
-           ("reached_final_tank", "Reached Z4"), ("entry_at", "Entry time"),
+           ("reached_final_tank", "Entered configured process zone"), ("entry_at", "Entry time"),
            ("exit_at", "Exit time"), ("actual_s", "Actual time"), ("total_s", "Total Duration"),
            ("tracking", "Tracking"), ("status", "Status")]
 

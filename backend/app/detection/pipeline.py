@@ -177,7 +177,7 @@ class AnalysisSession:
         names = EXPECTED_CLASSES
         zone_set = load_zone_set(self.camera_id)
         if not zone_set.zones:
-            raise RuntimeError("No zones configured for this camera. Draw the four zones first.")
+            raise RuntimeError("No zones configured for this camera. Draw the camera's assigned zones from the Zone & Tank Setup page.")
         sink = DbSink(self.camera_id, self.kind, self.source_label,
                       session_id=self.id, video_job_id=self.upload_id)
         engine = ProcessEngine(zone_set, sink, self.rules, on_change=lambda: None)

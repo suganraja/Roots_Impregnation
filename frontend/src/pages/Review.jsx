@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, fmtDur, ZONE_NAMES } from '../api.jsx'
+import { formatIST } from '../time.js'
 import { Banner, StatusBadge } from '../components/ui.jsx'
 
 function displayDate(value) {
   if (!value) return '—'
-  return String(value).replace('T', ' ')
+  return formatIST(value)
 }
 
 export default function Review() {
@@ -144,7 +145,7 @@ export default function Review() {
             {filtered.length === 0 && (
               <tr>
                 <td colSpan="6" className="py-6 text-center text-sm text-slate-400">
-                  {records.length ? 'No records match this search.' : 'No review records returned by the backend.'}
+                  {records.length ? 'No records match this search.' : 'No pending identity reviews.'}
                 </td>
               </tr>
             )}

@@ -49,7 +49,7 @@ def build_workbook(date_from: date | None = None, date_to: date | None = None, s
                    hms(r["actual_s"]), hms(r["total_s"]), r["tracking"], r["status"]])
     wg = wb.create_sheet("Batch Summary")
     wg.append(["Batch ID", "Baskets", "No. of baskets", "Start", "End", "Total Duration",
-               "Status", "Baskets reached Z4", "Last processed tanks"])
+               "Status", "Baskets entered process zone", "Last processed tanks"])
     for g in batch_summary(baskets):
         wg.append([g["batch_id"], g["baskets"], g["basket_count"], g["start_at"] or "", g["end_at"] or "",
                    hms(g["total_s"]), g["status"], g["reached_final_tank_count"], g["last_processed_tanks"]])

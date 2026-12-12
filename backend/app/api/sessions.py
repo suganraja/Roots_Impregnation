@@ -312,7 +312,7 @@ def export_session_excel(sid: str):
     summary_sheet = workbook.create_sheet("Batch Summary")
     summary_sheet.append([
         "Batch ID", "Baskets", "No. of baskets", "Start", "End",
-        "Total Duration", "Status", "Baskets reached Z4", "Last processed tanks"
+        "Total Duration", "Status", "Baskets entered process zone", "Last processed tanks"
     ])
 
     for item in batch_summary(baskets):
@@ -529,7 +529,7 @@ def export_session_pdf(sid: str):
         story.append(Paragraph("Batch Summary", styles["RCPLSection"]))
         summary_headers = [
             "Batch ID", "No. of baskets", "Start", "End",
-            "Duration", "Status", "Reached Z4", "Last processed tanks"
+            "Duration", "Status", "Entered configured process zone", "Last processed tanks"
         ]
         summary_rows = [[
             item.get("batch_id", ""),

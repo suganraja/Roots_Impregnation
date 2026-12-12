@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from .auth import get_current_user
 from ..core.runtime_settings import get_setting
+from ..core.time_utils import ist_iso
 from ..database.models import Anomaly, User
 from ..database.models_ext import Notification, NotificationPreference, NotificationRead
 from ..database.session import session_scope
@@ -88,7 +89,7 @@ def list_notifications(status: str = Query("all", pattern="^(all|unread|read)$")
                     .filter(NotificationRead.user_id == user.id, NotificationRead.notification_id.in_([n.id for n in rows] or [0]))}
         return dict(total=total, unread_count=unread_total, items=[
             dict(id=n.id, severity=n.severity, category=n.category, title=n.title, message=n.message, link=n.link,
-                 created_at=n.created_at.isoformat(sep=" ", timespec="seconds"), read=n.id in read_ids) for n in rows])
+                 created_at=ist_iso(n.created_at), read=n.id in read_ids) for n in rows])
 
 
 @router.get("/unread-count")
