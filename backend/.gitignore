@@ -16,6 +16,7 @@ htmlcov/
 
 
 # Private model weights
+.backup/
 
 
 # Temporary files and logs
