@@ -17,6 +17,7 @@ from ..core.runtime_settings import get_setting
 from ..database.models import Camera, Machine, ZoneConfig
 from ..database.session import get_engine, session_scope
 from ..websocket.hub import hub
+from ..services.camera_stream import camera_stream_manager
 
 router = APIRouter(prefix="/api/connection", tags=["connection"], dependencies=[Depends(require_roles("ADMIN", "SUPER_ADMIN"))])
 STARTED = time.time()
@@ -43,10 +44,11 @@ def connection_status(request: Request):
         for c in d.query(Camera).order_by(Camera.id).all():
             live = registry.active_live(c.id)
             configured = bool(c.ip_address and c.username and c.password_encrypted) or bool(c.rtsp_url)
-            status = ("STREAMING" if live and live.state == "RUNNING" else
-                      "DISCONNECTED" if live and live.state == "DISCONNECTED" else
-                      c.last_test_status if c.last_test_status in ("ONLINE", "FAILED") else
-                      "CONFIGURED" if configured else "NOT_CONFIGURED")
+            stream_status = camera_stream_manager.status(c.id)["status"]
+            if configured:
+                status = stream_status
+            else:
+                status = "NOT_CONFIGURED"
             cams.append(dict(id=c.id, name=c.name, rtsp_configured=configured, ip_configured=bool(c.ip_address and c.username and c.password_encrypted), last_test_status=c.last_test_status, last_tested_at=c.last_tested_at.isoformat(timespec="seconds") if c.last_tested_at else None, zones_configured=zone_counts.get(c.id, 0), live_session_state=live.state if live else None, status=status))
         machines = [machine_dict(m) for m in d.query(Machine).order_by(Machine.id).all()]
     stale = int(get_setting("connectivity.stale_after_s"))

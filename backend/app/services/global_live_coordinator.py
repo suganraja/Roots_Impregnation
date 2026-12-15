@@ -147,6 +147,8 @@ class GlobalLiveCoordinator:
         if identity is None:
             if zone_id is None:
                 return None
+            if detection.get("class_name") != "loaded_basket":
+                return None
             if zone_id == "Z1":
                 basket_pk = self._create_z1_basket(
                     camera_id, track_ref, detection, at, visible_track_refs
@@ -159,6 +161,9 @@ class GlobalLiveCoordinator:
                     return None
         else:
             basket_pk, detection["basket_id"], detection["batch_id"] = identity
+            if detection.get("class_name") == "unloaded_basket":
+                self._heartbeat(camera_id, track_ref, at, detection)
+                return None
         if zone_id is None:
             return self._exit_current_zone(basket_pk, camera_id, detection, at)
         return self._enter_zone(basket_pk, camera_id, track_ref, detection, zone_id, at)
@@ -734,17 +739,18 @@ class GlobalLiveCoordinator:
         rows = []
         with session_scope() as db:
             occupied = {
-                zone_id: [
-                    basket.basket_id
-                    for basket in db.scalars(
-                        select(GlobalBasket).where(
-                            GlobalBasket.status == "ACTIVE",
-                            GlobalBasket.current_zone == zone_id,
-                        )
-                    )
-                ]
+                zone_id: []
                 for zone_id in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7")
             }
+            active_baskets = db.execute(
+                select(GlobalBasket.current_zone, GlobalBasket.basket_id).where(
+                    GlobalBasket.status == "ACTIVE",
+                    GlobalBasket.current_zone.is_not(None),
+                )
+            )
+            for zone_id, basket_id in active_baskets:
+                if zone_id in occupied:
+                    occupied[zone_id].append(basket_id)
             configured_capacity = {
                 row.zone_id: int(row.capacity)
                 for row in db.scalars(select(GlobalZoneCapacity))

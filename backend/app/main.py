@@ -97,6 +97,12 @@ for r in (uploads.router, cameras.router, sessions.router, batches.router, digit
 @app.get("/api/health")
 def health():
     from .detection import detector
+    if detector._model is None:
+        try:
+            detector.get_model()
+            app.state.model_error = None
+        except Exception as exc:
+            app.state.model_error = str(exc)
     return dict(status="ok", model_loaded=detector._model is not None, model_error=getattr(app.state, "model_error", None),
                 classes=detector.EXPECTED_CLASSES)
 

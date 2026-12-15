@@ -16,6 +16,7 @@ COLUMNS = [("batch_id", "Batch ID"), ("basket_id", "Basket ID"),
            ("exit_at", "Exit time"), ("actual_s", "Actual time"), ("total_s", "Total Duration"),
            ("tracking", "Tracking"), ("status", "Status")]
 
+PROCESS_ZONE_IDS = {"Z4", "Z5", "Z6", "Z7"}
 TRACK_HIDDEN = "hidden / occluded (kept alive)"
 TRACK_DONE = "completed"
 
@@ -36,13 +37,13 @@ def tracking_text(track_id, hidden: bool, finished: bool) -> str:
 
 
 def journey_fields(visits: list[dict]) -> dict:
-    """Derive last entered tank and whether the basket ever entered final tank Z4."""
+    """Derive the last tank and whether a configured Z4-Z7 process zone was entered."""
     visits = visits or []
     last = max(visits, key=lambda v: (v.get("entry_at") or "", v.get("visit_no") or 0), default=None)
     return {
         "last_processed_zone": last.get("zone_id") if last else None,
         "last_processed_tank": last.get("zone_name") if last else None,
-        "reached_final_tank": any(v.get("zone_id") == "Z4" for v in visits),
+        "reached_final_tank": any(v.get("zone_id") in PROCESS_ZONE_IDS for v in visits),
     }
 
 

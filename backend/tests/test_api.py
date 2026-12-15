@@ -222,10 +222,10 @@ def test_batches_persist_and_excel_export(client):
     assert client.get("/api/batches?status=COMPLETED&date_from=2026-11-20&date_to=2026-11-20").json()
     assert client.get("/api/batches?date_from=2030-01-01").json() == []
     rep = client.get("/api/report?date_from=2026-11-20&date_to=2026-11-20").json()
-    assert [c["label"] for c in rep["columns"]] == ["Batch ID", "Basket ID", "Zone name", "Last Processed Tank", "Reached Z4",
+    assert [c["label"] for c in rep["columns"]] == ["Batch ID", "Basket ID", "Zone name", "Last Processed Tank", "Entered configured process zone",
                                                     "Entry time", "Exit time", "Actual time", "Total Duration",
                                                     "Tracking", "Status"]
-    assert [r["zone_name"] for r in rep["rows"]] == ["VIP Tank", "Drain Tank 1", "Drain Tank 2", "Cold Water Tank"]
+    assert [r["zone_name"] for r in rep["rows"]] == ["VIP Tank", "Drain Tank 1", "Drain Tank 2", "Cold Water 1"]
     assert all(r["basket_id"] == rows[0]["basket_id"] and r["batch_id"] == rows[0]["batch_id"] and r["exit_at"] for r in rep["rows"])
     assert rep["batches"][0]["batch_id"] == rows[0]["batch_id"] and rep["batches"][0]["status"] == "COMPLETED"
     assert rep["batches"][0]["reached_final_tank_count"] == 1
@@ -233,7 +233,7 @@ def test_batches_persist_and_excel_export(client):
     wb = load_workbook(io.BytesIO(x.content))
     assert wb.sheetnames == ["Report", "Batch Summary", "Event History"]
     head = [c.value for c in wb["Report"][1]]
-    assert head == ["Batch ID", "Basket ID", "Zone name", "Last Processed Tank", "Reached Z4",
+    assert head == ["Batch ID", "Basket ID", "Zone name", "Last Processed Tank", "Entered configured process zone",
            "Entry time", "Exit time", "Actual time", "Total Duration", "Tracking", "Status"]
     assert wb["Report"].max_row == 5 and wb["Report"]["A2"].value == rows[0]["batch_id"] and wb["Report"]["B2"].value == rows[0]["basket_id"]
     assert wb["Batch Summary"].max_row == 2 and wb["Event History"].max_row > 5

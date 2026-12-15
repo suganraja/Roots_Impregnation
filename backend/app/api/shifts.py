@@ -133,7 +133,7 @@ def shift_summary(day: date = Query(...)):
                             completed=sum(1 for b in rows if _effective_status(b) == "COMPLETED"),
                             incomplete=sum(1 for b in rows if _effective_status(b) == "INCOMPLETE"),
                             active=sum(1 for b in rows if _effective_status(b) == "ACTIVE"),
-                            reached_final_tank=sum(1 for b in rows if any(v.zone_id == "Z4" for v in b.visits)),
+                            reached_final_tank=sum(1 for b in rows if any(v.zone_id in {"Z4", "Z5", "Z6", "Z7"} for v in b.visits)),
                             avg_duration_s=(sum(durs) / len(durs)) if durs else None))
         return dict(date=day.isoformat(), shifts=out)
 

@@ -77,7 +77,7 @@ def build_summary(date_from, date_to, gran: str, shift_id: int | None):
             row = series.setdefault(k, dict(period=k, baskets=0, completed=0))
             row["baskets"] += 1
             row["completed"] += effective_status == "COMPLETED"
-            reached_final_count += any(v.zone_id == "Z4" for v in b.visits)
+            reached_final_count += any(v.zone_id in {"Z4", "Z5", "Z6", "Z7"} for v in b.visits)
             sh = shift_of(_when(b), shifts)
             key = sh.name if sh else "(no shift configured for this time)"
             shift_counts[key]["baskets"] += 1
@@ -116,7 +116,7 @@ def build_summary(date_from, date_to, gran: str, shift_id: int | None):
                         end=b.process_end_at.isoformat(sep=" ", timespec="seconds") if b.process_end_at else "",
                         total_s=b.total_duration_s,
                         last_processed_tank=ZONE_NAME.get(max(b.visits, key=lambda v: (v.entry_at, v.visit_no or 0)).zone_id) if b.visits else "",
-                        reached_final_tank="Yes" if any(v.zone_id == "Z4" for v in b.visits) else "No",
+                        reached_final_tank="Yes" if any(v.zone_id in {"Z4", "Z5", "Z6", "Z7"} for v in b.visits) else "No",
                         **{f"{z}_s": next((v.duration_s for v in b.visits if v.zone_id == z), None) for z in ZONE_NAME})
                    for b in batches],
         )

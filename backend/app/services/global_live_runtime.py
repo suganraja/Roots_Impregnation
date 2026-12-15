@@ -182,8 +182,28 @@ class CameraWorker:
                     label = EXPECTED_CLASSES.get(stable_class_id)
                     if label not in {"loaded_basket", "unloaded_basket"}:
                         continue
-                    zone_id, fraction = zone_set.best_zone(item["bbox"], width, height)
-                    signature = appearance_signature(frame, item["bbox"])
+                    try:
+                        bbox = [float(value) for value in item["bbox"]]
+                    except (TypeError, ValueError):
+                        continue
+                    if (
+                        len(bbox) != 4
+                        or not all(np.isfinite(value) for value in bbox)
+                        or bbox[2] <= bbox[0]
+                        or bbox[3] <= bbox[1]
+                        or float(item["conf"]) < settings.conf_threshold
+                    ):
+                        continue
+                    bbox = [
+                        max(0.0, min(float(width), bbox[0])),
+                        max(0.0, min(float(height), bbox[1])),
+                        max(0.0, min(float(width), bbox[2])),
+                        max(0.0, min(float(height), bbox[3]))
+                    ]
+                    if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+                        continue
+                    zone_id, fraction = zone_set.best_zone(bbox, width, height)
+                    signature = appearance_signature(frame, bbox)
                     detections.append({
                         "camera_id": self.camera_id,
                         "tracker_session": self.tracker_session,
@@ -191,7 +211,7 @@ class CameraWorker:
                         "class_name": label,
                         "class_id": stable_class_id,
                         "confidence": item["conf"],
-                        "bbox": list(item["bbox"]),
+                        "bbox": bbox,
                         "zone_id": zone_id if fraction >= settings.enter_fraction else None,
                         "zone_config_version": zone_versions.get(zone_id) if zone_id else None,
                         "timestamp": datetime.utcnow().isoformat(timespec="milliseconds") + "Z",

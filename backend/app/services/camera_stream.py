@@ -510,9 +510,18 @@ class CameraStreamManager:
         with self._lock:
             session = self._sessions.get(camera_id)
         if session is None:
+            try:
+                with session_scope() as db:
+                    camera = db.get(Camera, camera_id)
+                    configured = bool(camera) and (
+                        bool(camera.ip_address and camera.username and camera.password_encrypted)
+                        or bool(camera.rtsp_url)
+                    )
+            except Exception:
+                configured = False
             return {
                 "camera_id": camera_id,
-                "status": "CONFIGURED",
+                "status": "CONFIGURED" if configured else "OFFLINE",
                 "error": None,
                 "last_frame_at": None,
                 "width": None,

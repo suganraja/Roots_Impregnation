@@ -8,6 +8,7 @@ import { formatIST } from '../time.js'
 const CLS = {
   ONLINE: 'bg-green-100 text-green-800', HEALTHY: 'bg-green-100 text-green-800', STREAMING: 'bg-green-100 text-green-800', CONNECTED: 'bg-green-100 text-green-800',
   CONFIGURED: 'bg-blue-100 text-blue-800', DEGRADED: 'bg-amber-100 text-amber-900', DISCONNECTED: 'bg-red-100 text-red-800', OFFLINE: 'bg-red-100 text-red-800',
+  CONNECTING: 'bg-blue-100 text-blue-800', RECONNECTING: 'bg-amber-100 text-amber-900', ERROR: 'bg-red-100 text-red-800',
   NOT_CONFIGURED: 'bg-slate-200 text-slate-600',
 }
 const S = ({ v }) => <Pill cls={CLS[v] || 'bg-slate-100 text-slate-700'}>{String(v).replace('_', ' ')}</Pill>

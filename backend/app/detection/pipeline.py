@@ -19,7 +19,7 @@ from ..events.engine import Det, ProcessEngine, Rules
 from ..reports.rows import flatten, from_snapshot
 from ..tracking.association import appearance_signature
 from ..zones.store import load_zone_set
-from .detector import Detector, ByteTrackSession, EXPECTED_CLASSES
+from .detector import Detector, ByteTrackSession, EXPECTED_CLASSES, valid_bbox
 from .overlay import draw
 
 
@@ -253,8 +253,13 @@ class AnalysisSession:
                 dets = []
                 for t in tracked:
                     cname = names.get(t["cls"])
-                    sig = appearance_signature(frame, t["bbox"]) if cname == "loaded_basket" else None
-                    dets.append(Det(t["track_id"], cname, t["conf"], t["bbox"], sig))
+                    bbox = valid_bbox(t["bbox"], w, h)
+                    if cname not in {"loaded_basket", "unloaded_basket"} or bbox is None:
+                        continue
+                    if not np.isfinite(t["conf"]) or t["conf"] < self.conf:
+                        continue
+                    sig = appearance_signature(frame, bbox) if cname == "loaded_basket" else None
+                    dets.append(Det(t["track_id"], cname, t["conf"], bbox, sig))
                 engine.process_frame(ts, (w, h), dets)
                 last_ts = ts
                 self.frames_analysed += 1

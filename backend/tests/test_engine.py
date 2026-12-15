@@ -80,6 +80,16 @@ def test_unloaded_basket_detection_keeps_an_existing_track_bound():
     assert track.last_ts == T0 + timedelta(seconds=c.t)
 
 
+def test_unloaded_basket_sighting_does_not_close_an_existing_zone_visit():
+    e, s = make(); c = Clock(e)
+    c.feed(6, lambda: [L(1, box("Z1"))])
+    c.feed(3, lambda: [L(1, box("Z1"), cls=EMPTY)])
+    c.feed(3, lambda: [L(1, box("Z2"), cls=EMPTY)])
+
+    assert s.visits[(1, "Z1", 1)]["exit"] is None
+    assert (1, "Z2", 1) not in s.visits
+
+
 def test_flicker_does_not_start_or_stop_timers():
     e, s = make(); c = Clock(e)
     c.feed(5, lambda: [L(1, box("Z1"))])

@@ -614,9 +614,20 @@ def process_status(user=Depends(get_current_user)):
                 select(func.count()).select_from(GlobalIdentityReview)
                 .where(GlobalIdentityReview.status == "PENDING")
             ),
-            "occupancy": _zone_occupancy(db),
         }
-    result["availability"] = global_live_coordinator.availability_snapshot()
+    availability = global_live_coordinator.availability_snapshot()
+    result["availability"] = availability
+    result["occupancy"] = [
+        {
+            "zone_id": row["zone_id"],
+            "name": ZONE_DEFINITIONS[row["zone_id"]]["name"],
+            "capacity": row["capacity"],
+            "capacity_configured": row["capacity_configured"],
+            "occupancy": row["occupancy"],
+            "basket_ids": row["basket_ids"],
+        }
+        for row in availability
+    ]
     return result
 
 

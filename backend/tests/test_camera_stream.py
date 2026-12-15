@@ -78,6 +78,21 @@ def test_transient_camera_failure_reports_reconnecting():
     assert session.status()["status"] == "RECONNECTING"
 
 
+def test_unstarted_manager_status_is_honest(monkeypatch):
+    manager = camera_stream.CameraStreamManager()
+
+    class NoCameraSession:
+        def __enter__(self):
+            return SimpleNamespace(get=lambda _id: None)
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(camera_stream, "session_scope", lambda: NoCameraSession())
+
+    assert manager.status("CAM-01")["status"] == "OFFLINE"
+
+
 def test_resolve_camera_stream_falls_back_to_saved_rtsp_after_onvif_failure(monkeypatch):
     settings = SimpleNamespace(camera_open_timeout_ms=1000)
     camera = SimpleNamespace(

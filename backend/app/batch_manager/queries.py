@@ -10,6 +10,7 @@ from ..zones.store import ZONE_TEMPLATES
 
 LEGACY_PROCESS_ZONE_IDS = ("Z1", "Z2", "Z3", "Z4")
 LEGACY_ZONE_NAME_OVERRIDES = {}
+PROCESS_ZONE_IDS = {"Z4", "Z5", "Z6", "Z7"}
 
 
 def _iso(d):
@@ -54,10 +55,9 @@ def serialize(b: Batch, zone_names: dict | None = None, now: datetime | None = N
     if total is None and b.process_start_at and now and b.process_end_at is None:
         total = max(0.0, (now - b.process_start_at).total_seconds())
     finished = b.process_end_at is not None
-    final_zone_id = LEGACY_PROCESS_ZONE_IDS[-1]
     last_visit = max(b.visits, key=lambda v: (v.entry_at, v.visit_no or 0), default=None)
     last_processed_zone = last_visit.zone_id if last_visit else None
-    reached_final_tank = any(v.zone_id == final_zone_id for v in b.visits)
+    reached_final_tank = any(v.zone_id in PROCESS_ZONE_IDS for v in b.visits)
     effective_status = _effective_status(b)
     visits = []
     for v in b.visits:

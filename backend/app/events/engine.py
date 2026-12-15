@@ -167,7 +167,14 @@ class ProcessEngine:
                 ti.sig = d.sig
             if ti.batch is not None:                  # bound track follows its batch even if the class flickers
                 bt = ti.batch                     # _update_batch may finish the batch and unbind the track
-                self._update_batch(bt, d, ts)
+                if d.cls == LOADED:
+                    self._update_batch(bt, d, ts)
+                else:
+                    # An unloaded sighting preserves the physical basket's identity and visit.
+                    # It is not evidence of a zone entry or exit.
+                    bt.last_seen = ts
+                    bt.last_bbox = d.bbox
+                    bt.last_conf = d.conf
                 seen_batches.add(bt.pk)
             elif d.cls == LOADED:
                 self._handle_unbound(ti, d, ts)

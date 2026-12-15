@@ -12,9 +12,19 @@ def test_model_loads_once_and_has_expected_classes():
     from app.detection.detector import CLASS_IDS, EXPECTED_CLASSES, get_model
     m = get_model()
     assert get_model() is m
+    assert m.names == {0: "loaded_basket", 1: "empty_basket"}
     assert set(EXPECTED_CLASSES.values()) == {"loaded_basket", "unloaded_basket"}
     assert set(CLASS_IDS) == {"loaded_basket", "unloaded_basket"}
     assert all(CLASS_IDS[name] in EXPECTED_CLASSES for name in CLASS_IDS)
+    assert "crane_hook" not in {str(name).lower() for name in m.names.values()}
+
+
+def test_bounding_box_validation_rejects_invalid_and_clips_valid_boxes():
+    from app.detection.detector import valid_bbox
+
+    assert valid_bbox((-20, -10, 50, 80), 640, 480) == (0.0, 0.0, 50.0, 80.0)
+    assert valid_bbox((100, 100, 100, 200), 640, 480) is None
+    assert valid_bbox((10, 20, float("nan"), 80), 640, 480) is None
 
 
 def _frame(t):

@@ -1,5 +1,5 @@
 """Pure tests of the standard report format (no DB, no API)."""
-from app.reports.rows import COLUMNS, batch_summary, flatten, group_status, hms, tracking_text
+from app.reports.rows import COLUMNS, batch_summary, flatten, group_status, hms, tracking_text, journey_fields
 
 
 def basket(bid, gid, no, status, finished, visits, total, tracking="track #5", start="2026-11-24 10:00:00", end=None, review=None):
@@ -12,8 +12,14 @@ def v(zid, name, n, entry, exit_, actual, running=False):
 
 
 def test_columns_are_exactly_the_requested_ones():
-    assert [l for _, l in COLUMNS] == ["Batch ID", "Basket ID", "Zone name", "Last Processed Tank", "Reached Z4",
+    assert [l for _, l in COLUMNS] == ["Batch ID", "Basket ID", "Zone name", "Last Processed Tank", "Entered configured process zone",
                                        "Entry time", "Exit time", "Actual time", "Total Duration", "Tracking", "Status"]
+
+
+def test_alternative_process_zones_count_as_configured_process_entry():
+    assert journey_fields([v("Z6", "Cold Water 2", 1, "t0", "t1", 10)])["reached_final_tank"] is True
+    assert journey_fields([v("Z7", "Hot Water 2", 1, "t0", "t1", 10)])["reached_final_tank"] is True
+    assert journey_fields([v("Z1", "VIP Tank", 1, "t0", "t1", 10)])["reached_final_tank"] is False
 
 
 def test_flatten_one_row_per_basket_per_tank_visit_sorted_by_batch_then_basket():

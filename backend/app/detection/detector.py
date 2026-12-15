@@ -41,7 +41,8 @@ def get_model():
                 semantic_name = _SEMANTIC_CLASSES.get(normalized)
                 if semantic_name is None:
                     raise RuntimeError(
-                        "Model metadata must contain exactly Loaded Basket and Unloaded Basket"
+                        f"Unsupported model class {label!r} at index {class_id}; "
+                        "crane_hook and additional operational classes are not allowed"
                     )
                 class_names[class_id] = semantic_name
             if len(class_names) != 2 or set(class_names.values()) != {
@@ -67,6 +68,23 @@ def _device():
         return 0 if torch.cuda.is_available() else "cpu"
     except Exception:
         return "cpu"
+
+
+def valid_bbox(bbox, frame_width: int, frame_height: int) -> tuple[float, float, float, float] | None:
+    """Return a finite, positive, frame-clipped bounding box or None."""
+    try:
+        x1, y1, x2, y2 = (float(value) for value in bbox)
+    except (TypeError, ValueError):
+        return None
+    if not all(np.isfinite(value) for value in (x1, y1, x2, y2)):
+        return None
+    x1 = max(0.0, min(float(frame_width), x1))
+    y1 = max(0.0, min(float(frame_height), y1))
+    x2 = max(0.0, min(float(frame_width), x2))
+    y2 = max(0.0, min(float(frame_height), y2))
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2
 
 
 class Detector:
@@ -101,7 +119,12 @@ class ByteTrackSession:
         det = boxes.cpu().numpy() if hasattr(boxes, "cpu") else boxes
         tr = self.tracker.update(det, frame)
         out = []
+        height, width = frame.shape[:2]
         for t in tr:
             x1, y1, x2, y2, tid, conf, cls = t[:7]
-            out.append(dict(track_id=int(tid), cls=int(cls), conf=float(conf), bbox=(float(x1), float(y1), float(x2), float(y2))))
+            bbox = valid_bbox((x1, y1, x2, y2), width, height)
+            confidence = float(conf)
+            if bbox is None or not np.isfinite(confidence) or confidence < 0.0 or confidence > 1.0:
+                continue
+            out.append(dict(track_id=int(tid), cls=int(cls), conf=confidence, bbox=bbox))
         return out

@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from app.database.global_live_models import (
@@ -88,6 +88,31 @@ def _batch_with_members(db, at, first, second, *, status="FORMED"):
             joined_at=at,
         ),
     ])
+
+
+def test_unloaded_z1_sighting_never_creates_a_production_basket(isolated_store):
+    coordinator = GlobalLiveCoordinator()
+    at = datetime.utcnow()
+    detection = {
+        "confidence": 0.91,
+        "bbox": [10, 20, 50, 80],
+        "zone_id": "Z1",
+        "zone_config_version": 3,
+        "class_name": "unloaded_basket",
+        "tracker_id": 7,
+        "tracker_session": "session-a",
+        "timestamp": at.isoformat() + "Z",
+        "_identity_signature": [0.1, 0.2, 0.3],
+    }
+
+    for offset in (0.0, 0.7, 1.4, 2.1):
+        item = {**detection, "timestamp": (at + timedelta(seconds=offset)).isoformat() + "Z"}
+        coordinator.observe_frame("CAM-01", [item])
+
+    with isolated_store() as db:
+        assert db.scalar(select(GlobalBasket).limit(1)) is None
+        assert db.scalar(select(GlobalBasketLink).limit(1)) is None
+
 
 def test_z1_allocates_two_baskets_and_rejects_third(isolated_store):
     coordinator = GlobalLiveCoordinator()
@@ -221,6 +246,31 @@ def test_independent_drain_entries_and_alternative_process_routes(isolated_store
         }
         assert coordinator._transition_allowed(db, first, "Z5")
         assert coordinator._transition_allowed(db, first, "Z7")
+
+
+def test_availability_snapshot_loads_zone_occupancy_without_per_zone_queries(isolated_store):
+    coordinator = GlobalLiveCoordinator()
+    at = datetime.utcnow()
+    with isolated_store.begin() as db:
+        db.add_all([
+            _basket(1, "Z1", ["Z1"], at),
+            _basket(2, "Z3", ["Z1", "Z3"], at),
+        ])
+
+    statements = []
+    engine = isolated_store.kw["bind"]
+    def capture_statement(_conn, _cursor, statement, _params, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_statement)
+    try:
+        snapshot = {row["zone_id"]: row for row in coordinator.availability_snapshot()}
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_statement)
+
+    assert snapshot["Z1"]["basket_ids"] == [f"BASKET-{at:%Y%m%d}-0001"]
+    assert snapshot["Z3"]["basket_ids"] == [f"BASKET-{at:%Y%m%d}-0002"]
+    assert sum(statement.lstrip().upper().startswith("SELECT") for statement in statements) <= 3
 
 
 def test_uncertain_cross_camera_match_holds_identity_without_review_or_visit(isolated_store):
