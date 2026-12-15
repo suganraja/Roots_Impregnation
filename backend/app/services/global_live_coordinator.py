@@ -22,6 +22,7 @@ from ..database.global_live_models import (
 from ..database.session import session_scope
 from ..services.camera_stream import camera_stream_manager
 from ..tracking.association import signature_similarity
+from ..core.time_utils import utc_now
 from ..websocket.hub import hub
 
 CONFIRM_SECONDS = 2.0
@@ -36,7 +37,7 @@ PROCESS_ZONES = {"Z4", "Z5", "Z6", "Z7"}
 
 def _when(value: str | None) -> datetime:
     if not value:
-        return datetime.utcnow()
+        return utc_now()
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
@@ -69,7 +70,7 @@ class GlobalLiveCoordinator:
         with self._lock:
             expired = [
                 key for key, pending in self._pending.items()
-                if key[0] == camera_id and (datetime.utcnow() - pending[2]).total_seconds() > 120
+                if key[0] == camera_id and (utc_now() - pending[2]).total_seconds() > 120
             ]
             for key in expired:
                 self._pending.pop(key, None)
@@ -220,7 +221,15 @@ class GlobalLiveCoordinator:
                     )
                 )
                 messages = []
+                now = utc_now()
                 for basket in baskets:
+                    gap = (
+                        (now - basket.last_seen_at).total_seconds()
+                        if basket.last_seen_at is not None
+                        else float("inf")
+                    )
+                    if gap < IDENTITY_HANDOFF_MAX_SECONDS:
+                        continue
                     basket.tracking_status = "LOST"
                     messages.append({
                         "type": "global_live",
@@ -589,10 +598,10 @@ class GlobalLiveCoordinator:
     def set_zone_availability(self, zone_id: str, status: str, reason: str, username: str):
         if zone_id not in {"Z4", "Z5", "Z6", "Z7"}:
             raise ValueError("Availability can only be changed for the cold/hot water stages")
-        if status not in {"AVAILABLE", "UNAVAILABLE", "CLEANING"}:
-            raise ValueError("status must be AVAILABLE, UNAVAILABLE, or CLEANING")
+        if status not in {"AVAILABLE", "UNAVAILABLE", "CLEANING", "MAINTENANCE"}:
+            raise ValueError("status must be AVAILABLE, UNAVAILABLE, CLEANING, or MAINTENANCE")
         self._load_availability()
-        updated_at = datetime.utcnow()
+        updated_at = utc_now()
         item = {
             "zone_id": zone_id,
             "status": status,
@@ -644,13 +653,13 @@ class GlobalLiveCoordinator:
                     zone_id=zone_id,
                     capacity=capacity,
                     occupied=occupied,
-                    updated_at=datetime.utcnow(),
+                    updated_at=utc_now(),
                 )
                 db.add(row)
             else:
                 row.capacity = capacity
                 row.occupied = occupied
-                row.updated_at = datetime.utcnow()
+                row.updated_at = utc_now()
             result = {
                 "zone_id": zone_id,
                 "capacity": capacity,
@@ -702,7 +711,7 @@ class GlobalLiveCoordinator:
             state["required_process_zones"] = zones
             state["required_process_complete"] = False
             basket.process_state = state
-            at = datetime.utcnow()
+            at = utc_now()
             self._insert_event(
                 db,
                 basket.id,
@@ -723,15 +732,75 @@ class GlobalLiveCoordinator:
     def availability_snapshot(self) -> list[dict]:
         self._load_availability()
         rows = []
-        for zone_id in ("Z4", "Z5", "Z6", "Z7"):
+        with session_scope() as db:
+            occupied = {
+                zone_id: [
+                    basket.basket_id
+                    for basket in db.scalars(
+                        select(GlobalBasket).where(
+                            GlobalBasket.status == "ACTIVE",
+                            GlobalBasket.current_zone == zone_id,
+                        )
+                    )
+                ]
+                for zone_id in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7")
+            }
+            configured_capacity = {
+                row.zone_id: int(row.capacity)
+                for row in db.scalars(select(GlobalZoneCapacity))
+            }
+
+        fixed_capacity = {"Z1": 2, "Z2": 1, "Z3": 1}
+        for zone_id in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"):
             with self._lock:
                 override = self._availability.get(zone_id)
-            rows.append(override or {
+            basket_ids = occupied[zone_id]
+            capacity = fixed_capacity.get(zone_id, configured_capacity.get(zone_id))
+            occupancy = len(basket_ids)
+
+            if zone_id in fixed_capacity:
+                status = "OCCUPIED" if capacity is not None and occupancy >= capacity else "AVAILABLE"
+                operational_status = "ACTIVE"
+                cleaning_status = "NOT_CLEANING"
+                maintenance_status = "NO_MAINTENANCE"
+                reason = None
+                data_source = "factory_rules"
+                updated_at = None
+            else:
+                operator_status = override["status"] if override else None
+                if operator_status in {"CLEANING", "MAINTENANCE", "UNAVAILABLE"}:
+                    status = operator_status
+                elif capacity is not None and occupancy >= capacity:
+                    status = "OCCUPIED"
+                elif operator_status == "AVAILABLE":
+                    status = "AVAILABLE"
+                else:
+                    status = "AVAILABLE" if self._zone_available(zone_id) else "UNAVAILABLE"
+                operational_status = status
+                cleaning_status = "CLEANING" if status == "CLEANING" else "NOT_CLEANING"
+                maintenance_status = "MAINTENANCE" if status == "MAINTENANCE" else "NO_MAINTENANCE"
+                reason = override["reason"].strip() if override and override.get("reason", "").strip() else None
+                if status == "CLEANING" and not reason:
+                    reason = "Cleaning reason not recorded"
+                if status == "MAINTENANCE" and not reason:
+                    reason = "Maintenance reason not recorded"
+                data_source = "operator_override" if override else "camera_health"
+                updated_at = override["updated_at"] if override else None
+
+            rows.append({
                 "zone_id": zone_id,
-                "status": "AVAILABLE" if self._zone_available(zone_id) else "UNAVAILABLE",
-                "reason": "Camera health-derived; set an operator status to record cleaning or maintenance.",
-                "updated_by": "system",
-                "updated_at": None,
+                "status": status,
+                "operational_status": operational_status,
+                "cleaning_status": cleaning_status,
+                "maintenance_status": maintenance_status,
+                "reason": reason,
+                "occupancy": occupancy,
+                "capacity": capacity,
+                "capacity_configured": capacity is not None,
+                "basket_ids": basket_ids,
+                "updated_by": override["updated_by"] if override else "system",
+                "updated_at": updated_at,
+                "data_source": data_source,
             })
         return rows
 
@@ -937,7 +1006,7 @@ class GlobalLiveCoordinator:
             return self._resolve_review(review_id, basket_id, accepted)
 
     def _resolve_review(self, review_id: int, basket_id: str | None, accepted: bool):
-        at = datetime.utcnow()
+        at = utc_now()
         follow_up = None
         emitted = None
         with session_scope() as db:

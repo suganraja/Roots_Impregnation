@@ -3,6 +3,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { api } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { Empty, Loading, PageHeader, Pager, Pill, qs } from '../components/common.jsx'
+import { formatIST } from '../time.js'
 
 const PAGE = 50
 export default function AuditLogs() {
@@ -48,7 +49,7 @@ export default function AuditLogs() {
           <table className="w-full"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th /></tr></thead>
             <tbody>{data.items.map((r) => (
               <Fragment key={r.id}>
-                <tr><td>{r.created_at}</td><td>{r.actor || '—'}</td><td className="font-mono text-xs">{r.action}</td>
+                <tr><td>{formatIST(r.created_at)}</td><td>{r.actor || '—'}</td><td className="font-mono text-xs">{r.action}</td>
                   <td>{r.target_type}{r.target_id && ` #${r.target_id}`}</td>
                   <td><Pill cls={r.result === 'SUCCESS' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}>{r.result}</Pill></td>
                   <td><button type="button" className="btn btn-ghost !py-0.5 text-xs" onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'Hide' : 'Details'}</button></td></tr>

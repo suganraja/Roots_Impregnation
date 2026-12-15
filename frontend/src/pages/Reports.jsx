@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.jsx'
+import { getISTDateInputValue } from '../time.js'
 import { Banner } from '../components/ui.jsx'
 import { Empty, Loading, fmtSec, qs, PageHeader } from '../components/common.jsx'
 import {
@@ -44,8 +45,9 @@ function SectionTitle({ icon: Icon, title, subtitle }) {
 }
 
 export default function Reports() {
-  const today = new Date()
-  const [f, setF] = useState({ date_from: new Date(today.getTime() - 6 * 864e5).toISOString().slice(0, 10), date_to: today.toISOString().slice(0, 10), granularity: 'day', shift_id: '' })
+  const today = getISTDateInputValue()
+  const fromDate = getISTDateInputValue(new Date(Date.now() - 6 * 864e5))
+  const [f, setF] = useState({ date_from: fromDate, date_to: today, granularity: 'day', shift_id: '' })
   const [shifts, setShifts] = useState([])
   const [data, setData] = useState(null)
   const [loadedFilters, setLoadedFilters] = useState(null)
@@ -134,7 +136,7 @@ export default function Reports() {
               <SummaryCard label="Total batches" value={t.batches} note="Production batches" icon={Layers3} tone="teal" />
               <SummaryCard label="Completed" value={t.completed} note="Completed baskets" icon={CheckCircle2} tone="green" />
               <SummaryCard label="Incomplete" value={t.incomplete} note="Not completed baskets" icon={AlertTriangle} tone="amber" />
-              <SummaryCard label="Reached Z4" value={t.reached_final_tank_count ?? 0} note="Reached final tank" icon={DropletsIcon} tone="cyan" />
+              <SummaryCard label="Entered process zone" value={t.reached_final_tank_count ?? 0} note="Entered a configured process tank" icon={DropletsIcon} tone="cyan" />
               <SummaryCard label="Average duration" value={fmtSec(t.avg_duration_s)} note="Completed baskets only" icon={Clock3} tone="blue" />
             </div>
           </section>

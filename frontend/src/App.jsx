@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Radio, Video, Camera as CameraIcon, Layers, Package,
   Activity, Bell, FileSpreadsheet, BarChart3,
   Clock3, Users, Settings, ShieldCheck, Database, BellRing,
-  CircleHelp, UserCircle, LogOut, Cpu, BookOpen, ChevronLeft, ChevronRight
+  CircleHelp, UserCircle, LogOut, Cpu, BookOpen, ChevronLeft, ChevronRight, Menu
 } from 'lucide-react'
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, LiveProvider, useLive, useAuth, usePoll, api } from './api.jsx'
@@ -646,7 +646,7 @@ function Shell() {
               aria-label="Open navigation menu"
               aria-expanded={mobileOpen}
             >
-              <span aria-hidden="true">ÃƒÂ¢Ã‹Å“Ã‚Â°</span>
+              <Menu size={18} aria-hidden="true" />
             </button>
             <div className="min-w-0">
               <div className="truncate text-[10px] font-semibold tracking-[0.14em] text-slate-400">RCPL INDUSTRIAL MONITOR</div>

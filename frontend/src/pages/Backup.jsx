@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { ConfirmDialog, Empty, Loading, PageHeader, Pill, useToast } from '../components/common.jsx'
+import { formatIST } from '../time.js'
 
 const size = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
 
@@ -58,7 +59,7 @@ export default function Backup() {
               const v = verify[b.name]
               return (<tr key={b.name}><td className="font-mono text-xs">{b.name}{b.note && <div className="font-sans text-slate-400">{b.note}</div>}</td>
                 <td><Pill cls={b.kind === 'prerestore' ? 'bg-amber-100 text-amber-900' : 'bg-blue-100 text-blue-800'}>{b.kind === 'prerestore' ? 'ROLLBACK POINT' : 'MANUAL'}</Pill></td>
-                <td>{b.created_at?.replace('T', ' ')}</td><td>{b.created_by}</td><td>{size(b.size_bytes)}</td>
+                <td>{formatIST(b.created_at)}</td><td>{b.created_by}</td><td>{size(b.size_bytes)}</td>
                 <td>{v ? <Pill cls={v.valid ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}>{v.valid ? 'VALID' : 'INVALID'}</Pill> : <span className="text-slate-300">—</span>}</td>
                 <td className="space-x-1"><button type="button" className="btn btn-ghost !py-1" onClick={() => doVerify(b.name)}>Verify</button>
                   <a className="btn btn-ghost !py-1" href={`/api/backup/${b.name}/download`}>Download</a>

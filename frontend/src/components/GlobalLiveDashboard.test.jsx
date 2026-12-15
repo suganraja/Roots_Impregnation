@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import GlobalLiveDashboard, { refreshGlobalLiveData } from './GlobalLiveDashboard.jsx'
 import GlobalLiveDashboardPage from '../pages/GlobalLiveDashboard.jsx'
+import ProcessMonitoring from '../pages/ProcessMonitoring.jsx'
+import ZoneSetup from '../pages/ZoneSetup.jsx'
 import { LiveMonitoringStateProvider } from '../liveMonitoringState.jsx'
 import { CAMERA_ZONES, ZONE_COLORS, ZONE_NAMES } from '../api.jsx'
 import { GLOBAL_LIVE_REPORT_COLUMNS } from './globalLiveReport.js'
@@ -46,6 +48,13 @@ describe('Global LIVE dashboard structure', () => {
     expect(markup).toContain('Two-basket batch tracking')
     expect(markup).toContain('Global LIVE report')
     expect(markup).toContain('Factory process timeline')
+    expect(markup).not.toContain('API connectivity')
+    expect(markup).not.toContain('Loading identity reviews...')
+    expect(markup).not.toContain('Loading zones...')
+    expect(markup).not.toContain('Factory availability and occupancy')
+    expect(markup).not.toContain('Zone basket occupancy')
+    expect(markup).not.toContain('Identity review')
+    expect(markup).not.toContain('Operational alerts')
     expect(markup).not.toContain('Camera Monitoring')
     expect(markup).not.toContain('Live Analysis Configuration')
     expect(markup).not.toContain('Start Analysis')
@@ -103,6 +112,7 @@ describe('Global LIVE dashboard structure', () => {
 
     expect(request).toHaveBeenCalledWith(
       '/api/global-live/runtime/reports?date_from=2026-12-01&date_to=2026-12-11&q=BATCH-20261211-001',
+      expect.objectContaining({ timeoutMs: 20000 }),
     )
     expect(updateState).toHaveBeenCalledWith('report', {
       columns: GLOBAL_LIVE_REPORT_COLUMNS,
@@ -121,7 +131,7 @@ describe('Global LIVE dashboard structure', () => {
       { includeReport: false },
     )
 
-    expect(request).toHaveBeenCalledTimes(7)
+    expect(request).toHaveBeenCalledTimes(6)
     expect(request).not.toHaveBeenCalledWith(
       '/api/global-live/runtime/reports',
     )
@@ -151,13 +161,28 @@ describe('Global LIVE dashboard structure', () => {
     expect(await refresh).toEqual([])
     expect(request).toHaveBeenCalledWith(
       '/api/global-live/runtime/cameras',
-      { signal: controller.signal },
+      expect.objectContaining({
+        signal: controller.signal,
+        timeoutMs: 12000,
+      }),
     )
     expect(updateState).not.toHaveBeenCalled()
     expect(onEndpointStatus).not.toHaveBeenCalledWith(
       'cameras',
       expect.objectContaining({ state: 'error' }),
     )
+  })
+
+  it('uses persisted Global LIVE sources in process monitoring', () => {
+    const markup = renderToStaticMarkup(createElement(ProcessMonitoring))
+    expect(markup).toContain('Global Basket Process Timeline')
+    expect(markup).toContain('Saved assigned zones from all five cameras')
+  })
+
+  it('renders the zone setup workflow and seven-zone names', () => {
+    const markup = renderToStaticMarkup(createElement(ZoneSetup))
+    expect(markup).toContain('Zone &amp; Tank Setup')
+    expect(markup).toContain('VIP Tank')
   })
 
   it('preserves the exact seven-zone camera ownership and color mapping', () => {

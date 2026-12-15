@@ -324,7 +324,7 @@ def export_individual_batch_pdf(batch_id: str):
     story.append(Paragraph("PROCESS JOURNEY", styles["RCPLSection"]))
     journey_rows = [[
         cell("Basket ID"), cell("Recorded Tank Journey"),
-        cell("Last Processed Tank"), cell("Reached Z4"),
+        cell("Last Processed Tank"), cell("Entered configured process zone"),
     ]]
 
     for basket in data["baskets"]:
@@ -443,7 +443,7 @@ def export_individual_batch_excel(batch_id: str):
     journey = workbook.create_sheet("Process Journey")
     journey.append([
         "Batch ID", "Basket ID", "Basket Status",
-        "Tank Journey", "Last Processed Tank", "Reached Final Tank",
+        "Tank Journey", "Last Processed Tank",         "Entered configured process zone",
     ])
 
     for basket in data["baskets"]:
@@ -581,7 +581,7 @@ def export_individual_batch_csv(batch_id: str):
         "Batch ID", "Basket ID", "Basket No", "Basket Status",
         "Tank ID", "Tank Name", "Visit No", "Entry Time",
         "Exit Time", "Actual Duration (seconds)", "In Progress",
-        "Last Processed Tank", "Reached Final Tank"
+        "Last Processed Tank", "Entered configured process zone"
     ])
 
     for basket in data["baskets"]:

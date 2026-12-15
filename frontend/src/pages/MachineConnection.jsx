@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.jsx'
+import { formatIST } from '../time.js'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
 import './MachineConnection.css'
@@ -253,7 +254,7 @@ export default function MachineConnection() {
                     <div className="mc-log-content">
                       <strong>{log.event}</strong>
                       <p>{log.message}</p>
-                      <small>{log.created_at ? new Date(log.created_at).toLocaleString() : 'Time unavailable'}</small>
+                      <small>{formatIST(log.created_at)}</small>
                     </div>
                   </div>
                 ))}
@@ -367,7 +368,7 @@ export default function MachineConnection() {
                       <td>{item.parameter}</td>
                       <td className="mc-value-cell">{item.value} {item.unit}</td>
                       <td><span className="mc-quality-badge">{item.quality}</span></td>
-                      <td>{item.received_at ? new Date(item.received_at).toLocaleString() : '-'}</td>
+                      <td>{formatIST(item.received_at)}</td>
                     </tr>
                   ))}</tbody>
                 </table>

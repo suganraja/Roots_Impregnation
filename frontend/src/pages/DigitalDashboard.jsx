@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.jsx'
+import { formatISTDate, formatISTTime, getISTDateInputValue } from '../time.js'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
 
 /**
- * DIGITAL DASHBOARD - Impregnation Process Log Sheet (paper sheet-ku digital replacement)
- * Sections: header -> batch table -> item-wise summary -> footer details -> signatures
- * Ellame editable. Save panna DB-la store aagum, date + shift wise history-la irunthu thirumba open pannalam.
+ * Digital Dashboard - Impregnation Process Log Sheet
+ * Sections: header, batch table, item-wise summary, footer details and signatures.
+ * All fields are editable and saved against the production log-date and shift history.
  */
 
 // ---------- TABLE COLUMNS ----------
@@ -35,7 +36,7 @@ const COLS = [
 ]
 const SUM_KEYS = ['planned_qty', 'prod_qty', 'air_cleaning_qty', 'blue_mark_qty', 'inspection_qty']   // totals row-la sum aagura columns
 
-// Header group-ah consecutive columns-ah merge panna (colSpan calculate)
+// Merge consecutive columns that belong to the same header group.
 const GROUPS = COLS.reduce((a, c) => { const l = a[a.length - 1]; if (l && l.g === c.g) l.n++; else a.push({ g: c.g, n: 1 }); return a }, [])
 
 // ---------- FOOTER + SIGNATURE FIELDS ----------
@@ -47,15 +48,15 @@ const SIGNS = [['operator', 'Operator signature'], ['line_leader', 'Line leader 
 
 // Digital signature-ku handwriting maari simple font + date/time format ("2026-11-23 14:32:10" -> 23-11-2026 / 14:32:10)
 const SIGN_FONT = { fontFamily: "'Segoe Script', 'Brush Script MT', 'Lucida Handwriting', cursive", fontStyle: 'italic' }
-const fmtDate = (t) => (t && t.length >= 10 ? `${t.slice(8, 10)}-${t.slice(5, 7)}-${t.slice(0, 4)}` : '—')
-const fmtTime = (t) => (t && t.length >= 19 ? t.slice(11, 19) : '—')
+const fmtDate = (value) => formatISTDate(value)
+const fmtTime = (value) => formatISTTime(value)
 
 // ---------- HELPERS ----------
 const newRow = () => ({ ...Object.fromEntries(COLS.map((c) => [c.k, ''])), batch_ref: '' })
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+const today = () => getISTDateInputValue()
 const emptySheet = () => ({ id: null, log_date: today(), shift: 'I', operator_name: '', doc_no: 'RC-MFG-17', rev_status: '01 / 01.03.2018',
   rows: Array.from({ length: 10 }, newRow), footer: {}, signatures: {} })
-// Server-la irunthu vara sheet-ah normalize pannum (rows kammi na 10 varaikkum blank rows add pannum)
+// Normalize server data and ensure at least ten editable rows are displayed.
 const normalize = (s) => ({ ...s, rows: [...s.rows.map((r) => ({ ...newRow(), ...r })), ...Array.from({ length: Math.max(0, 10 - s.rows.length) }, newRow)] })
 const num = (v) => parseFloat(v) || 0
 const used = (r) => r.part_no || r.part_name || r.prod_qty
@@ -67,12 +68,12 @@ export default function DigitalDashboard() {
   const [dirty, setDirty] = useState(false)
   const [msg, setMsg] = useState(null)
   const [busy, setBusy] = useState(false)
-  const [signNames, setSignNames] = useState({})   // sign panna munnaadi type panra peyar (role-wise)
+  const [signNames, setSignNames] = useState({})   // Signer name entered before signing (role-wise)
 
   const loadHistory = () => api('/api/digital-log').then(setHistory).catch(() => {})
   useEffect(() => { loadHistory() }, [])
 
-  // ---------- EDIT HELPERS (ella maatramum dirty=true aakkum) ----------
+  // ---------- EDIT HELPERS ----------
   const edit = (fn) => { setSheet(fn); setDirty(true) }
   const setHead = (k) => (e) => edit((s) => ({ ...s, [k]: e.target.value }))
   const setCell = (i, k, v) => edit((s) => ({ ...s, rows: s.rows.map((r, n) => (n === i ? { ...r, [k]: v } : r)) }))
@@ -83,7 +84,7 @@ export default function DigitalDashboard() {
 
   // ---------- AUTO CALCULATIONS ----------
   const totals = useMemo(() => Object.fromEntries(SUM_KEYS.map((k) => [k, sheet.rows.reduce((a, r) => a + num(r[k]), 0)])), [sheet.rows])
-  // Item wise production summary: same part no + name-ku production qty total
+  // Item-wise production summary: sum production quantity for the same part number and name.
   const summary = useMemo(() => {
     const m = new Map()
     sheet.rows.forEach((r) => {
@@ -94,20 +95,20 @@ export default function DigitalDashboard() {
     return [...m.entries()].map(([k, q]) => ({ part_no: k.split('|')[0], part_name: k.split('|')[1], qty: q }))
   }, [sheet.rows])
   const autoBatches = sheet.rows.filter(used).length
-  const autoRunHrs = useMemo(() => {   // rows-oda From/To time-ah total panni hours-ku maathum (midnight cross panna kooda sari)
+  const autoRunHrs = useMemo(() => {
     let mins = 0, any = false
     sheet.rows.forEach((r) => { const a = toMin(r.time_from), b = toMin(r.time_to); if (a !== null && b !== null) { mins += (b - a + 1440) % 1440; any = true } })
     return any ? (mins / 60).toFixed(1) : ''
   }, [sheet.rows])
 
   // ---------- ACTIONS ----------
-  const confirmLoss = () => !dirty || window.confirm('Save pannaatha maatrangal irukku. Continue panna ellam poidum. Sari-ya?')
+  const confirmLoss = () => !dirty || window.confirm('Unsaved changes will be lost if you continue. Continue?')
 
   const payload = () => ({ log_date: sheet.log_date, shift: sheet.shift, operator_name: sheet.operator_name, doc_no: sheet.doc_no,
     rev_status: sheet.rev_status, rows: sheet.rows, footer: sheet.footer })
 
   const save = async () => {
-    if (!sheet.log_date) return setMsg({ kind: 'error', text: 'Date kudukkanum.' })
+    if (!sheet.log_date) return setMsg({ kind: 'error', text: 'Select a date.' })
     setBusy(true)
     try {
       const d = sheet.id ? await api(`/api/digital-log/${sheet.id}`, { method: 'PUT', json: payload() }) : await api('/api/digital-log', { json: payload() })
@@ -122,29 +123,29 @@ export default function DigitalDashboard() {
   }
   const fresh = () => { if (confirmLoss()) { setSheet(emptySheet()); setDirty(false); setMsg(null) } }
   const remove = async () => {
-    if (!sheet.id || !window.confirm('Intha log sheet-ah permanent-ah delete pannalama?')) return
+    if (!sheet.id || !window.confirm('Delete this log sheet permanently?')) return
     try { await api(`/api/digital-log/${sheet.id}`, { method: 'DELETE' }); setSheet(emptySheet()); setDirty(false); loadHistory(); setMsg({ kind: 'ok', text: 'Deleted.' }) }
     catch (e) { setMsg({ kind: 'error', text: e.message }) }
   }
-  // Camera detect panna batches-la irunthu antha date-ku rows fill pannum (time, drain curing, cold wash)
+  // Fill this date from batches detected and persisted by the camera workflow.
   const autofill = async () => {
     try {
       const d = await api(`/api/digital-log/suggest?log_date=${sheet.log_date}`)
-      if (!d.rows.length) return setMsg({ kind: 'info', text: `${sheet.log_date} date-ku detect aana batches illa.` })
+      if (!d.rows.length) return setMsg({ kind: 'info', text: `No detected batches were found for ${sheet.log_date}.` })
       const have = new Set(sheet.rows.map((r) => r.batch_ref).filter(Boolean))
       const added = d.rows.filter((r) => !have.has(r.batch_ref))
-      if (!added.length) return setMsg({ kind: 'info', text: 'Ella detected batches-um already sheet-la irukku.' })
+      if (!added.length) return setMsg({ kind: 'info', text: 'All detected batches are already in this sheet.' })
       edit((s) => { const keep = s.rows.filter(used); return { ...s, rows: [...keep, ...added.map((r) => ({ ...newRow(), ...r })), ...Array.from({ length: Math.max(0, 10 - keep.length - added.length) }, newRow)] } })
-      setMsg({ kind: 'ok', text: `${added.length} detected batch(es) add aachu. Part no, part name, qty ellam neengale fill pannunga.` })
+      setMsg({ kind: 'ok', text: `${added.length} detected batch(es) added. Complete the part number, part name and quantity fields.` })
     } catch (e) { setMsg({ kind: 'error', text: e.message }) }
   }
 
   // ---------- DIGITAL SIGNATURE ----------
-  // Saved + unchanged sheet-ku mattum sign pannalam. Date/time server-la stamp aagum (maatha mudiyaathu)
+  // Only a saved, unchanged sheet can be signed. Date and time are stamped by the server.
   const canSign = !!sheet.id && !dirty
   const sign = async (role) => {
     const name = (signNames[role] || '').trim()
-    if (!name) return setMsg({ kind: 'error', text: 'Sign panna peyar type pannunga.' })
+    if (!name) return setMsg({ kind: 'error', text: 'Enter the signer name.' })
     try {
       const d = await api(`/api/digital-log/${sheet.id}/sign`, { json: { role, name } })
       setSheet((s) => ({ ...s, signatures: d.signatures }))
@@ -153,7 +154,7 @@ export default function DigitalDashboard() {
     } catch (e) { setMsg({ kind: 'error', text: e.message }) }
   }
   const unsign = async (role) => {
-    if (!window.confirm('Intha signature-ah remove pannalama?')) return
+    if (!window.confirm('Remove this digital signature?')) return
     try {
       const d = await api(`/api/digital-log/${sheet.id}/sign/${role}`, { method: 'DELETE' })
       setSheet((s) => ({ ...s, signatures: d.signatures }))
@@ -169,7 +170,7 @@ export default function DigitalDashboard() {
         <PageHeader
           eyebrow="RCPL INDUSTRIAL MONITOR / PRODUCTION RECORDS"
           title="Digital Dashboard"
-          subtitle="Impregnation Process Log Sheet — paper sheet-ku badhila digital-ah ezhudhunga. Ellame editable."
+          subtitle="Digital impregnation process log sheet. All fields are editable."
         />
       </div>
 
@@ -187,7 +188,7 @@ export default function DigitalDashboard() {
         <div className="ml-auto flex flex-wrap gap-2 items-center">
           {dirty && <span className="text-xs font-semibold text-amber-700">● Unsaved changes</span>}
           <button className="btn btn-ghost" onClick={() => window.print()}>Print</button>
-          {sheet.id && !dirty ? <a className="btn btn-ghost" href={`/api/digital-log/${sheet.id}/excel`}>Download Excel</a> : <button className="btn btn-ghost" disabled title="Munnadi Save pannunga">Download Excel</button>}
+          {sheet.id && !dirty ? <a className="btn btn-ghost" href={`/api/digital-log/${sheet.id}/excel`}>Download Excel</a> : <button className="btn btn-ghost" disabled title="Save the sheet before downloading">Download Excel</button>}
           <button className="btn btn-danger" disabled={!sheet.id} onClick={remove}>Delete</button>
           <button className="btn btn-primary" disabled={busy} onClick={save}>{sheet.id ? 'Update sheet' : 'Save sheet'}</button>
         </div>
@@ -235,7 +236,7 @@ export default function DigitalDashboard() {
                 ))}
                 <td className="!p-1 print:hidden">
                   <div className="flex gap-1">
-                    <button className="btn btn-ghost !px-2 !py-1" title="Intha row-ah duplicate pannu" onClick={() => dupRow(i)}>⧉</button>
+                    <button className="btn btn-ghost !px-2 !py-1" title="Duplicate this row" onClick={() => dupRow(i)}>⧉</button>
                     <button className="btn btn-ghost !px-2 !py-1 text-red-600" title="Row delete" onClick={() => delRow(i)}>✕</button>
                   </div>
                 </td>
@@ -253,13 +254,13 @@ export default function DigitalDashboard() {
         <div className="p-2 border-t print:hidden"><button className="btn btn-ghost" onClick={addRow}>+ Add row</button></div>
       </div>
 
-      {/* ---------- ITEM WISE PRODUCTION SUMMARY + FOOTER ---------- */}
+      {/* ---------- ITEM-WISE PRODUCTION SUMMARY + FOOTER ---------- */}
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="card overflow-x-auto">
-          <div className="px-3 py-2 border-b"><b>Item wise production summary</b> <span className="text-xs text-slate-500">— auto calculate aagum</span></div>
+          <div className="px-3 py-2 border-b"><b>Item-wise production summary</b> <span className="text-xs text-slate-500">— calculated automatically</span></div>
           <table className="w-full"><thead><tr><th>Part no</th><th>Part name</th><th>Total qty (nos)</th></tr></thead>
             <tbody>
-              {summary.length === 0 && <tr><td colSpan="3" className="text-center text-slate-400 py-4">Table-la part name + production qty ezhudhina inga summary varum.</td></tr>}
+              {summary.length === 0 && <tr><td colSpan="3" className="text-center text-slate-400 py-4">Enter a part name and production quantity to generate a summary.</td></tr>}
               {summary.map((s) => <tr key={`${s.part_no}|${s.part_name}`}><td className="font-mono">{s.part_no || '—'}</td><td>{s.part_name || '—'}</td><td className="font-mono font-semibold">{s.qty}</td></tr>)}
             </tbody>
             {summary.length > 0 && <tfoot><tr className="bg-slate-50 font-semibold"><td colSpan="2" className="text-right">Grand total</td><td className="font-mono">{summary.reduce((a, s) => a + s.qty, 0)}</td></tr></tfoot>}
@@ -273,7 +274,7 @@ export default function DigitalDashboard() {
             <div><label className="label">Total running time (hrs)</label><input type="number" step="any" className="input w-full" placeholder={autoRunHrs} value={sheet.footer.running_time || ''} onChange={setFoot('running_time')} /></div>
             <div><label className="label">Total idle time (hrs)</label><input type="number" step="any" className="input w-full" value={sheet.footer.idle_time || ''} onChange={setFoot('idle_time')} /></div>
           </div>
-          <div className="text-xs text-slate-500">Total batch &amp; running time blank-ah vittaa table-la irunthu auto calculate aagum (grey-la kaattum). Neenga type panna adhu override aagum.</div>
+          <div className="text-xs text-slate-500">Blank total batch and running time fields are calculated from the table. Manually entered values override the calculated values.</div>
           <div className="grid sm:grid-cols-2 gap-3">
             {FOOT_TEXT.map(([k, l]) => <div key={k}><label className="label">{l}</label><input className="input w-full" value={sheet.footer[k] || ''} onChange={setFoot(k)} /></div>)}
           </div>
@@ -294,7 +295,7 @@ export default function DigitalDashboard() {
       <div className="card p-3">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <b>Digital signatures</b>
-          <span className="text-xs text-slate-500 print:hidden">Peyar type panni Sign click pannunga. Date &amp; time automatic-ah stamp aagum.</span>
+          <span className="text-xs text-slate-500 print:hidden">Enter a name, then select Sign. Date and time will be stamped automatically.</span>
         </div>
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {SIGNS.map(([k, l]) => {
@@ -314,7 +315,7 @@ export default function DigitalDashboard() {
                 </>) : (<>
                   <div className="hidden print:block text-slate-400 text-sm mt-2">Not signed</div>
                   <div className="print:hidden space-y-2 mt-1">
-                    <input className="input w-full" placeholder="Peyar type pannunga" value={signNames[k] || ''} disabled={!canSign}
+                    <input className="input w-full" placeholder="Enter signer name" value={signNames[k] || ''} disabled={!canSign}
                       onChange={(e) => setSignNames({ ...signNames, [k]: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && canSign && sign(k)} />
                     <button className="btn btn-primary w-full" disabled={!canSign || !(signNames[k] || '').trim()} onClick={() => sign(k)}>Sign</button>
                   </div>

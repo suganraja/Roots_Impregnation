@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, fmtDur, usePoll, ZONE_NAMES } from '../api.jsx'
+import { formatIST } from '../time.js'
 import { Banner, StatusBadge } from '../components/ui.jsx'
 import ReportTable from '../components/ReportTable.jsx'
 import { PageHeader } from '../components/common.jsx'
@@ -8,6 +9,12 @@ import './Batches.css'
 
 export default function Batches() {
   const [f, setF] = useState({ q: '', status: '', zone: '', date_from: '', date_to: '' })
+  const [globalBatches, globalBatchesError] = usePoll(
+    signal => api('/api/global-live/runtime/batches', { signal }),
+    5000,
+    [],
+    'batches:global-live',
+  )
   const [open, setOpen] = useState(null)
   const [reportBatchId, setReportBatchId] = useState(null)
   const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString()
@@ -59,6 +66,38 @@ export default function Batches() {
             <strong className="bm-stat-value">{rep ? rows.length : '—'}</strong>
             <span className="bm-stat-note">Basket and tank visits</span>
           </article>
+        </div>
+      </section>
+      {globalBatchesError && <Banner kind="error">Global LIVE batch API: {globalBatchesError}</Banner>}
+      <section className="bm-overview">
+        <div className="bm-overview-heading">
+          <div>
+            <span className="bm-eyebrow">GLOBAL LIVE</span>
+            <h2>Two-basket batch tracking</h2>
+          </div>
+        </div>
+        <div className="overflow-x-auto px-3 pb-3">
+          <table className="bm-batch-table">
+            <thead><tr><th>Batch ID</th><th>Status</th><th>Confirmed baskets</th><th>Slot 1</th><th>Slot 2</th></tr></thead>
+            <tbody>
+              {(Array.isArray(globalBatches) ? globalBatches : []).map(batch => {
+                const slot1 = batch.baskets?.find(item => item.slot === 1)
+                const slot2 = batch.baskets?.find(item => item.slot === 2)
+                return (
+                  <tr key={batch.batch_id}>
+                    <td className="font-mono text-xs">{batch.batch_id}</td>
+                    <td><StatusBadge status={batch.status} /></td>
+                    <td>{batch.basket_count} / 2</td>
+                    <td>{slot1?.basket_id || 'Waiting for basket'}</td>
+                    <td>{slot2?.basket_id || 'Waiting for basket'}</td>
+                  </tr>
+                )
+              })}
+              {(!Array.isArray(globalBatches) || globalBatches.length === 0) && (
+                <tr><td colSpan="5" className="py-5 text-center text-sm text-slate-400">No persisted Global LIVE batches.</td></tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </section>
       <div className="bm-filter-panel bm-filter-grid">
@@ -136,10 +175,10 @@ function Detail({ id, onClose }) {
             <div><span className="label">First detected</span>{b.first_detected_at || "?"}</div>
             <div><span className="label">Total duration</span><b className="font-mono">{fmtDur(b.total_duration_s)}</b></div>
             <div><span className="label">Last Processed Tank</span><b>{b.last_processed_zone_name || b.last_processed_zone || "?"}</b></div>
-            <div><span className="label">Reached Final Tank (Z4)</span><b>{b.reached_final_tank ? "Yes" : "No"}</b></div>
+            <div><span className="label">Entered configured process zone</span><b>{b.reached_final_tank ? "Yes" : "No"}</b></div>
           </div>
           <table className="bm-journey-table"><thead><tr><th>Zone name</th><th>Entry time</th><th>Exit time</th><th>Actual time</th></tr></thead><tbody>
-            {b.visits.map((v) => <tr key={`${v.zone_id}-${v.visit_no}`}><td>{v.zone_name}{v.visit_no > 1 && ` (visit ${v.visit_no})`}</td><td>{v.entry_at || '—'}</td><td>{v.exit_at || '—'}</td><td className="font-mono">{fmtDur(v.actual_s)}</td></tr>)}
+            {b.visits.map((v) => <tr key={`${v.zone_id}-${v.visit_no}`}><td>{v.zone_name}{v.visit_no > 1 && ` (visit ${v.visit_no})`}</td><td>{v.entry_at ? formatIST(v.entry_at) : '—'}</td><td>{v.exit_at ? formatIST(v.exit_at) : 'In progress'}</td><td className="font-mono">{fmtDur(v.actual_s)}</td></tr>)}
           </tbody></table>
           <div><div className="font-semibold mb-1">Event history</div>
             <ul className="border rounded-md divide-y text-sm">{b.events.map((e) => <li key={e.id} className="px-3 py-1.5"><span className="font-mono text-xs text-slate-500">{e.at}</span> <b>{e.type}</b>{e.zone_id && ` · ${ZONE_NAMES[e.zone_id] || e.zone_id}`} <span className="text-slate-500">— {e.detail}</span></li>)}</ul></div>
@@ -292,7 +331,7 @@ function BatchReportViewer({ batchId, onClose }) {
                       <div><span>Process Start</span><strong>{basket.start_at || "?"}</strong></div>
                       <div><span>Process End</span><strong>{basket.end_at || "?"}</strong></div>
                       <div><span>Last Processed Tank</span><strong>{basket.last_processed_tank || basket.last_processed_zone_name || "?"}</strong></div>
-                      <div><span>Reached Final Tank (Z4)</span><strong>{basket.reached_final_tank ? "Yes" : "No"}</strong></div>
+                      <div><span>Entered configured process zone</span><strong>{basket.reached_final_tank ? "Yes" : "No"}</strong></div>
                     </div>
                     <div className="bm-batch-report-table-wrap">
                       <table>
@@ -313,8 +352,8 @@ function BatchReportViewer({ batchId, onClose }) {
                               <td>{visit.zone_id || "?"}</td>
                               <td>{visit.zone_name || "?"}</td>
                               <td>{visit.visit_no ?? "?"}</td>
-                              <td>{visit.entry_at || "?"}</td>
-                              <td>{visit.exit_at || "?"}</td>
+                              <td>{visit.entry_at ? formatIST(visit.entry_at) : "—"}</td>
+                              <td>{visit.exit_at ? formatIST(visit.exit_at) : "In progress"}</td>
                               <td>{visit.actual_s == null ? "?" : `${visit.actual_s} sec`}</td>
                               <td>{visit.running ? "In Progress" : visit.exit_at ? "Completed" : "Recorded"}</td>
                             </tr>
@@ -340,7 +379,7 @@ function BatchReportViewer({ batchId, onClose }) {
                     </p>
                     <span>
                       Last tank: {basket.last_processed_tank || basket.last_processed_zone_name || "?"}
-                      {" ? "}Reached Z4: {basket.reached_final_tank ? "Yes" : "No"}
+                      {" ? "}Entered process zone: {basket.reached_final_tank ? "Yes" : "No"}
                     </span>
                   </div>
                 ))}
@@ -355,7 +394,7 @@ function BatchReportViewer({ batchId, onClose }) {
                       <ul>
                         {basket.events.map((event, index) => (
                           <li key={`${basket.basket_id}-event-${event.id ?? index}`}>
-                            <span>{event.at || event.occurred_at || "?"}</span>
+                            <span>{event.at || event.occurred_at ? formatIST(event.at || event.occurred_at) : "—"}</span>
                             <b>{event.type || event.event_type || "Event"}</b>
                             <span>{event.zone_id || ""}</span>
                             <span>{event.detail || ""}</span>

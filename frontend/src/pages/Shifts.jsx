@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, useAuth } from '../api.jsx'
 import { Banner, Stat } from '../components/ui.jsx'
 import { Empty, Loading, PageHeader, Pill, fmtSec, useToast } from '../components/common.jsx'
+import { formatIST, getISTDateInputValue } from '../time.js'
 
 const blank = { name: '', start_time: '', end_time: '', is_active: true }
 
@@ -13,7 +14,7 @@ export default function Shifts() {
   const [shifts, setShifts] = useState(null)
   const [form, setForm] = useState(blank)
   const [editId, setEditId] = useState(null)
-  const [day, setDay] = useState(new Date().toISOString().slice(0, 10))
+  const [day, setDay] = useState(getISTDateInputValue())
   const [summary, setSummary] = useState(null)
   const [handovers, setHandovers] = useState([])
   const [ho, setHo] = useState({ shift_id: '', handover_date: day, notes: '' })
@@ -60,7 +61,7 @@ export default function Shifts() {
               <tr key={s.id}><td className="font-medium">{s.name}</td><td>{s.start_time}</td>
                 <td>{s.end_time}{s.crosses_midnight && <span className="ml-1 text-xs text-slate-400">(next day)</span>}</td>
                 <td><Pill cls={s.is_active ? 'bg-green-100 text-green-800' : 'bg-slate-200 text-slate-600'}>{s.is_active ? 'ACTIVE' : 'INACTIVE'}</Pill></td>
-                <td className="text-xs text-slate-500">{s.updated_at?.slice(0, 16).replace('T', ' ')}</td>
+                <td className="text-xs text-slate-500">{formatIST(s.updated_at)}</td>
                 {canEdit && <td><button type="button" className="btn btn-ghost !py-1" onClick={() => edit(s)}>Edit</button></td>}</tr>))}</tbody></table>)}
       </section>
 
@@ -91,7 +92,7 @@ export default function Shifts() {
               <div key={x.shift.id} className="rounded-lg border p-3">
                 <div className="font-semibold">{x.shift.name} <span className="text-xs font-normal text-slate-400">{x.shift.start_time}-{x.shift.end_time}</span></div>
                 <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <Stat label="Incomplete" value={x.incomplete ?? 0} accent="#ea580c" /><Stat label="Reached Z4" value={x.reached_final_tank ?? 0} accent="#2563eb" />
+                  <Stat label="Incomplete" value={x.incomplete ?? 0} accent="#ea580c" /><Stat label="Entered process zone" value={x.reached_final_tank ?? 0} accent="#2563eb" />
                 </div>
                 <div className="mt-2 text-xs text-slate-500">Avg duration {fmtSec(x.avg_duration_s)} - {x.batches} batch(es)</div>
               </div>))}

@@ -1,11 +1,11 @@
 import { api, fmtDur, usePoll, ZONE_NAMES } from '../api.jsx'
+import { formatIST, parseTimestamp } from '../time.js'
 import { Banner, Stat, StatusBadge, ZoneChip } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
 
 function toTime(value) {
   if (!value) return null
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
+  return parseTimestamp(value)
 }
 
 function elapsedBetween(start, end) {
@@ -19,9 +19,18 @@ function elapsedBetween(start, end) {
 function buildBasketJourneys(rows) {
   const grouped = new Map()
   for (const row of rows) {
-    if (!row?.basket_id || !row?.entry_at) continue
-    if (!grouped.has(row.basket_id)) grouped.set(row.basket_id, [])
-    grouped.get(row.basket_id).push(row)
+    const basketId = row['Basket ID'] || row.basket_id
+    const entryAt = row.Entry || row.entry_at
+    if (!basketId || !entryAt) continue
+    if (!grouped.has(basketId)) grouped.set(basketId, [])
+    grouped.get(basketId).push({
+      ...row,
+      basket_id: basketId,
+      batch_id: row['Batch ID'] || row.batch_id,
+      zone_name: row['Zone Name'] || row.zone_name,
+      entry_at: entryAt,
+      exit_at: row.Exit || row.exit_at,
+    })
   }
 
   const journeys = []
@@ -51,16 +60,51 @@ function buildBasketJourneys(rows) {
 }
 
 export default function ProcessMonitoring() {
-  const [stats, statsError] = usePoll(signal => api('/api/stats', { signal }), 5000, [], 'process:stats')
-  const [report, reportError] = usePoll(signal => api('/api/report?limit=100', { signal }), 5000, [], 'process:report')
+  const [globalStatus, globalStatusError] = usePoll(
+    signal => api('/api/global-live/runtime/process/status', { signal }),
+    5000,
+    [],
+    'process:global-status',
+  )
+  const [globalBaskets, globalBasketsError] = usePoll(
+    signal => api('/api/global-live/runtime/baskets', { signal }),
+    5000,
+    [],
+    'process:global-baskets',
+  )
+  const [globalBatches, globalBatchesError] = usePoll(
+    signal => api('/api/global-live/runtime/batches', { signal }),
+    5000,
+    [],
+    'process:global-batches',
+  )
+  const [globalTimeline, globalTimelineError] = usePoll(
+    signal => api('/api/global-live/runtime/process/timeline?limit=300', { signal }),
+    5000,
+    [],
+    'process:global-timeline',
+  )
+  const [globalCameras, globalCamerasError] = usePoll(
+    signal => api('/api/global-live/cameras', { signal }),
+    30000,
+    [],
+    'process:global-cameras',
+  )
+  const [report, reportError] = usePoll(
+    signal => api('/api/global-live/runtime/reports', { signal }),
+    15000,
+    [],
+    'process:global-report',
+  )
   const [sessionData, sessionError] = usePoll(signal => api('/api/sessions', { signal }), 5000, [], 'process:sessions')
-  const [zoneData, zoneError] = usePoll(signal => api('/api/cameras/CAM-01/zones', { signal }), 30000, [], 'process:zones:CAM-01')
 
   const sessions = Array.isArray(sessionData) ? sessionData : (sessionData?.sessions || [])
   const rows = report?.rows || []
-  const zones = zoneData?.zones || []
-
-  const activeVisits = rows.filter((row) => row.running)
+  const cameras = Array.isArray(globalCameras) ? globalCameras : []
+  const zones = cameras.flatMap(camera => (camera.zones || []).filter(zone => zone.assigned))
+  const stats = globalStatus
+  const activeBaskets = (Array.isArray(globalBaskets) ? globalBaskets : [])
+    .filter(basket => basket.status === 'ACTIVE')
   const journeys = buildBasketJourneys(rows)
 
   return (
@@ -71,30 +115,40 @@ export default function ProcessMonitoring() {
         subtitle="Live view of recorded basket movements, tank-wise timing and process activity."
       />
 
-      {statsError && <Banner kind="error">Statistics API: {statsError}</Banner>}
-      {reportError && <Banner kind="error">Process report API: {reportError}</Banner>}
+      {globalStatusError && <Banner kind="error">Global process status API: {globalStatusError}</Banner>}
+      {globalBasketsError && <Banner kind="error">Global basket API: {globalBasketsError}</Banner>}
+      {globalBatchesError && <Banner kind="error">Global batch API: {globalBatchesError}</Banner>}
+      {globalTimelineError && <Banner kind="error">Global process timeline API: {globalTimelineError}</Banner>}
+      {globalCamerasError && <Banner kind="error">Camera zone API: {globalCamerasError}</Banner>}
+      {reportError && <Banner kind="error">Global process report API: {reportError}</Banner>}
       {sessionError && <Banner kind="error">Session API: {sessionError}</Banner>}
-      {zoneError && <Banner kind="error">Zone configuration API: {zoneError}</Banner>}
 
       <section>
         <h2 className="mb-3 font-semibold text-slate-800">Production Summary</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <Stat label="Active" value={stats?.active ?? '—'} accent="#2563eb" />
-          <Stat label="Completed" value={stats?.completed ?? '—'} accent="#16a34a" />
-          <Stat label="Incomplete" value={stats?.incomplete ?? '—'} accent="#d97706" />
+          <Stat label="Active batches" value={stats?.active_batches_count ?? '—'} accent="#2563eb" />
+          <Stat label="Active baskets" value={stats?.active_baskets_count ?? '—'} accent="#16a34a" />
+          <Stat label="Completed baskets" value={stats?.completed_baskets_count ?? '—'} accent="#d97706" />
         </div>
       </section>
 
       <section className="card p-4">
         <h2 className="mb-3 font-semibold text-slate-800">Tank-wise basket count</h2>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {['Z1', 'Z2', 'Z3', 'Z4'].map((zone) => (
-            <div key={zone} className="rounded-lg border border-slate-200 p-3">
-              <ZoneChip id={zone} />
-              <div className="mt-2 text-2xl font-bold">{stats?.by_zone?.[zone] ?? '—'}</div>
-              <div className="text-xs text-slate-500">Recorded basket count</div>
+          {['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'].map((zoneId) => {
+            const zone = (stats?.occupancy || []).find(item => item.zone_id === zoneId)
+            return (
+            <div key={zoneId} className="min-h-[112px] rounded-lg border border-slate-200 p-3">
+              <ZoneChip id={zoneId} />
+              <div className="mt-2 text-2xl font-bold">
+                {zone ? `${zone.occupancy} / ${zone.capacity_configured ? zone.capacity : '—'}` : '—'}
+              </div>
+              <div className="text-xs text-slate-500">
+                {zone?.basket_ids?.length ? `Baskets: ${zone.basket_ids.join(', ')}` : 'No baskets currently present'}
+              </div>
             </div>
-          ))}
+            )
+          })}
         </div>
       </section>
 
@@ -102,7 +156,7 @@ export default function ProcessMonitoring() {
         <div className="border-b px-4 py-3">
           <h2 className="font-semibold">Live Basket Tracking</h2>
           <p className="mt-1 text-xs text-slate-500">
-            Baskets whose latest recorded tank visit is still running. Values come from the existing process report API.
+            Persisted active baskets from the Global LIVE process service.
           </p>
         </div>
         <table className="w-full">
@@ -110,17 +164,17 @@ export default function ProcessMonitoring() {
             <tr><th>Batch ID</th><th>Basket ID</th><th>Current tank</th><th>Tank time</th><th>Total duration</th><th>Status</th></tr>
           </thead>
           <tbody>
-            {activeVisits.map((row, index) => (
-              <tr key={`${row.basket_id}-${row.zone_id}-${row.visit_no}-${index}`}>
-                <td className="font-mono text-xs">{row.batch_id || '—'}</td>
-                <td className="font-mono text-xs">{row.basket_id || '—'}</td>
-                <td>{row.zone_id ? (ZONE_NAMES[row.zone_id] || row.zone_name || row.zone_id) : '—'}</td>
-                <td className="font-mono">{fmtDur(row.actual_s)}</td>
-                <td className="font-mono">{fmtDur(row.total_s)}</td>
-                <td><StatusBadge status={row.status || 'ACTIVE'} /></td>
+            {activeBaskets.map((basket) => (
+              <tr key={basket.basket_id}>
+                <td className="font-mono text-xs">{basket.batch_id || '—'}</td>
+                <td className="font-mono text-xs">{basket.basket_id || '—'}</td>
+                <td>{basket.current_zone ? (ZONE_NAMES[basket.current_zone] || basket.current_zone) : 'Between zones'}</td>
+                <td className="font-mono">Open visit · duration on exit</td>
+                <td className="font-mono">{fmtDur(basket.total_duration_s)}</td>
+                <td><StatusBadge status={basket.status || 'ACTIVE'} /></td>
               </tr>
             ))}
-            {activeVisits.length === 0 && (
+            {activeBaskets.length === 0 && (
               <tr><td colSpan="6" className="py-5 text-center text-sm text-slate-400">No currently running tank visits returned by the API.</td></tr>
             )}
           </tbody>
@@ -131,7 +185,7 @@ export default function ProcessMonitoring() {
         <div className="border-b px-4 py-3">
           <h2 className="font-semibold">Configured Process Sequence</h2>
           <p className="mt-1 text-xs text-slate-500">
-            Existing CAM-01 zones, displayed read-only. No zone configuration is changed here.
+            Saved assigned zones from all five cameras, displayed read-only. No zone configuration is changed here.
           </p>
         </div>
         <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -179,6 +233,35 @@ export default function ProcessMonitoring() {
 
       <section className="card overflow-x-auto">
         <div className="border-b px-4 py-3">
+          <h2 className="font-semibold">Global Basket Process Timeline</h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Persisted Global LIVE events. Open tank visits are never assigned an invented exit or duration.
+          </p>
+        </div>
+        <table className="w-full">
+          <thead>
+            <tr><th>Time</th><th>Batch ID</th><th>Basket ID</th><th>Event</th><th>Camera</th><th>Zone</th></tr>
+          </thead>
+          <tbody>
+            {(Array.isArray(globalTimeline) ? globalTimeline : []).map((event, index) => (
+              <tr key={`${event.basket_id}-${event.event_type}-${event.occurred_at}-${index}`}>
+                <td className="font-mono text-xs">{formatIST(event.occurred_at)}</td>
+                <td className="font-mono text-xs">{event.batch_id || '—'}</td>
+                <td className="font-mono text-xs">{event.basket_id || '—'}</td>
+                <td>{event.event_type || '—'}</td>
+                <td>{event.camera_id || '—'}</td>
+                <td>{event.zone_id ? (ZONE_NAMES[event.zone_id] || event.zone_id) : '—'}</td>
+              </tr>
+            ))}
+            {!Array.isArray(globalTimeline) || globalTimeline.length === 0 ? (
+              <tr><td colSpan="6" className="py-5 text-center text-sm text-slate-400">No persisted Global LIVE process events.</td></tr>
+            ) : null}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="card overflow-x-auto">
+        <div className="border-b px-4 py-3">
           <h2 className="font-semibold">Analysis Sessions</h2>
           <p className="mt-1 text-xs text-slate-500">Session state from the backend. Stopped sessions are not treated as live.</p>
         </div>
@@ -218,14 +301,14 @@ export default function ProcessMonitoring() {
           </thead>
           <tbody>
             {rows.map((row, index) => (
-              <tr key={`${row.basket_id}-${row.zone_id}-${row.visit_no}-${index}`}>
-                <td className="font-mono text-xs">{row.batch_id || '—'}</td>
-                <td className="font-mono text-xs">{row.basket_id || '—'}</td>
-                <td>{row.zone_id ? (ZONE_NAMES[row.zone_id] || row.zone_name || row.zone_id) : '—'}</td>
-                <td className="font-mono text-xs">{row.entry_at || '—'}</td>
-                <td className="font-mono text-xs">{row.exit_at || (row.running ? 'In tank' : '—')}</td>
-                <td className="font-mono">{fmtDur(row.actual_s)}</td>
-                <td><StatusBadge status={row.status || 'UNKNOWN'} /></td>
+              <tr key={`${row['Basket ID'] || row.basket_id}-${row['Zone Name'] || row.zone_id}-${index}`}>
+                <td className="font-mono text-xs">{row['Batch ID'] || row.batch_id || '—'}</td>
+                <td className="font-mono text-xs">{row['Basket ID'] || row.basket_id || '—'}</td>
+                <td>{row['Zone Name'] || row.zone_name || (row.zone_id ? ZONE_NAMES[row.zone_id] || row.zone_id : '—')}</td>
+                <td className="font-mono text-xs">{row.Entry || row.entry_at ? formatIST(row.Entry || row.entry_at) : '—'}</td>
+                <td className="font-mono text-xs">{row.Exit || row.exit_at ? formatIST(row.Exit || row.exit_at) : 'In progress'}</td>
+                <td className="font-mono">{row.Actual != null ? fmtDur(row.Actual) : fmtDur(row.actual_s)}</td>
+                <td><StatusBadge status={row.Status || row.status || 'UNKNOWN'} /></td>
               </tr>
             ))}
             {rows.length === 0 && (

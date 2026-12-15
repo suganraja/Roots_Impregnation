@@ -9,7 +9,7 @@ from ..reports.rows import tracking_text
 from ..zones.store import ZONE_TEMPLATES
 
 LEGACY_PROCESS_ZONE_IDS = ("Z1", "Z2", "Z3", "Z4")
-LEGACY_ZONE_NAME_OVERRIDES = {"Z4": "Cold Water Tank"}
+LEGACY_ZONE_NAME_OVERRIDES = {}
 
 
 def _iso(d):
@@ -107,17 +107,52 @@ def filtered(s: Session, date_from: date | None = None, date_to: date | None = N
 
 
 def stats(s: Session, now: datetime | None = None) -> dict:
-    batches = s.scalars(select(Batch)).all()
-    total = len(batches)
-    # Unfinished baskets remain ACTIVE until the final tank exit is recorded.
-    statuses = {b.id: _effective_status(b) for b in batches}
-    active = [b for b in batches if statuses[b.id] == "ACTIVE" and b.process_end_at is None]
-    done = [b for b in batches if statuses[b.id] == "COMPLETED"]
-    durs = [b.total_duration_s for b in batches if b.total_duration_s is not None and statuses[b.id] == "COMPLETED"]
+    total = s.scalar(select(func.count()).select_from(Batch)) or 0
+    active = s.scalar(
+        select(func.count()).select_from(Batch).where(
+            Batch.process_end_at.is_(None),
+            Batch.status != "NEEDS_REVIEW",
+        )
+    ) or 0
+    completed = s.scalar(
+        select(func.count()).select_from(Batch).where(
+            Batch.status == "COMPLETED",
+            Batch.process_end_at.is_not(None),
+        )
+    ) or 0
+    incomplete = s.scalar(
+        select(func.count()).select_from(Batch).where(
+            Batch.status == "INCOMPLETE",
+        )
+    ) or 0
+    avg_duration = s.scalar(
+        select(func.avg(Batch.total_duration_s)).where(
+            Batch.status == "COMPLETED",
+            Batch.total_duration_s.is_not(None),
+        )
+    )
+    active_rows = s.execute(
+        select(Batch.current_zone).where(
+            Batch.process_end_at.is_(None),
+            Batch.status != "NEEDS_REVIEW",
+            Batch.current_zone.is_not(None),
+        )
+    ).all()
     by_zone = {t["zone_id"]: 0 for t in ZONE_TEMPLATES}
-    for b in active:
-        if b.current_zone:
-            by_zone[b.current_zone] = by_zone.get(b.current_zone, 0) + 1
-    return dict(total=total, batches=len({b.group_id for b in batches if b.group_id}), active=len(active), completed=len(done),
-                incomplete=sum(1 for b in batches if statuses[b.id] == "INCOMPLETE"),
-                avg_duration_s=(sum(durs) / len(durs)) if durs else None, by_zone=by_zone)
+    for (zone_id,) in active_rows:
+        if zone_id in by_zone:
+            by_zone[zone_id] += 1
+    batch_count = s.scalar(
+        select(func.count(func.distinct(Batch.group_id))).where(
+            Batch.group_id.is_not(None),
+        )
+    ) or 0
+    return dict(
+        total=total,
+        batches=batch_count,
+        active=active,
+        completed=completed,
+        incomplete=incomplete,
+        avg_duration_s=avg_duration,
+        by_zone=by_zone,
+    )

@@ -4,6 +4,7 @@ import Params, { useParams } from '../components/Params.jsx'
 import SessionViewer from '../components/SessionViewer.jsx'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
+import { formatIST } from '../time.js'
 import './VideoAnalysis.css'
 
 const MAX = 2 * 1024 ** 3
@@ -343,7 +344,7 @@ export default function VideoAnalysis() {
                   <div className="va-history-file-icon">REC</div>
                   <div className="va-history-details">
                     <strong>{item.source || item.camera_id || 'Analysis session'}</strong>
-                    <span>{item.started_at ? new Date(item.started_at).toLocaleString() : 'Start time unavailable'}</span>
+                    <span>{formatIST(item.started_at)}</span>
                     <small>Session ID: {item.id}</small>
                   </div>
                 </div>

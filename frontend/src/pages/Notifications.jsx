@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api, usePoll } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { Empty, Loading, PageHeader, Pill, SEVERITY_CLASS, qs, useToast } from '../components/common.jsx'
+import { formatIST } from '../time.js'
 
 export default function Notifications() {
   const [toast, show] = useToast()
@@ -33,8 +34,8 @@ export default function Notifications() {
     <div className="space-y-5">
       {toast}
       <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / NOTIFICATIONS" title="Notification Center"
-        subtitle="Created from real anomalies, review items and system events. Read status is kept per user.">
-        <button type="button" className="btn btn-ghost" onClick={markAll} disabled={!data?.unread_count}>Mark all as read</button>
+        subtitle="Created from real anomalies, review items and system events. Read and acknowledgment status is kept per user; this does not resolve a factory incident.">
+        <button type="button" className="btn btn-ghost" onClick={markAll} disabled={!data?.unread_count}>Acknowledge all for this user</button>
       </PageHeader>
       {error && <Banner kind="error">{error}</Banner>}
 
@@ -55,8 +56,8 @@ export default function Notifications() {
               <Pill cls={SEVERITY_CLASS[n.severity]}>{n.severity}</Pill>
               <div className="min-w-0 flex-1"><div className="font-medium">{n.title}</div>
                 {n.message && <div className="text-sm text-slate-600">{n.message}</div>}
-                <div className="mt-1 text-xs text-slate-400">{n.category} - {n.created_at}{n.link && <> - <Link className="text-blue-600 underline" to={n.link}>Open</Link></>}</div></div>
-              {!n.read && <button type="button" className="btn btn-ghost !py-1" onClick={() => markRead(n.id)}>Mark read</button>}
+                <div className="mt-1 text-xs text-slate-400">{n.category} - {formatIST(n.created_at)}{n.link && <> - <Link className="text-blue-600 underline" to={n.link}>Open</Link></>}</div></div>
+              {!n.read && <button type="button" className="btn btn-ghost !py-1" onClick={() => markRead(n.id)}>Acknowledge</button>}
             </li>))}</ul>)}
       </section>
 

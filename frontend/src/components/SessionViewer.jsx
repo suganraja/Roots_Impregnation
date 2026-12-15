@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api, fmtDur, useLive } from '../api.jsx'
+import { formatIST } from '../time.js'
 import './SessionViewer.css'
 import { Banner } from './ui.jsx'
 import ReportTable from './ReportTable.jsx'
@@ -7,9 +8,7 @@ import ReportTable from './ReportTable.jsx'
 const FINAL_STATES = ['COMPLETED', 'STOPPED', 'FAILED']
 
 function displayTime(value) {
-  if (!value) return '—'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  return formatIST(value)
 }
 
 export default function SessionViewer({ session, onChange }) {

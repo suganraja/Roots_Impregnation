@@ -23,6 +23,7 @@ from ..database.global_live_models import (
 from ..database.session import session_scope
 from ..services.global_live_coordinator import global_live_coordinator
 from ..services.global_live_runtime import CAMERA_IDS, global_live_runtime
+from ..core.time_utils import utc_now, ist_iso
 from ..zones.store import ZONE_DEFINITIONS
 
 router = APIRouter(
@@ -210,7 +211,7 @@ def _global_live_report_data(
 
         return {
             "columns": GLOBAL_LIVE_REPORT_COLUMNS,
-            "rows": _report_rows(baskets, visits_by_basket, datetime.utcnow()),
+            "rows": _report_rows(baskets, visits_by_basket, utc_now()),
         }
 
 
@@ -267,7 +268,7 @@ def _basket_payload(
         if last_process_visit and _visit_duration(last_process_visit) is not None
         else None
     )
-    now = datetime.utcnow()
+    now = utc_now()
     return {
         "basket_id": basket.basket_id,
         "batch_id": basket.batch_id,
@@ -539,11 +540,12 @@ def _zone_occupancy(db) -> list[dict]:
         row.zone_id: int(row.capacity)
         for row in db.scalars(select(GlobalZoneCapacity))
     }
+    fixed_capacities = {"Z1": 2, "Z2": 1, "Z3": 1}
     return [{
         "zone_id": zone_id,
         "name": definition["name"],
-        "capacity": capacities.get(zone_id),
-        "capacity_configured": zone_id in capacities,
+        "capacity": fixed_capacities.get(zone_id, capacities.get(zone_id)),
+        "capacity_configured": zone_id in fixed_capacities or zone_id in capacities,
         "occupancy": len(occupied[zone_id]),
         "basket_ids": occupied[zone_id],
     } for zone_id, definition in ZONE_DEFINITIONS.items()]
@@ -553,7 +555,7 @@ def _zone_occupancy(db) -> list[dict]:
 def process_status(user=Depends(get_current_user)):
     with session_scope() as db:
         rows = list(db.scalars(select(GlobalBasket).order_by(GlobalBasket.first_seen_at)))
-        now = datetime.utcnow()
+        now = utc_now()
         active_baskets = [row for row in rows if row.status == "ACTIVE"]
         completed_baskets = [
             row for row in rows
@@ -716,7 +718,11 @@ def export_global_live_report(
     writer = csv.writer(output)
     writer.writerow(report["columns"])
     writer.writerows(
-        [row.get(column) for column in report["columns"]]
+        [
+            ist_iso(row.get(column)) if column in {"Entry", "Exit"} and row.get(column) else
+            row.get(column)
+            for column in report["columns"]
+        ]
         for row in report["rows"]
     )
     return Response(

@@ -182,7 +182,7 @@ def export_pdf(date_from: date | None = None, date_to: date | None = None, shift
     story = [Paragraph(f"{d['plant']} - Production Report", st["Title"]),
              Paragraph(f"Period {d['date_from']} to {d['date_to']}" + (f" | Shift {d['shift']}" if d["shift"] else ""), st["Normal"]),
              Spacer(1, 10),
-             table(["Baskets", "Batches", "Completed", "Incomplete", "Active", "Reached Z4", "Avg duration"],
+             table(["Baskets", "Batches", "Completed", "Incomplete", "Active", "Entered process zone", "Avg duration"],
                    [[t["baskets"], t["batches"], t["completed"], t["incomplete"], t["active"], t["reached_final_tank"], _fmt(t["avg_duration_s"])]]),
              Spacer(1, 10), Paragraph("Production trend", st["Heading3"]),
              table(["Period", "Baskets", "Completed"],

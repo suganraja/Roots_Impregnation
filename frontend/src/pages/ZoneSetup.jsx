@@ -138,7 +138,7 @@ export default function ZoneSetup() {
   const loadFrame = useCallback(async (cid) => {
     setFrame({ imageUrl: null, encW: 0, encH: 0, origW: 0, origH: 0, status: 'loading', error: null })
     try {
-      const r = await api(`/api/cameras/${cid}/snapshot?_=${Date.now()}`, {
+      const r = await api(`/api/global-live/cameras/${cid}/frame?_=${Date.now()}`, {
         timeoutMs: CAMERA_REQUEST_TIMEOUT_MS,
       })
       const blob = await r.blob()
@@ -611,7 +611,12 @@ export default function ZoneSetup() {
                 <span className="rd-heading-icon"><Layers3 size={19} /></span>
                 <div>
                   <span className="rd-eyebrow">SELECTED CAMERA</span>
-                  <h2>Assigned zones · {selectedCameraId || '—'}</h2>
+                  <h2>
+                    Assigned zones · {selectedCameraId || '—'}
+                    {cam.zones?.length
+                      ? ` · ${cam.zones.map(zone => `${zone.zone_id} ${zone.name}`).join(', ')}`
+                      : ' · No assigned zones'}
+                  </h2>
                 </div>
               </div>
               <span className="zone-count-chip">{cam.zones?.length || 0} ZONES</span>

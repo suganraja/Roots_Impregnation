@@ -3,6 +3,7 @@ import { Maximize2, Minimize2 } from 'lucide-react'
 import { api, CAMERA_REQUEST_TIMEOUT_MS } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
+import { formatISTTime } from '../time.js'
 import './CameraManagement.css'
 
 export default function CameraManagement() {
@@ -212,7 +213,7 @@ export default function CameraManagement() {
         [id]: {
           kind: 'ok',
           text: `Connection verified — ${result.width} × ${result.height}`,
-          checkedAt: new Date().toLocaleTimeString()
+          checkedAt: formatISTTime(new Date())
         }
       }))
     } catch (e) {
