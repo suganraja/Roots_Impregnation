@@ -17,16 +17,16 @@
 
 ## 📌 Project Overview
 
-**RCPL Impregnation Monitor** is an AI-powered industrial monitoring and basket tracking application designed to monitor loaded baskets throughout a four-stage impregnation process.
+**RCPL Impregnation Monitor** includes the legacy four-zone Video Analysis workflow and the separate seven-zone Global LIVE factory workflow.
 
-The system integrates CCTV video streams, a custom-trained YOLO object detection model, ByteTrack object tracking, and a real-time process monitoring engine.
+The system integrates CCTV video streams, a custom-trained YOLO object detection model, ByteTrack object tracking, and real-time process monitoring. The legacy Video Analysis and Global LIVE workflows have separate zone routes.
 
-It automatically detects loaded baskets, tracks their movement between four industrial zones, calculates process durations, records zone visits, and maintains a complete event history for every basket.
+It detects loaded baskets, tracks zone visits, calculates process durations, and maintains basket event history under the rules of the selected workflow.
 
 ### 🎯 Key Objectives
 
 - Automate industrial basket monitoring using AI.
-- Track every loaded basket across four process tanks.
+- Track baskets through the legacy four-zone video route or the seven-zone Global LIVE factory route.
 - Maintain individual batch records and process timers.
 - Reduce manual monitoring and tracking errors.
 - Detect abnormal movements and process deviations.
@@ -42,7 +42,8 @@ It automatically detects loaded baskets, tracks their movement between four indu
 | 🤖 AI Detection | Custom YOLO model, object detection, confidence filtering |
 | 🎥 Live Monitoring | CCTV / RTSP streams, live annotated video |
 | 📦 Basket Tracking | ByteTrack, individual basket tracking |
-| 🏭 Four-Tank Engine | Z1, Z2, Z3, Z4 process monitoring |
+| 🏭 Global LIVE | Seven factory zones across five assigned cameras |
+| 🎞️ Legacy Video Analysis | Existing Z1-Z4 tracking engine |
 | 📊 Dashboard | Production overview, active batches, process status |
 | 📋 Batch Management | Batch IDs, zone history, timestamps |
 | ⏱️ Process Timers | Zone-wise duration and total processing time |
@@ -58,7 +59,11 @@ It automatically detects loaded baskets, tracks their movement between four indu
 
 ---
 
-## 🏭 Four-Zone Industrial Process
+## 🏭 Process Workflows
+
+### Legacy Video Analysis
+
+The existing recorded-video analysis engine retains its four-zone process:
 
 The system tracks loaded baskets through the following sequence:
 
@@ -115,7 +120,7 @@ flowchart TD
     A["📹 CCTV / Video Input"] --> B["🎞️ OpenCV Frame Processing"]
     B --> C["🤖 Custom YOLO Detection"]
     C --> D["🔗 ByteTrack Object Tracking"]
-    D --> E["🏭 Four-Zone Detection"]
+    D --> E["🏭 Legacy Four-Zone Detection"]
     E --> F["📦 Batch Management Engine"]
     F --> G["⏱️ Process Timers"]
     F --> H["📝 Event History"]
@@ -130,7 +135,21 @@ flowchart TD
 
 ---
 
-## 📦 Batch Management Logic
+### Global LIVE factory workflow
+
+Global LIVE uses seven factory zones with fixed camera ownership and capacities:
+
+| Camera | Assigned zones | Factory capacity |
+|---|---|---|
+| CAM-01 | Z1 VIP Tank, Z2 Drain Tank 1 | Z1: 2, Z2: 1 |
+| CAM-02 | Z3 Drain Tank 2 | Z3: 1 |
+| CAM-03 | Z4 Cold Water 1 | Z4: 1 |
+| CAM-04 | Z5 Hot Water 1 | Z5: 1 |
+| CAM-05 | Z6 Cold Water 2, Z7 Hot Water 2 | Z6: 1, Z7: 1 |
+
+Slot 2 routes to Z2 and slot 1 to Z3. Z6 and Z7 are alternatives; a new route cannot require both. Historical records are reported as stored and are not rewritten.
+
+## 📦 Legacy Video Analysis Batch Logic
 
 ### Batch Creation
 
@@ -150,7 +169,7 @@ Batch ID format:
 |---|---|
 | 🟢 ACTIVE | Basket currently being processed |
 | 🟡 NEEDS_REVIEW | Ambiguous identity or abnormal process |
-| 🔵 COMPLETED | All four zones completed successfully |
+| 🔵 COMPLETED | Legacy four-zone route completed successfully |
 | 🔴 INCOMPLETE | Required zones were not completed |
 
 ### Tracking Reliability
@@ -201,7 +220,7 @@ flowchart TB
     B --> C["OpenCV Video Processing"]
     C --> D["YOLO Detection"]
     D --> E["ByteTrack Tracking"]
-    E --> F["Four-Zone Engine"]
+    E --> F["Legacy Four-Zone Engine"]
     F --> G["Batch Management"]
     G --> H[("SQLite / PostgreSQL")]
     G --> I["WebSocket"]
@@ -361,7 +380,7 @@ For a single-port build, run `npm run build` in `frontend/`; FastAPI serves the 
 ## 🎥 First-Time Application Workflow
 
 1. **Video Upload** – Upload an MP4 recording.
-2. **Zone Setup** – Configure Z1, Z2, Z3, and Z4 polygons.
+2. **Zone Setup** – Configure the zones assigned to each of CAM-01 through CAM-05.
 3. **Camera Management** – Configure and test CCTV cameras.
 4. **Live Monitoring** – Start AI-powered detection.
 5. **Batch Management** – Monitor basket records and transitions.
@@ -494,7 +513,7 @@ Contributions, improvements, and technical feedback are welcome.
 3. Implement and test your changes.
 4. Submit a pull request.
 
-Please preserve the existing API contracts, four-zone tracking engine, YOLO model integration, ByteTrack functionality, batch management, and video processing behaviour when making changes.
+Please preserve existing API contracts, the legacy four-zone video engine, the separate seven-zone Global LIVE rules, YOLO model integration, ByteTrack functionality, batch management, and video processing behaviour when making changes.
 
 ---
 

@@ -6,6 +6,7 @@ from sqlalchemy import (
     UniqueConstraint, Index
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from ..core.time_utils import utc_now
 
 from .models import Base
 
@@ -21,14 +22,14 @@ class GlobalBasket(Base):
     status: Mapped[str] = mapped_column(String(24), default="ACTIVE", index=True)
     tracking_status: Mapped[str] = mapped_column(String(24), default="TRACKING")
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     review_required: Mapped[bool] = mapped_column(default=False, index=True)
     review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     process_state: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class GlobalLiveBatch(Base):
@@ -43,7 +44,7 @@ class GlobalLiveBatch(Base):
     batch_date: Mapped[date] = mapped_column(Date, index=True)
     daily_sequence: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(24), default="FORMING", index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
@@ -63,7 +64,7 @@ class GlobalLiveBatchMembership(Base):
         ForeignKey("global_baskets.id"), index=True
     )
     slot: Mapped[int] = mapped_column(Integer)
-    joined_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    joined_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
 class GlobalZoneVisit(Base):
@@ -99,8 +100,8 @@ class GlobalBasketLink(Base):
     link_generation: Mapped[int] = mapped_column(Integer, default=1)
     confidence: Mapped[float] = mapped_column(Float, default=0.0)
     link_status: Mapped[str] = mapped_column(String(24), default="PROPOSED", index=True)
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     evidence: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
@@ -129,7 +130,7 @@ class GlobalIdentityReview(Base):
     evidence: Mapped[dict] = mapped_column(JSON, default=dict)
     reason: Mapped[str] = mapped_column(Text, default="")
     resolution: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
@@ -156,8 +157,8 @@ class GlobalLiveZoneConfig(Base):
     frame_height: Mapped[int] = mapped_column(Integer)  # original frame height in pixels
     version: Mapped[int] = mapped_column(Integer, default=1)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class GlobalLiveZoneConfigHistory(Base):
@@ -176,8 +177,8 @@ class GlobalLiveZoneConfigHistory(Base):
     points: Mapped[list] = mapped_column(JSON)
     frame_width: Mapped[int] = mapped_column(Integer)
     frame_height: Mapped[int] = mapped_column(Integer)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)   # when this version was saved
-    archived_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)   # when it was superseded/cleared
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)   # when this version was saved
+    archived_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)   # when it was superseded/cleared
     archived_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     archived_by_username: Mapped[str] = mapped_column(String(80), default="")
     reason: Mapped[str] = mapped_column(String(20), default="saved")   # saved | replaced | cleared
@@ -196,7 +197,7 @@ class GlobalLiveCameraZoneAssignment(Base):
     camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id"), index=True)
     zone_id: Mapped[str] = mapped_column(String(20), index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    assigned_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    assigned_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     assigned_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     assigned_by_username: Mapped[str] = mapped_column(String(80), default="")
     __table_args__ = (
@@ -212,7 +213,7 @@ class GlobalLiveZoneAvailability(Base):
     status: Mapped[str] = mapped_column(String(20))
     reason: Mapped[str] = mapped_column(Text, default="")
     updated_by: Mapped[str] = mapped_column(String(80), default="system")
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
 class GlobalLiveZoneAvailabilityHistory(Base):
@@ -224,13 +225,15 @@ class GlobalLiveZoneAvailabilityHistory(Base):
     status: Mapped[str] = mapped_column(String(20))
     reason: Mapped[str] = mapped_column(Text, default="")
     updated_by: Mapped[str] = mapped_column(String(80), default="system")
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
 class GlobalZoneCapacity(Base):
+    """Legacy records retained for compatibility; factory capacities live in zone definitions."""
+
     __tablename__ = "global_zone_capacity"
 
     zone_id: Mapped[str] = mapped_column(String(20), primary_key=True)
     capacity: Mapped[int] = mapped_column(Integer)
     occupied: Mapped[int] = mapped_column(Integer, default=0)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)

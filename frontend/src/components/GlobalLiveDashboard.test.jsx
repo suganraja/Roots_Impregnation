@@ -1,8 +1,12 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import GlobalLiveDashboard, { refreshGlobalLiveData } from './GlobalLiveDashboard.jsx'
+import GlobalLiveDashboard, {
+  hasAlternativeRouteConflict,
+  refreshGlobalLiveData,
+} from './GlobalLiveDashboard.jsx'
 import GlobalLiveDashboardPage from '../pages/GlobalLiveDashboard.jsx'
+import GlobalIdentityReviews from '../pages/GlobalIdentityReviews.jsx'
 import ProcessMonitoring from '../pages/ProcessMonitoring.jsx'
 import ZoneSetup from '../pages/ZoneSetup.jsx'
 import { LiveMonitoringStateProvider } from '../liveMonitoringState.jsx'
@@ -25,6 +29,7 @@ describe('Global LIVE dashboard structure', () => {
     expect(markup).toContain('Global LIVE report')
     expect(markup).toContain('Active batches')
     expect(markup).toContain('Identity holds')
+    expect(markup).toContain('Z1 LIFO holds')
     expect(markup).toContain('Batch ID</th>')
     expect(markup).toContain('Required Process Complete</th>')
     expect(markup).toContain('Status</th>')
@@ -58,6 +63,25 @@ describe('Global LIVE dashboard structure', () => {
     expect(markup).not.toContain('Camera Monitoring')
     expect(markup).not.toContain('Live Analysis Configuration')
     expect(markup).not.toContain('Start Analysis')
+  })
+
+  it('rejects selecting both alternative process routes while allowing either or neither', () => {
+    expect(hasAlternativeRouteConflict([])).toBe(false)
+    expect(hasAlternativeRouteConflict(['Z6'])).toBe(false)
+    expect(hasAlternativeRouteConflict(['Z7'])).toBe(false)
+    expect(hasAlternativeRouteConflict(['Z4', 'Z6'])).toBe(false)
+    expect(hasAlternativeRouteConflict(['Z6', 'Z7'])).toBe(true)
+  })
+
+  it('renders identity review filters without exposing resolution controls by default', () => {
+    const markup = renderToStaticMarkup(createElement(GlobalIdentityReviews))
+    expect(markup).toContain('Global Identity Reviews')
+    expect(markup).toContain('Pending')
+    expect(markup).toContain('Confirmed')
+    expect(markup).toContain('Rejected')
+    expect(markup).toContain('without merging basket records')
+    expect(markup).not.toContain('You may view reviews')
+    expect(markup).not.toContain('Confirm identity')
   })
 
   it('updates successful sections when another Global LIVE request fails', async () => {

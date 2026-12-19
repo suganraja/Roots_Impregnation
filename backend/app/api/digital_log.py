@@ -17,6 +17,7 @@ from ..batch_manager.queries import filtered, serialize
 from ..database.models import DigitalLog, User
 from .auth import get_current_user, require_roles
 from ..database.session import session_scope
+from ..core.time_utils import utc_now
 from ..reports.digital_log_excel import FOOTER_KEYS, ROW_FIELDS, SIGN_KEYS, build_log_workbook
 
 router = APIRouter(prefix="/api/digital-log", tags=["digital-log"], dependencies=[Depends(get_current_user)])
@@ -175,7 +176,7 @@ def update_sheet(sid: int, body: SheetBody):
             raise HTTPException(404, "Log sheet not found")
         x.log_date, x.shift, x.operator_name = d, _s(body.shift, 10) or "I", _s(body.operator_name, 120)
         x.data = _clean(body, (x.data or {}).get("signatures", {}))   # puthu dict assign panrom, so SQLAlchemy change-ah detect pannum
-        x.updated_at = datetime.utcnow()
+        x.updated_at = utc_now()
         s.flush()
         return _out(x)
 
@@ -203,7 +204,7 @@ def sign_sheet(sid: int, body: SignBody, current_user: User = Depends(get_curren
         )
         d["signatures"] = sigs
         x.data = d
-        x.updated_at = datetime.utcnow()
+        x.updated_at = utc_now()
         s.flush()
         return _out(x)
 

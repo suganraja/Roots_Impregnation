@@ -16,15 +16,31 @@ export default function Shifts() {
   const [editId, setEditId] = useState(null)
   const [day, setDay] = useState(getISTDateInputValue())
   const [summary, setSummary] = useState(null)
+  const [summaryError, setSummaryError] = useState(null)
+  const [summaryLoading, setSummaryLoading] = useState(true)
+  const [summaryReload, setSummaryReload] = useState(0)
   const [handovers, setHandovers] = useState([])
   const [ho, setHo] = useState({ shift_id: '', handover_date: day, notes: '' })
   const [busy, setBusy] = useState(false)
 
   const loadShifts = useCallback(() => api('/api/shifts').then(setShifts).catch((e) => show('error', e.message)), [])
-  const loadSummary = useCallback(() => api(`/api/shifts/summary?day=${day}`).then(setSummary).catch((e) => show('error', e.message)), [day])
   const loadHandovers = useCallback(() => api('/api/shifts/handovers?limit=50').then(setHandovers).catch(() => {}), [])
   useEffect(() => { loadShifts(); loadHandovers() }, [loadShifts, loadHandovers])
-  useEffect(() => { loadSummary() }, [loadSummary, shifts])
+  useEffect(() => {
+    const controller = new AbortController()
+    setSummary(null)
+    setSummaryError(null)
+    setSummaryLoading(true)
+    api(`/api/shifts/summary?day=${day}`, { signal: controller.signal })
+      .then((data) => setSummary(data))
+      .catch((error) => {
+        if (error?.name !== 'AbortError') setSummaryError(error.message)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setSummaryLoading(false)
+      })
+    return () => controller.abort()
+  }, [day, summaryReload])
 
   // ---- save (create or update) ----
   const save = async (e) => {
@@ -33,7 +49,7 @@ export default function Shifts() {
     try {
       await api(editId ? `/api/shifts/${editId}` : '/api/shifts', { method: editId ? 'PUT' : 'POST', json: form })
       show('ok', editId ? 'Shift updated' : 'Shift created')
-      setForm(blank); setEditId(null); loadShifts()
+      setForm(blank); setEditId(null); loadShifts(); setSummaryReload((value) => value + 1)
     } catch (err) { show('error', err.message) } finally { setBusy(false) }
   }
   const edit = (s) => { setEditId(s.id); setForm({ name: s.name, start_time: s.start_time, end_time: s.end_time, is_active: s.is_active }) }
@@ -86,7 +102,12 @@ export default function Shifts() {
           <h2 className="font-semibold">Shift production</h2>
           <div><label className="label" htmlFor="s-day">Date</label><input id="s-day" type="date" className="input" value={day} onChange={(e) => setDay(e.target.value)} /></div>
         </div>
-        {!summary ? <Loading /> : summary.shifts.length === 0 ? <Empty text="No active shifts to summarise." /> : (
+        {summaryLoading ? <Loading /> : summaryError ? (
+          <div className="space-y-2 p-4">
+            <Banner kind="error">{summaryError}</Banner>
+            <button type="button" className="btn btn-ghost" onClick={() => setSummaryReload((value) => value + 1)}>Retry</button>
+          </div>
+        ) : !summary ? <Loading /> : summary.shifts.length === 0 ? <Empty text="No active shifts to summarise." /> : (
           <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {summary.shifts.map((x) => (
               <div key={x.shift.id} className="rounded-lg border p-3">

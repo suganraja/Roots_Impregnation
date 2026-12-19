@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from sqlalchemy import (Boolean, Date, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
+from ..core.time_utils import utc_now
 from .models import Base
 
 
@@ -17,8 +18,8 @@ class Shift(Base):
     end_time: Mapped[str] = mapped_column(String(5))            # may be < start_time => crosses midnight
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[str] = mapped_column(String(80), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class ShiftHandover(Base):
@@ -31,7 +32,7 @@ class ShiftHandover(Base):
     author_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     author_username: Mapped[str] = mapped_column(String(80))
     notes: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
 
 
 # ---------- SETTINGS ----------
@@ -40,7 +41,7 @@ class SystemSetting(Base):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON)                    # {"v": <value>}
     updated_by: Mapped[str] = mapped_column(String(80), default="")
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 # ---------- NOTIFICATIONS ----------
@@ -55,7 +56,7 @@ class Notification(Base):
     title: Mapped[str] = mapped_column(String(160))
     message: Mapped[str] = mapped_column(Text, default="")
     link: Mapped[str] = mapped_column(String(120), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
 
 
 class NotificationRead(Base):
@@ -64,7 +65,7 @@ class NotificationRead(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     notification_id: Mapped[int] = mapped_column(ForeignKey("notifications.id"), index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    read_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    read_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
 class NotificationPreference(Base):
@@ -85,8 +86,8 @@ class SupportTicket(Base):
     status: Mapped[str] = mapped_column(String(20), default="OPEN", index=True)        # OPEN | IN_PROGRESS | RESOLVED | CLOSED
     response: Mapped[str] = mapped_column(Text, default="")
     responded_by: Mapped[str] = mapped_column(String(80), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 # ---------- SESSION REVOCATION ----------
@@ -96,4 +97,4 @@ class RevokedToken(Base):
     jti: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
-    revoked_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    revoked_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)

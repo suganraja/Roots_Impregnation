@@ -12,7 +12,7 @@ export default function SystemSettings() {
   const [error, setError] = useState(null)
 
   const load = () => api('/api/settings').then((d) => {
-    setItems(d.settings); setVals(Object.fromEntries(d.settings.map((s) => [s.key, s.value])))
+    setItems(d.settings); setVals(Object.fromEntries(d.settings.map((s) => [s.key, s.value]))); setError(null)
   }).catch((e) => setError(e.message))
   useEffect(() => { load() }, [])
 
@@ -34,8 +34,8 @@ export default function SystemSettings() {
       {toast}
       <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / SUPER ADMIN" title="System Settings"
         subtitle="Application, security, notification, connectivity and backup settings. Secrets and camera credentials are never shown here." />
-      {error && <Banner kind="error">{error}</Banner>}
-      {!items ? <Loading /> : (
+      {error && <Banner kind="error">{error} <button type="button" className="btn btn-ghost !py-1" onClick={load}>Retry</button></Banner>}
+      {!items ? error ? null : <Loading /> : (
         <form onSubmit={save} className="space-y-5">
           {groups.map((g) => (
             <section key={g} className="card p-4">

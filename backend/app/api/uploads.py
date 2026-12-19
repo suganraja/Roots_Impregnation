@@ -1,7 +1,10 @@
 """Chunked / streamed video upload (up to 2 GB). Chunks are streamed straight to disk, so server memory
 stays flat regardless of file size. Uploads are resumable: the client can ask how many bytes arrived."""
 from __future__ import annotations
+import asyncio
+from contextlib import asynccontextmanager
 import os
+import threading
 import uuid
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -20,6 +23,26 @@ router = APIRouter(
     tags=["uploads"],
     dependencies=[Depends(require_roles("ADMIN", "SUPER_ADMIN"))],
 )
+_upload_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+_upload_locks_guard = threading.Lock()
+
+
+@asynccontextmanager
+async def _serialize_upload(uid: str):
+    with _upload_locks_guard:
+        entry = _upload_locks.get(uid)
+        lock, users = entry if entry is not None else (asyncio.Lock(), 0)
+        _upload_locks[uid] = (lock, users + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        with _upload_locks_guard:
+            lock, users = _upload_locks[uid]
+            if users == 1:
+                del _upload_locks[uid]
+            else:
+                _upload_locks[uid] = (lock, users - 1)
 
 
 # ---------- REQUEST BODY ----------
@@ -115,27 +138,33 @@ def status(uid: str):
 # Oru chunk-ah directly disk-ku stream pannum (memory-la full file hold pannathu)
 @router.put("/{uid}/chunk", dependencies=[Depends(require_roles("ADMIN", "SUPER_ADMIN"))])
 async def chunk(uid: str, request: Request, offset: int):
-    path, size, received = await run_in_threadpool(_chunk_upload_details, uid)
-    if offset != received:
-        raise HTTPException(409, detail=dict(message="Offset mismatch", received=received))
-    written = 0
-    try:
-        output = await run_in_threadpool(open, path, "ab")
+    async with _serialize_upload(uid):
+        path, size, received = await run_in_threadpool(_chunk_upload_details, uid)
+        if offset != received:
+            raise HTTPException(409, detail=dict(message="Offset mismatch", received=received))
+        written = 0
         try:
-            async for part in request.stream():          # streamed: never buffers the whole chunk/file
-                if received + written + len(part) > size:
-                    raise HTTPException(413, "Upload exceeds declared size")
-                await run_in_threadpool(output.write, part)
-                written += len(part)
-        finally:
-            await run_in_threadpool(output.close)
-    except HTTPException:
-        raise
-    except Exception as e:                                # client dropped mid-chunk: roll back this chunk
-        await run_in_threadpool(_truncate_upload, path, received)
-        raise HTTPException(400, f"Chunk failed: {e}")
-    await run_in_threadpool(_save_received_bytes, uid, received + written)
-    return dict(received=received + written)
+            output = await run_in_threadpool(open, path, "ab")
+            try:
+                async for part in request.stream():          # streamed: never buffers the whole chunk/file
+                    if received + written + len(part) > size:
+                        raise HTTPException(413, "Upload exceeds declared size")
+                    await run_in_threadpool(output.write, part)
+                    written += len(part)
+            finally:
+                await run_in_threadpool(output.close)
+        except HTTPException:
+            await run_in_threadpool(_truncate_upload, path, received)
+            raise
+        except Exception as e:                                # client dropped mid-chunk: roll back this chunk
+            await run_in_threadpool(_truncate_upload, path, received)
+            raise HTTPException(400, f"Chunk failed: {e}")
+        try:
+            await run_in_threadpool(_save_received_bytes, uid, received + written)
+        except Exception:
+            await run_in_threadpool(_truncate_upload, path, received)
+            raise
+        return dict(received=received + written)
 
 
 # ---------- STEP 3: COMPLETE UPLOAD ----------

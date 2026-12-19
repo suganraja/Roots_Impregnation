@@ -29,6 +29,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import inspect, text
 
+from ..core.time_utils import utc_now
 from ..database.models import Camera, User
 from ..database.global_live_models import (
     GlobalLiveZoneConfig,
@@ -102,7 +103,7 @@ def _insert_legacy_history(
             "reason": reason,
             "user_id": current_user.id if current_user else None,
             "username": (current_user.username or "") if current_user else "",
-            "changed_at": datetime.utcnow(),
+            "changed_at": utc_now(),
         },
     )
 
@@ -474,7 +475,7 @@ def save_zone_config(
                         frame_width=existing.frame_width,
                         frame_height=existing.frame_height,
                         created_at=existing.created_at,
-                        archived_at=datetime.utcnow(),
+                        archived_at=utc_now(),
                         archived_by_user_id=actor_id,
                         archived_by_username=actor_name,
                         reason="replaced",
@@ -617,7 +618,7 @@ def clear_zone_config(camera_id: str, zone_id: str, current_user: User | None) -
                     frame_width=row.frame_width,
                     frame_height=row.frame_height,
                     created_at=row.created_at,
-                    archived_at=datetime.utcnow(),
+                    archived_at=utc_now(),
                     archived_by_user_id=actor_id,
                     archived_by_username=actor_name,
                     reason="cleared",

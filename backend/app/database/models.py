@@ -3,6 +3,7 @@ from datetime import date, datetime
 from sqlalchemy import (Date, DateTime, Float, ForeignKey, Integer, String, Text,
                         UniqueConstraint, JSON, BigInteger, Boolean)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from ..core.time_utils import utc_now
 
 
 class Base(DeclarativeBase):
@@ -21,7 +22,7 @@ class Camera(Base):
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_test_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
     last_test_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
 class ZoneConfig(Base):
@@ -39,7 +40,7 @@ class ZoneConfig(Base):
     points: Mapped[list] = mapped_column(JSON)
     frame_width: Mapped[int] = mapped_column(Integer)
     frame_height: Mapped[int] = mapped_column(Integer)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class Batch(Base):
@@ -64,7 +65,7 @@ class Batch(Base):
     review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     tracking_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     visits: Mapped[list["ZoneVisit"]] = relationship(back_populates="batch", cascade="all, delete-orphan",
                                                      order_by="ZoneVisit.entry_at")
     events: Mapped[list["BatchEvent"]] = relationship(back_populates="batch", cascade="all, delete-orphan",
@@ -120,7 +121,7 @@ class VideoJob(Base):
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fps: Mapped[float | None] = mapped_column(Float, nullable=True)
     duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
 class AnalysisSessionRecord(Base):
@@ -141,8 +142,8 @@ class AnalysisSessionRecord(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class DigitalLog(Base):
@@ -154,8 +155,8 @@ class DigitalLog(Base):
     shift: Mapped[str] = mapped_column(String(10), default="I")
     operator_name: Mapped[str] = mapped_column(String(120), default="")
     data: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 class User(Base):
     """Authenticated application users and their assigned roles."""
@@ -167,8 +168,8 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(20), index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
 
@@ -184,7 +185,7 @@ class ReviewHistory(Base):
     decision: Mapped[str] = mapped_column(String(20))
     previous_status: Mapped[str] = mapped_column(String(30), default="NEEDS_REVIEW")
     reason: Mapped[str] = mapped_column(Text, default="")
-    decided_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    decided_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
 
 
 class AuditLog(Base):
@@ -198,7 +199,7 @@ class AuditLog(Base):
     resource_type: Mapped[str] = mapped_column(String(80), default="")
     resource_id: Mapped[str] = mapped_column(String(120), default="")
     details: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
 
 class PasswordRecoveryRequest(Base):
     """Tracks internal password recovery requests for administrator review."""
@@ -208,7 +209,7 @@ class PasswordRecoveryRequest(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     username: Mapped[str] = mapped_column(String(80), index=True)
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     reviewer_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     reviewer_username: Mapped[str] = mapped_column(String(80), default="")
@@ -232,8 +233,8 @@ class Machine(Base):
     last_communication_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_error: Mapped[str] = mapped_column(Text, default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class MachineTelemetry(Base):
@@ -245,7 +246,7 @@ class MachineTelemetry(Base):
     unit: Mapped[str] = mapped_column(String(30), default="")
     quality: Mapped[str] = mapped_column(String(20), default="GOOD")
     source_timestamp: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    received_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
 
 
 class MachineConnectionLog(Base):
@@ -255,4 +256,4 @@ class MachineConnectionLog(Base):
     level: Mapped[str] = mapped_column(String(20), default="INFO")
     event: Mapped[str] = mapped_column(String(80))
     message: Mapped[str] = mapped_column(Text, default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)

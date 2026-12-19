@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, createPollRunner, fmtDur } from '../src/api.jsx'
+import { api, createPollRunner, fmtDur, isUnauthorizedSessionError } from '../src/api.jsx'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
 describe('api helper', () => {
+  it('only treats unauthorized session responses as expired sessions', () => {
+    expect(isUnauthorizedSessionError({ status: 401 })).toBe(true)
+    expect(isUnauthorizedSessionError({ status: 403 })).toBe(false)
+    expect(isUnauthorizedSessionError({ status: 500 })).toBe(false)
+    expect(isUnauthorizedSessionError({ name: 'TimeoutError', status: 0 })).toBe(false)
+  })
+
   it('does not overlap poll requests and resumes after completion', async () => {
     let resolveRequest
     const request = vi.fn()

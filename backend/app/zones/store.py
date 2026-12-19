@@ -4,17 +4,17 @@ from ..database.models import Camera, ZoneConfig
 from ..database.session import session_scope
 from .geometry import Zone, ZoneSet
 
-# Default zone *definitions* (name/process/colour). Polygons are always user drawn.
+# Factory zone definitions (name/process/colour/capacity). Polygons are always user drawn.
 # Zone set per RCPL Global LIVE camera-zone mapping:
 #   CAM-01: Z1, Z2   |   CAM-02: Z3   |   CAM-03: Z4   |   CAM-04: Z5   |   CAM-05: Z6, Z7
 ZONE_TEMPLATES = [
-    dict(zone_id="Z1", name="VIP Tank", process="VIP Process", seq=1, color="#EF4444"),
-    dict(zone_id="Z2", name="Drain Tank 1", process="Draining", seq=2, color="#F97316"),
-    dict(zone_id="Z3", name="Drain Tank 2", process="Draining", seq=3, color="#EAB308"),
-    dict(zone_id="Z4", name="Cold Water 1", process="Cold Water Washing", seq=4, color="#22C55E"),
-    dict(zone_id="Z5", name="Hot Water 1", process="Hot Water Washing", seq=5, color="#3B82F6"),
-    dict(zone_id="Z6", name="Cold Water 2", process="Cold Water Washing (standby)", seq=6, color="#A855F7"),
-    dict(zone_id="Z7", name="Hot Water 2", process="Hot Water Washing (standby)", seq=7, color="#EC4899"),
+    dict(zone_id="Z1", name="VIP Tank", process="VIP Process", seq=1, color="#EF4444", capacity=2),
+    dict(zone_id="Z2", name="Drain Tank 1", process="Draining", seq=2, color="#F97316", capacity=1),
+    dict(zone_id="Z3", name="Drain Tank 2", process="Draining", seq=3, color="#EAB308", capacity=1),
+    dict(zone_id="Z4", name="Cold Water 1", process="Cold Water Washing", seq=4, color="#22C55E", capacity=1),
+    dict(zone_id="Z5", name="Hot Water 1", process="Hot Water Washing", seq=5, color="#3B82F6", capacity=1),
+    dict(zone_id="Z6", name="Cold Water 2", process="Cold Water Washing (standby)", seq=6, color="#A855F7", capacity=1),
+    dict(zone_id="Z7", name="Hot Water 2", process="Hot Water Washing (standby)", seq=7, color="#EC4899", capacity=1),
 ]
 
 ZONE_DEFINITIONS = {t["zone_id"]: t for t in ZONE_TEMPLATES}
@@ -62,7 +62,16 @@ def list_zone_rows(camera_id: str) -> list[dict]:
             out.append(dict(zone_id=r.zone_id, name=r.name, process=r.process, seq=r.seq, color=r.color,
                             points=r.points, frame_width=r.frame_width, frame_height=r.frame_height))
         else:
-            out.append({**t, "points": [], "frame_width": 0, "frame_height": 0})
+            out.append(dict(
+                zone_id=t["zone_id"],
+                name=t["name"],
+                process=t["process"],
+                seq=t["seq"],
+                color=t["color"],
+                points=[],
+                frame_width=0,
+                frame_height=0,
+            ))
     for r in rows.values():   # future zones beyond Z4
         out.append(dict(zone_id=r.zone_id, name=r.name, process=r.process, seq=r.seq, color=r.color,
                         points=r.points, frame_width=r.frame_width, frame_height=r.frame_height))

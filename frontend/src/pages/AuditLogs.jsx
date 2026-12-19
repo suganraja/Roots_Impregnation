@@ -12,15 +12,27 @@ export default function AuditLogs() {
   const [data, setData] = useState(null)
   const [facets, setFacets] = useState({ actions: [], resource_types: [], actors: [] })
   const [error, setError] = useState(null)
+  const [facetsError, setFacetsError] = useState(null)
   const [open, setOpen] = useState(null)
+  const [reload, setReload] = useState(0)
 
-  useEffect(() => { api('/api/audit/facets').then(setFacets).catch(() => {}) }, [])
   useEffect(() => {
     let alive = true
-    api(`/api/audit?${qs({ ...f, page, page_size: PAGE })}`)
-      .then((d) => alive && (setData(d), setError(null))).catch((e) => alive && setError(e.message))
+    api('/api/audit/facets')
+      .then((data) => alive && (setFacets(data), setFacetsError(null)))
+      .catch((e) => alive && setFacetsError(e.message))
     return () => { alive = false }
-  }, [f, page])
+  }, [reload])
+  useEffect(() => {
+    let alive = true
+    const controller = new AbortController()
+    setData(null)
+    setError(null)
+    api(`/api/audit?${qs({ ...f, page, page_size: PAGE })}`, { signal: controller.signal })
+      .then((d) => alive && setData(d))
+      .catch((e) => alive && e?.name !== 'AbortError' && setError(e.message))
+    return () => { alive = false; controller.abort() }
+  }, [f, page, reload])
 
   const set = (k) => (e) => { setPage(1); setF({ ...f, [k]: e.target.value }) }
   const sel = (k, label, opts) => (
@@ -33,6 +45,7 @@ export default function AuditLogs() {
         subtitle="Protected, append-only record of who did what, to which target, with what result.">
         <a className="btn btn-primary" href={`/api/audit/export.csv?${qs({ ...f })}`}>Export CSV</a>
       </PageHeader>
+      {facetsError && <Banner kind="error">Could not load filter options: {facetsError} <button type="button" className="btn btn-ghost !py-1" onClick={() => setReload(value => value + 1)}>Retry</button></Banner>}
 
       <section className="card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="lg:col-span-2"><label className="label" htmlFor="a-q">Search</label>
@@ -45,7 +58,7 @@ export default function AuditLogs() {
 
       {error && <Banner kind="error">{error}</Banner>}
       <section className="card overflow-x-auto">
-        {!data ? <Loading /> : data.items.length === 0 ? <Empty /> : (
+        {!data ? error ? <div className="p-4"><button type="button" className="btn btn-ghost" onClick={() => setReload(value => value + 1)}>Retry</button></div> : <Loading /> : data.items.length === 0 ? <Empty /> : (
           <table className="w-full"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th /></tr></thead>
             <tbody>{data.items.map((r) => (
               <Fragment key={r.id}>

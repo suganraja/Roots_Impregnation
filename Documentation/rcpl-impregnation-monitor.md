@@ -4,7 +4,7 @@ Purpose: help any coding agent understand this repository quickly, using the pro
 
 ## 1. What this project is
 
-**RCPL Impregnation Monitor** — an AI-powered industrial basket tracking & process monitoring system. It watches loaded baskets through a four-stage impregnation process (Z1 → Z2 → Z3 → Z4) using CCTV/RTSP video, a custom YOLO model (`backend/models/best.pt`), ByteTrack tracking, and a real-time process engine. Results are stored in SQLite (default) / PostgreSQL and shown in a React dashboard.
+**RCPL Impregnation Monitor** — an AI-powered industrial basket tracking & process monitoring system. It contains a legacy four-zone recorded-video workflow and a separate seven-zone Global LIVE factory workflow. Both use CCTV/video, YOLO detection, tracking, and persisted process events, with distinct process paths.
 
 Key docs (all in `Documentation/`):
 - `README.md` — overview, features, stack, setup, security, testing, contributing
@@ -46,9 +46,25 @@ Frontend (React + Vite + Tailwind CSS, `npm`):
 
 Request flow: browser → `/api/*` (session cookie) → dependency `get_current_user` / `require_roles` → handler → `session_scope()` transaction → audit write in same transaction.
 
-## 4. Four-zone process & batch logic (critical business rules)
+## 4. Legacy video process and Global LIVE factory rules
+
+### Legacy recorded-video process
 
 Zone sequence (fixed): **Z1 VIP → Z2 Drain Tank 1 → Z3 Drain Tank 2 → Z4 Cold Water Tank → Batch Completed**.
+
+The legacy Video Analysis engine retains this four-zone sequence. It is not the Global LIVE factory route.
+
+### Global LIVE seven-zone process
+
+| Camera | Assigned zones |
+|---|---|
+| CAM-01 | Z1 VIP Tank (capacity 2), Z2 Drain Tank 1 (capacity 1) |
+| CAM-02 | Z3 Drain Tank 2 (capacity 1) |
+| CAM-03 | Z4 Cold Water 1 (capacity 1) |
+| CAM-04 | Z5 Hot Water 1 (capacity 1) |
+| CAM-05 | Z6 Cold Water 2 or Z7 Hot Water 2 (capacity 1 each) |
+
+For Global LIVE batches, slot 2 routes to Z2 and slot 1 to Z3. Z6 and Z7 are alternative routes and cannot both be newly configured. Historical records are reported without rewriting them.
 
 Batch creation (only when ALL true):
 - Loaded basket (YOLO class 0) detected inside Z1
@@ -99,11 +115,11 @@ SPA: when `frontend/dist` exists, FastAPI serves it; unknown non-API paths fall 
 
 ## 7. Frontend key patterns (`frontend/src/`)
 
-- `api.jsx`: `api(path, opts)` fetch wrapper (throws Error with `.status` on non-ok), `useAuth` (cookie-based session via `/api/auth/me`), `AuthProvider`, `LiveProvider` (WebSocket auto-reconnect, ping every 20s, handles `session` messages), `usePoll`, `fmtDur`, `ZONE_NAMES`/`ZONE_COLORS` (Z1..Z4).
+- `api.jsx`: `api(path, opts)` fetch wrapper (throws Error with `.status` on non-ok), `useAuth` (cookie-based session via `/api/auth/me`), `AuthProvider`, `LiveProvider` (WebSocket auto-reconnect, ping every 20s), `usePoll`, `fmtDur`, and zone constants covering Z1..Z7.
 - `App.jsx`, `main.jsx`, `index.css` (Tailwind)
 - `components/`, `pages/` — UI pages for dashboard, batches, cameras, settings, etc.
 
-Zone color mapping differs slightly between docs (README: Z1 blue, Z2 teal, Z3 purple, Z4 orange) and frontend (`api.jsx`: Z1 #3b82f6, Z2 #f59e0b, Z3 #a855f7, Z4 #06b6d4). Follow the frontend constants when touching UI.
+Use the current frontend zone constants for display names and colors; camera ownership and factory capacities are defined by the backend Global LIVE zone definitions.
 
 ## 8. How to run & test
 
@@ -129,7 +145,7 @@ Secrets: `.env` is created by `ensure_env_secrets.py`; never commit `.env`, API 
 
 ## 9. Rules when editing (do not break)
 
-- Preserve existing API contracts, four-zone tracking engine, YOLO/ByteTrack integration, batch management, and video processing behaviour.
+- Preserve existing API contracts, the legacy four-zone video engine, the separate seven-zone Global LIVE rules, YOLO/ByteTrack integration, batch management, and video processing behaviour.
 - New DB tables only; never alter existing tables; additive migrations via `models_ext.py` / `session.py`.
 - Keep `.env` and secrets out of git; never expose camera RTSP credentials in frontend responses.
 - SAP integration is NOT active (future capability only) — do not assume SAP connectivity.

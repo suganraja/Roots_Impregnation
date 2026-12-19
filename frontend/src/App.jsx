@@ -18,6 +18,7 @@ import Alerts from './pages/Alerts.jsx'
 import AccountManagement from './pages/AccountManagement.jsx'
 import ActivityLog from './pages/ActivityLog.jsx'
 import RecoveryRequests from './pages/RecoveryRequests.jsx'
+import GlobalIdentityReviews from './pages/GlobalIdentityReviews.jsx'
 import CameraManagement from './pages/CameraManagement.jsx'
 import MachineConnection from './pages/MachineConnection.jsx'
 import UserManual from './pages/UserManual.jsx'
@@ -55,6 +56,7 @@ const navigation = [
       { to: '/shifts', label: 'Shift Management', icon: Clock3 },
       { to: '/users', label: 'User Management', icon: Users },
       { to: '/user-log', label: 'User Log', icon: Clock3 },
+      { to: '/global-identity-reviews', label: 'Global Identity Reviews', icon: ShieldCheck },
       { to: '/admins', label: 'Admin Management', icon: Users },
       { to: '/admin-log', label: 'Admin Log', icon: ShieldCheck },
       { to: '/recovery-requests', label: 'Password Recovery Requests', icon: ShieldCheck },
@@ -73,6 +75,7 @@ const pageTitles = Object.fromEntries(
   navigation.flatMap((group) => group.items.map(({ to, label }) => [to, label])),
 )
 pageTitles['/profile'] = 'Profile'
+pageTitles['/global-identity-reviews'] = 'Global Identity Reviews'
 
 function LoginPage() {
   const { login } = useAuth()
@@ -291,7 +294,13 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
       if (item.to === '/machines') {
         return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
       }
+      if (item.to === '/camera') {
+        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
+      }
       if (item.to === '/recovery-requests') {
+        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
+      }
+      if (item.to === '/global-identity-reviews') {
         return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
       }
       if (item.to === '/users' || item.to === '/user-log') {
@@ -590,7 +599,7 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
 
 function Shell() {
   const { connected } = useLive()
-  const { user, loading } = useAuth()
+  const { user, loading, authError, retrySession } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
   const location = useLocation()
 
@@ -605,6 +614,21 @@ function Shell() {
         <div className="text-center">
           <div className="mx-auto h-9 w-9 animate-spin rounded-full border-4 border-slate-200 border-t-amber-500" />
           <p className="mt-3 text-sm text-slate-500">Checking login session...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!user && authError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-white px-4">
+        <div className="max-w-md text-center">
+          <p role="alert" className="text-sm text-red-700">
+            Unable to verify the login session: {authError}
+          </p>
+          <button type="button" className="btn btn-primary mt-4" onClick={retrySession}>
+            Retry
+          </button>
         </div>
       </div>
     )
@@ -668,7 +692,7 @@ function Shell() {
               <Route path="/" element={<Dashboard />} />
               <Route path="/digital-dashboard" element={<DigitalDashboard />} />
               <Route path="/live" element={<GlobalLiveDashboardPage />} />
-              <Route path="/camera" element={<CameraManagement />} />
+              <Route path="/camera" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><CameraManagement /></RoleGuard>} />
               <Route path="/machines" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><MachineConnection /></RoleGuard>} />
               <Route path="/manual" element={<UserManual />} />
               <Route path="/video" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><VideoAnalysis /></RoleGuard>} />
@@ -683,6 +707,7 @@ function Shell() {
               <Route path="/admins" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AccountManagement endpoint="/api/admins/" accountRole="ADMIN" title="Admin Management" description="Create and manage Admin accounts across the system." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />
               <Route path="/admin-log" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/admins" title="Admin Log" description="Monitor recorded activities performed by Admin accounts." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />
               <Route path="/recovery-requests" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><RecoveryRequests /></RoleGuard>} />
+              <Route path="/global-identity-reviews" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><GlobalIdentityReviews /></RoleGuard>} />
               <Route path="/settings" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><SystemSettings /></RoleGuard>} />
               <Route path="/audit" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AuditLogs /></RoleGuard>} />
               <Route path="/backup" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><Backup /></RoleGuard>} />

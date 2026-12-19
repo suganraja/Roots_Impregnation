@@ -5,6 +5,8 @@ export const LOGIN_REQUEST_TIMEOUT_MS = 30000
 export const CAMERA_REQUEST_TIMEOUT_MS = 60000
 const pollSnapshotCache = new Map()
 
+export const isUnauthorizedSessionError = error => error?.status === 401
+
 export async function api(path, opts = {}) {
   const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...init } = opts
   if (init.json !== undefined) {
@@ -65,6 +67,8 @@ export async function api(path, opts = {}) {
 const AuthCtx = createContext({
   user: null,
   loading: true,
+  authError: null,
+  retrySession: () => {},
   login: async () => {},
   logout: async () => {},
 })
@@ -100,23 +104,40 @@ export function createPollRunner(fn, onData, onError) {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [authError, setAuthError] = useState(null)
+  const [sessionCheck, setSessionCheck] = useState(0)
   const loginPromise = useRef(null)
 
   useEffect(() => {
     let active = true
+    setLoading(true)
+    setAuthError(null)
 
     api('/api/auth/me')
       .then((data) => {
-        if (active) setUser(data.user || null)
+        if (active) {
+          setUser(data.user || null)
+          setAuthError(null)
+        }
       })
-      .catch(() => {
-        if (active) setUser(null)
+      .catch((error) => {
+        if (!active) return
+        if (isUnauthorizedSessionError(error)) {
+          setUser(null)
+          setAuthError(null)
+        } else {
+          setAuthError(error?.message || 'The login session could not be verified')
+        }
       })
       .finally(() => {
         if (active) setLoading(false)
       })
 
     return () => { active = false }
+  }, [sessionCheck])
+
+  const retrySession = useCallback(() => {
+    setSessionCheck(value => value + 1)
   }, [])
 
   const login = async (username, password) => {
@@ -128,6 +149,7 @@ export function AuthProvider({ children }) {
       })
       pollSnapshotCache.clear()
       setUser(data.user || null)
+      setAuthError(null)
       return data.user
     })()
     loginPromise.current = request
@@ -144,11 +166,12 @@ export function AuthProvider({ children }) {
     } finally {
       pollSnapshotCache.clear()
       setUser(null)
+      setAuthError(null)
     }
   }
 
   return (
-    <AuthCtx.Provider value={{ user, loading, login, logout }}>
+    <AuthCtx.Provider value={{ user, loading, authError, retrySession, login, logout }}>
       {children}
     </AuthCtx.Provider>
   )

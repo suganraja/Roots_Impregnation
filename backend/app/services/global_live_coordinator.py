@@ -1,6 +1,7 @@
 """Persistent basket identity and factory-process coordination for Global LIVE."""
 from __future__ import annotations
 
+import hashlib
 import threading
 from datetime import datetime, timezone
 
@@ -14,7 +15,6 @@ from ..database.global_live_models import (
     GlobalIdentityReview,
     GlobalLiveBatch,
     GlobalLiveBatchMembership,
-    GlobalZoneCapacity,
     GlobalLiveZoneAvailability,
     GlobalLiveZoneAvailabilityHistory,
     GlobalZoneVisit,
@@ -24,6 +24,7 @@ from ..services.camera_stream import camera_stream_manager
 from ..tracking.association import signature_similarity
 from ..core.time_utils import utc_now
 from ..websocket.hub import hub
+from ..zones.store import CAMERA_ZONE_MAP, ZONE_DEFINITIONS
 
 CONFIRM_SECONDS = 2.0
 MIN_OBSERVATIONS = 3
@@ -207,7 +208,10 @@ class GlobalLiveCoordinator:
             basket.last_seen_at = at
             basket.current_camera_id = camera_id
             basket.confidence = float(detection["confidence"])
-            basket.tracking_status = "TRACKING"
+            if (basket.process_state or {}).get("z1_lifo_violation"):
+                basket.tracking_status = "LIFO_HOLD"
+            elif basket.tracking_status not in {"IDENTITY_HOLD", "LIFO_HOLD"}:
+                basket.tracking_status = "TRACKING"
             state = dict(basket.process_state or {})
             state["basket_state"] = detection.get("class_name", state.get("basket_state"))
             self._remember_detection(state, detection)
@@ -222,12 +226,20 @@ class GlobalLiveCoordinator:
                     select(GlobalBasket).where(
                         GlobalBasket.current_camera_id == camera_id,
                         GlobalBasket.status == "ACTIVE",
-                        GlobalBasket.tracking_status != "LOST",
+                        GlobalBasket.tracking_status.notin_(
+                            ("LOST", "IDENTITY_HOLD", "LIFO_HOLD")
+                        ),
                     )
                 )
                 messages = []
                 now = utc_now()
                 for basket in baskets:
+                    violation = (basket.process_state or {}).get("z1_lifo_violation")
+                    if violation:
+                        basket.tracking_status = "LIFO_HOLD"
+                        basket.review_required = False
+                        basket.review_reason = violation.get("reason")
+                        continue
                     gap = (
                         (now - basket.last_seen_at).total_seconds()
                         if basket.last_seen_at is not None
@@ -251,8 +263,9 @@ class GlobalLiveCoordinator:
                           visible_track_refs: set[str]) -> int | None:
         created_event = None
         identity_event = None
+        review_event = None
         basket_pk = None
-        with session_scope() as db:
+        with self._lock, session_scope() as db:
             occupying = list(db.scalars(
                 select(GlobalBasket)
                 .where(GlobalBasket.current_zone == "Z1", GlobalBasket.status == "ACTIVE")
@@ -275,8 +288,32 @@ class GlobalLiveCoordinator:
             uncertain_candidates = [
                 basket for basket in occupying if basket.id not in visible_basket_ids
             ]
-            matched = self._best_identity_match(uncertain_candidates, detection, at)
-            if matched is not None:
+            eligible_candidates = [
+                basket for basket in uncertain_candidates
+                if basket.tracking_status not in {"IDENTITY_HOLD", "LIFO_HOLD"}
+            ]
+            pending_review = self._pending_identity_review(
+                db, camera_id, track_ref, "Z1"
+            )
+            matched = (
+                None
+                if pending_review
+                else self._best_identity_match(eligible_candidates, detection, at)
+            )
+            if pending_review:
+                review_event = self._review(
+                    db,
+                    camera_id,
+                    track_ref,
+                    "Z1",
+                    "AMBIGUOUS_IDENTITY",
+                    eligible_candidates,
+                    "A tracker may refer to more than one active basket.",
+                    at,
+                    {"camera_id": camera_id, "tracker": track_ref, "zone_id": "Z1",
+                     "detection": detection},
+                )
+            elif matched is not None:
                 state = dict(matched.process_state or {})
                 self._remember_detection(state, detection)
                 matched.process_state = state
@@ -308,13 +345,26 @@ class GlobalLiveCoordinator:
                     "camera_id": camera_id,
                     "zone_id": "Z1",
                 }
-            elif uncertain_candidates and not self._clearly_distinct(
-                uncertain_candidates, detection
+            elif eligible_candidates and not self._clearly_distinct(
+                eligible_candidates, detection
             ):
-                self._mark_identity_hold(uncertain_candidates)
-                return None
+                review_event = self._review(
+                    db,
+                    camera_id,
+                    track_ref,
+                    "Z1",
+                    "AMBIGUOUS_IDENTITY",
+                    eligible_candidates,
+                    "A tracker may refer to more than one active basket.",
+                    at,
+                    {"camera_id": camera_id, "tracker": track_ref, "zone_id": "Z1",
+                     "detection": detection},
+                )
+            elif uncertain_candidates:
+                # Held candidates remain unavailable until their pending review is resolved.
+                pass
             else:
-                capacity = 2
+                capacity = int(ZONE_DEFINITIONS["Z1"]["capacity"])
                 if len(occupying) >= capacity:
                     if occupying:
                         self._insert_event(
@@ -329,7 +379,7 @@ class GlobalLiveCoordinator:
                                 "attempted_tracker": track_ref,
                                 "rejected": True,
                                 "capacity": capacity,
-                                "reason": "Z1 capacity is full or not configured",
+                                "reason": "Factory-defined Z1 capacity is full",
                             },
                         )
                     return None
@@ -376,6 +426,8 @@ class GlobalLiveCoordinator:
                     "camera_id": camera_id,
                     "zone_id": "Z1",
                 }
+        if review_event:
+            hub.publish(review_event)
         if identity_event:
             hub.publish(identity_event)
         if created_event:
@@ -412,7 +464,9 @@ class GlobalLiveCoordinator:
 
     def _resolve_or_hold(self, camera_id: str, track_ref: str, detection: dict,
                          zone_id: str, at: datetime) -> int | None:
-        with session_scope() as db:
+        review_event = None
+        matched_id = None
+        with self._lock, session_scope() as db:
             baskets = list(db.scalars(
                 select(GlobalBasket).where(GlobalBasket.status == "ACTIVE")
             ))
@@ -422,9 +476,16 @@ class GlobalLiveCoordinator:
             ]
             candidates = [
                 basket for basket in possible
-                if self._transition_allowed(db, basket, zone_id, check_only=True)
+                if self._transition_allowed(db, basket, zone_id, at=at, check_only=True)
+                and basket.tracking_status not in {"IDENTITY_HOLD", "LIFO_HOLD"}
             ]
-            matched = self._best_identity_match(candidates, detection, at)
+            pending_review = self._pending_identity_review(
+                db, camera_id, track_ref, zone_id
+            )
+            matched = (
+                None if pending_review
+                else self._best_identity_match(candidates, detection, at)
+            )
             if matched is not None:
                 state = dict(matched.process_state or {})
                 self._remember_detection(state, detection)
@@ -441,9 +502,23 @@ class GlobalLiveCoordinator:
                     "IDENTITY_LINK_CONFIRMED", camera_id, zone_id, at,
                     {"tracker": track_ref, "resolution": "unique appearance match", **detection},
                 )
-                return matched.id
-            self._mark_identity_hold(possible)
-            return None
+                matched_id = matched.id
+            elif candidates or pending_review:
+                review_event = self._review(
+                    db,
+                    camera_id,
+                    track_ref,
+                    zone_id,
+                    "AMBIGUOUS_IDENTITY",
+                    candidates,
+                    "No unique eligible basket identity match was found.",
+                    at,
+                    {"camera_id": camera_id, "tracker": track_ref, "zone_id": zone_id,
+                     "detection": detection},
+                )
+        if review_event:
+            hub.publish(review_event)
+        return matched_id
 
     @staticmethod
     def _identity_handoff_possible(basket: GlobalBasket, zone_id: str,
@@ -466,7 +541,11 @@ class GlobalLiveCoordinator:
         if basket.current_zone not in {None, "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"}:
             return False
         required_zones = set(state.get("required_process_zones") or [])
-        return not required_zones or zone_id in required_zones
+        invalid_alternative_route = {"Z6", "Z7"}.issubset(required_zones)
+        return (
+            not invalid_alternative_route
+            and (not required_zones or zone_id in required_zones)
+        )
 
     @staticmethod
     def _remember_detection(state: dict, detection: dict) -> None:
@@ -487,11 +566,15 @@ class GlobalLiveCoordinator:
         return value
 
     @staticmethod
-    def _mark_identity_hold(candidates: list[GlobalBasket]) -> None:
+    def _mark_identity_hold(candidates: list[GlobalBasket], reason: str) -> None:
         for basket in candidates:
+            if basket.tracking_status != "IDENTITY_HOLD":
+                state = dict(basket.process_state or {})
+                state["_identity_hold_previous_status"] = basket.tracking_status
+                basket.process_state = state
             basket.tracking_status = "IDENTITY_HOLD"
-            basket.review_required = False
-            basket.review_reason = None
+            basket.review_required = True
+            basket.review_reason = reason
 
     @staticmethod
     def _best_identity_match(candidates: list[GlobalBasket],
@@ -556,10 +639,17 @@ class GlobalLiveCoordinator:
         return bool(scores) and max(scores) < IDENTITY_DISTINCT_THRESHOLD
 
     def _transition_allowed(self, db, basket: GlobalBasket, zone_id: str,
+                            at: datetime | None = None,
                             check_only: bool = False) -> bool:
         state = basket.process_state or {}
         visited = set(state.get("visited_zones", []))
         current = basket.current_zone
+        required_zones = set(state.get("required_process_zones") or [])
+        if (
+            basket.tracking_status in {"IDENTITY_HOLD", "LIFO_HOLD"}
+            or state.get("z1_lifo_violation")
+        ):
+            return False
         if zone_id in {"Z2", "Z3"}:
             if zone_id in visited or current not in {"Z1", None}:
                 return False
@@ -573,15 +663,35 @@ class GlobalLiveCoordinator:
             batch = db.get(GlobalLiveBatch, membership.batch_id)
             if batch is None or batch.status != "FORMED":
                 return False
+            members = list(db.scalars(
+                select(GlobalLiveBatchMembership).where(
+                    GlobalLiveBatchMembership.batch_id == membership.batch_id
+                )
+            ))
+            if (
+                len(members) != 2
+                or {member.slot for member in members} != {1, 2}
+            ):
+                return False
             expected = "Z2" if membership.slot == 2 else "Z3"
             if zone_id != expected:
                 return False
+            if zone_id == "Z3":
+                slot_two_id = self._valid_slot_two_id(db, basket)
+                if (
+                    slot_two_id is None
+                    or self._z1_lifo_assessment(
+                        db, basket.id, slot_two_id, at
+                    ) != "PROVEN"
+                ):
+                    return False
             return self._capacity_available(db, basket.id, zone_id)
         if zone_id not in PROCESS_ZONES:
             return False
+        if {"Z6", "Z7"}.issubset(required_zones):
+            return False
         if not ({"Z2", "Z3"} & visited):
             return False
-        required_zones = set(state.get("required_process_zones") or [])
         if not required_zones or zone_id not in required_zones:
             return False
         if current not in {None, "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"}:
@@ -639,40 +749,24 @@ class GlobalLiveCoordinator:
     def set_zone_capacity(self, zone_id: str, capacity: int, username: str) -> dict:
         if zone_id not in PROCESS_ZONES:
             raise ValueError("Capacity can only be configured for process tanks Z4-Z7.")
-        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
-            raise ValueError("capacity must be a positive integer.")
-        with self._lock, session_scope() as db:
-            occupied = db.scalar(
-                select(func.count()).select_from(GlobalBasket).where(
-                    GlobalBasket.current_zone == zone_id,
-                    GlobalBasket.status == "ACTIVE",
-                )
-            ) or 0
-            if occupied > capacity:
-                raise ValueError(
-                    f"Capacity cannot be set below the current occupancy ({occupied})."
-                )
-            row = db.get(GlobalZoneCapacity, zone_id)
-            if row is None:
-                row = GlobalZoneCapacity(
-                    zone_id=zone_id,
-                    capacity=capacity,
-                    occupied=occupied,
-                    updated_at=utc_now(),
-                )
-                db.add(row)
-            else:
-                row.capacity = capacity
-                row.occupied = occupied
-                row.updated_at = utc_now()
-            result = {
-                "zone_id": zone_id,
-                "capacity": capacity,
-                "occupancy": occupied,
-                "updated_by": username,
-                "updated_at": row.updated_at.isoformat(),
-            }
-        hub.publish({"type": "global_live", "event": "zone_capacity", **result})
+        factory_capacity = int(ZONE_DEFINITIONS[zone_id]["capacity"])
+        if isinstance(capacity, bool) or not isinstance(capacity, int):
+            raise ValueError("capacity must match the factory-defined capacity.")
+        if capacity != factory_capacity:
+            raise ValueError(
+                f"{zone_id} has a factory-defined capacity of {factory_capacity}."
+            )
+        result = {
+            "zone_id": zone_id,
+            "capacity": factory_capacity,
+            "occupancy": sum(
+                row["occupancy"] for row in self.availability_snapshot()
+                if row["zone_id"] == zone_id
+            ),
+            "capacity_configured": True,
+            "updated_by": None,
+            "updated_at": None,
+        }
         return result
 
     def set_basket_route(self, basket_id: str, required_zones: list[str],
@@ -680,6 +774,8 @@ class GlobalLiveCoordinator:
         zones = list(dict.fromkeys(required_zones))
         if any(zone not in PROCESS_ZONES for zone in zones):
             raise ValueError("Required process zones must be selected from Z4-Z7.")
+        if {"Z6", "Z7"}.issubset(zones):
+            raise ValueError("Z6 and Z7 are alternative routes and cannot both be selected.")
         with self._lock, session_scope() as db:
             basket = db.scalar(
                 select(GlobalBasket).where(GlobalBasket.basket_id == basket_id)
@@ -689,25 +785,14 @@ class GlobalLiveCoordinator:
             if basket.status != "ACTIVE":
                 raise ValueError("A completed basket route cannot be changed.")
             state = dict(basket.process_state or {})
-            existing_zones = set(state.get("required_process_zones") or [])
-            newly_required = set(zones) - existing_zones
-            unavailable_new = [
-                zone for zone in newly_required if not self._zone_available(zone)
+            unavailable_zones = [
+                zone for zone in zones if not self._zone_available(zone)
             ]
-            if unavailable_new:
+            if unavailable_zones:
                 raise ValueError(
-                    "Unavailable process tanks cannot be added to a basket route: "
-                    + ", ".join(sorted(unavailable_new))
+                    "Unavailable process tanks cannot be selected for a basket route: "
+                    + ", ".join(sorted(unavailable_zones))
                 )
-            if existing_zones != set(zones):
-                unavailable_existing = [
-                    zone for zone in existing_zones if not self._zone_available(zone)
-                ]
-                if unavailable_existing:
-                    raise ValueError(
-                        "A saved route is held while a required tank is unavailable: "
-                        + ", ".join(sorted(unavailable_existing))
-                    )
             visited = set(state.get("visited_zones", []))
             if basket.current_zone not in {"Z1", "Z2", "Z3", None} or visited & PROCESS_ZONES:
                 raise ValueError(
@@ -751,20 +836,15 @@ class GlobalLiveCoordinator:
             for zone_id, basket_id in active_baskets:
                 if zone_id in occupied:
                     occupied[zone_id].append(basket_id)
-            configured_capacity = {
-                row.zone_id: int(row.capacity)
-                for row in db.scalars(select(GlobalZoneCapacity))
-            }
 
-        fixed_capacity = {"Z1": 2, "Z2": 1, "Z3": 1}
         for zone_id in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"):
             with self._lock:
                 override = self._availability.get(zone_id)
             basket_ids = occupied[zone_id]
-            capacity = fixed_capacity.get(zone_id, configured_capacity.get(zone_id))
+            capacity = int(ZONE_DEFINITIONS[zone_id]["capacity"])
             occupancy = len(basket_ids)
 
-            if zone_id in fixed_capacity:
+            if zone_id in {"Z1", "Z2", "Z3"}:
                 status = "OCCUPIED" if capacity is not None and occupancy >= capacity else "AVAILABLE"
                 operational_status = "ACTIVE"
                 cleaning_status = "NOT_CLEANING"
@@ -804,7 +884,7 @@ class GlobalLiveCoordinator:
                 "capacity": capacity,
                 "capacity_configured": capacity is not None,
                 "basket_ids": basket_ids,
-                "updated_by": override["updated_by"] if override else "system",
+                "updated_by": override["updated_by"] if override else None,
                 "updated_at": updated_at,
                 "data_source": data_source,
             })
@@ -830,14 +910,12 @@ class GlobalLiveCoordinator:
 
     @staticmethod
     def _zone_capacity(db, zone_id: str) -> int | None:
-        row = db.get(GlobalZoneCapacity, zone_id)
-        if row is None or row.capacity < 1:
-            return None
-        return int(row.capacity)
+        capacity = ZONE_DEFINITIONS.get(zone_id, {}).get("capacity")
+        return int(capacity) if capacity is not None else None
 
     @classmethod
     def _capacity_available(cls, db, basket_pk: int, zone_id: str) -> bool:
-        capacity = 1 if zone_id in {"Z2", "Z3"} else cls._zone_capacity(db, zone_id)
+        capacity = cls._zone_capacity(db, zone_id)
         if capacity is None:
             return False
         occupied = db.scalar(select(func.count()).select_from(GlobalBasket).where(
@@ -847,76 +925,232 @@ class GlobalLiveCoordinator:
         )) or 0
         return occupied < capacity
 
+    @staticmethod
+    def _valid_slot_two_id(db, basket: GlobalBasket) -> int | None:
+        slot_one = db.scalar(
+            select(GlobalLiveBatchMembership).where(
+                GlobalLiveBatchMembership.global_basket_id == basket.id,
+                GlobalLiveBatchMembership.slot == 1,
+            )
+        )
+        batch = db.get(GlobalLiveBatch, slot_one.batch_id) if slot_one else None
+        if batch is None or batch.status != "FORMED":
+            return None
+        members = list(db.scalars(
+            select(GlobalLiveBatchMembership).where(
+                GlobalLiveBatchMembership.batch_id == batch.batch_id
+            )
+        ))
+        if len(members) != 2 or {member.slot for member in members} != {1, 2}:
+            return None
+        slot_two = next(member for member in members if member.slot == 2)
+        return slot_two.global_basket_id
+
+    @staticmethod
+    def _latest_z1_visit(db, basket_pk: int) -> GlobalZoneVisit | None:
+        return db.scalar(
+            select(GlobalZoneVisit)
+            .where(
+                GlobalZoneVisit.global_basket_id == basket_pk,
+                GlobalZoneVisit.zone_id == "Z1",
+            )
+            .order_by(GlobalZoneVisit.entry_at.desc(), GlobalZoneVisit.visit_no.desc())
+            .limit(1)
+        )
+
+    def _z1_lifo_assessment(
+        self,
+        db,
+        slot_one_id: int,
+        slot_two_id: int,
+        slot_one_exit_at: datetime | None,
+    ) -> str:
+        slot_one_visit = self._latest_z1_visit(db, slot_one_id)
+        slot_two_visit = self._latest_z1_visit(db, slot_two_id)
+        if (
+            slot_one_visit is None
+            or slot_two_visit is None
+            or slot_one_visit.entry_at is None
+            or slot_two_visit.entry_at is None
+            or "Z1" not in CAMERA_ZONE_MAP.get(slot_one_visit.camera_id, [])
+            or "Z1" not in CAMERA_ZONE_MAP.get(slot_two_visit.camera_id, [])
+            or slot_one_visit.entry_at >= slot_two_visit.entry_at
+        ):
+            return "UNVERIFIED"
+        if (
+            slot_one_visit.exit_at is not None
+            and slot_one_visit.exit_at < slot_one_visit.entry_at
+        ):
+            return "UNVERIFIED"
+        if slot_two_visit.exit_at is not None and slot_two_visit.exit_at < slot_two_visit.entry_at:
+            return "UNVERIFIED"
+        if (
+            slot_one_exit_at is not None
+            and slot_one_exit_at < slot_one_visit.entry_at
+        ):
+            return "UNVERIFIED"
+        if (
+            slot_one_visit.exit_at is not None
+            and slot_one_exit_at is not None
+            and slot_one_exit_at < slot_one_visit.exit_at
+        ):
+            return "UNVERIFIED"
+        first_exit = slot_one_visit.exit_at or slot_one_exit_at
+        if first_exit is None:
+            return "UNVERIFIED"
+        if slot_two_visit.exit_at is None or slot_two_visit.exit_at >= first_exit:
+            return "VIOLATION"
+        return "PROVEN"
+
+    def _latch_lifo_violation(
+        self,
+        db,
+        basket: GlobalBasket,
+        camera_id: str,
+        at: datetime,
+        detection: dict,
+    ) -> dict | None:
+        state = dict(basket.process_state or {})
+        if state.get("z1_lifo_violation"):
+            return None
+        visit_no = self._visit_no(db, basket.id, "Z1")
+        violation = {
+            "observed_at": at.isoformat(),
+            "visit_no": visit_no,
+            "reason": "Slot 1 attempted to exit Z1 before slot 2's persisted Z1 exit.",
+        }
+        state["z1_lifo_violation"] = violation
+        basket.process_state = state
+        basket.tracking_status = "LIFO_HOLD"
+        basket.review_required = False
+        basket.review_reason = violation["reason"]
+        self._insert_event(
+            db,
+            basket.id,
+            f"Z1_LIFO_VIOLATION:{basket.basket_id}:{visit_no}",
+            "Z1_LIFO_VIOLATION",
+            camera_id,
+            "Z1",
+            at,
+            {**violation, **detection},
+        )
+        return {
+            "type": "global_live",
+            "event": "lifo_violation",
+            "basket_id": basket.basket_id,
+            "camera_id": camera_id,
+            "zone_id": "Z1",
+            "tracking_status": "LIFO_HOLD",
+            "violation": violation,
+        }
+
     def _enter_zone(self, basket_pk: int, camera_id: str, track_ref: str,
                     detection: dict, zone_id: str, at: datetime):
         with session_scope() as db:
-            basket = db.get(GlobalBasket, basket_pk)
-            if basket is None or basket.status != "ACTIVE":
-                return None
-            state = dict(basket.process_state or {})
-            if basket.current_zone == zone_id:
-                basket.last_seen_at = at
-                basket.confidence = float(detection["confidence"])
-                basket.current_camera_id = camera_id
-                basket.tracking_status = "TRACKING"
-                self._remember_detection(state, detection)
-                basket.process_state = state
-                return None
-            if not self._transition_allowed(db, basket, zone_id):
-                return self._reject_transition(db, basket, camera_id, zone_id, at, detection)
-            previous = basket.current_zone
-            previous_location = previous or state.get("previous_zone")
-            if previous:
-                self._close_current_visit(db, basket, previous, at, detection)
-                self._insert_event(
-                    db, basket.id, f"ZONE_EXIT:{basket.basket_id}:{previous}:{self._visit_no(db, basket.id, previous)}",
-                    "ZONE_EXIT", camera_id, previous, at,
-                    {
-                        **detection,
-                        "previous_location": previous,
-                        "current_location": zone_id,
-                    },
-                )
-            visit_no = self._visit_no(db, basket.id, zone_id) + 1
-            self._insert_visit(db, basket.id, camera_id, zone_id, visit_no, at, detection)
-            visited = list(state.get("visited_zones", []))
-            if zone_id not in visited:
-                visited.append(zone_id)
-            state["visited_zones"] = visited
-            route = list(state.get("route", []))
-            route.append(zone_id)
-            state["route"] = route
-            versions = dict(state.get("zone_config_versions", {}))
-            versions[zone_id] = detection.get("zone_config_version")
-            state["zone_config_versions"] = versions
-            state["basket_state"] = detection.get("class_name", state.get("basket_state"))
-            state["previous_zone"] = previous_location
-            self._remember_detection(state, detection)
-            basket.current_zone = zone_id
-            basket.current_camera_id = camera_id
+            return self._enter_zone_in_session(
+                db, basket_pk, camera_id, track_ref, detection, zone_id, at
+            )
+
+    def _enter_zone_in_session(
+        self,
+        db,
+        basket_pk: int,
+        camera_id: str,
+        track_ref: str,
+        detection: dict,
+        zone_id: str,
+        at: datetime,
+    ):
+        basket = db.get(GlobalBasket, basket_pk)
+        if basket is None or basket.status != "ACTIVE":
+            return None
+        violation = (basket.process_state or {}).get("z1_lifo_violation")
+        if violation:
+            basket.tracking_status = "LIFO_HOLD"
+            basket.review_required = False
+            basket.review_reason = violation.get("reason")
+            return None
+        if basket.tracking_status in {"IDENTITY_HOLD", "LIFO_HOLD"}:
             basket.last_seen_at = at
             basket.confidence = float(detection["confidence"])
+            basket.current_camera_id = camera_id
+            return None
+        state = dict(basket.process_state or {})
+        if basket.current_zone == zone_id:
+            basket.last_seen_at = at
+            basket.confidence = float(detection["confidence"])
+            basket.current_camera_id = camera_id
             basket.tracking_status = "TRACKING"
+            self._remember_detection(state, detection)
             basket.process_state = state
+            return None
+        slot_two_id = (
+            self._valid_slot_two_id(db, basket) if zone_id == "Z3" else None
+        )
+        if slot_two_id is not None:
+            lifo_assessment = self._z1_lifo_assessment(
+                db, basket.id, slot_two_id, at
+            )
+            if lifo_assessment == "VIOLATION":
+                return self._latch_lifo_violation(db, basket, camera_id, at, detection)
+            if lifo_assessment != "PROVEN":
+                return self._reject_transition(
+                    db, basket, camera_id, zone_id, at, detection
+                )
+        if not self._transition_allowed(db, basket, zone_id, at=at):
+            return self._reject_transition(db, basket, camera_id, zone_id, at, detection)
+        previous = basket.current_zone
+        previous_location = previous or state.get("previous_zone")
+        if previous:
+            self._close_current_visit(db, basket, previous, at, detection)
             self._insert_event(
-                db, basket.id, f"ZONE_ENTER:{basket.basket_id}:{zone_id}:{visit_no}",
-                "ZONE_ENTER", camera_id, zone_id, at,
+                db, basket.id, f"ZONE_EXIT:{basket.basket_id}:{previous}:{self._visit_no(db, basket.id, previous)}",
+                "ZONE_EXIT", camera_id, previous, at,
                 {
                     **detection,
-                    "previous_location": previous_location,
+                    "previous_location": previous,
                     "current_location": zone_id,
                 },
             )
-            event = {
-                "type": "global_live",
-                "event": "zone_transition",
-                "basket_id": basket.basket_id,
-                "camera_id": camera_id,
-                "from_zone": previous_location,
-                "to_zone": zone_id,
-                "timestamp": at.isoformat(),
-            }
-            return event
+        visit_no = self._visit_no(db, basket.id, zone_id) + 1
+        self._insert_visit(db, basket.id, camera_id, zone_id, visit_no, at, detection)
+        visited = list(state.get("visited_zones", []))
+        if zone_id not in visited:
+            visited.append(zone_id)
+        state["visited_zones"] = visited
+        route = list(state.get("route", []))
+        route.append(zone_id)
+        state["route"] = route
+        versions = dict(state.get("zone_config_versions", {}))
+        versions[zone_id] = detection.get("zone_config_version")
+        state["zone_config_versions"] = versions
+        state["basket_state"] = detection.get("class_name", state.get("basket_state"))
+        state["previous_zone"] = previous_location
+        self._remember_detection(state, detection)
+        basket.current_zone = zone_id
+        basket.current_camera_id = camera_id
+        basket.last_seen_at = at
+        basket.confidence = float(detection["confidence"])
+        basket.tracking_status = "TRACKING"
+        basket.process_state = state
+        self._insert_event(
+            db, basket.id, f"ZONE_ENTER:{basket.basket_id}:{zone_id}:{visit_no}",
+            "ZONE_ENTER", camera_id, zone_id, at,
+            {
+                **detection,
+                "previous_location": previous_location,
+                "current_location": zone_id,
+            },
+        )
+        return {
+            "type": "global_live",
+            "event": "zone_transition",
+            "basket_id": basket.basket_id,
+            "camera_id": camera_id,
+            "from_zone": previous_location,
+            "to_zone": zone_id,
+            "timestamp": at.isoformat(),
+        }
 
     def _exit_current_zone(self, basket_pk: int, camera_id: str,
                            detection: dict, at: datetime):
@@ -925,6 +1159,31 @@ class GlobalLiveCoordinator:
             if basket is None or not basket.current_zone:
                 return None
             zone_id = basket.current_zone
+            violation = (basket.process_state or {}).get("z1_lifo_violation")
+            if violation:
+                basket.tracking_status = "LIFO_HOLD"
+                basket.review_required = False
+                basket.review_reason = violation.get("reason")
+                return None
+            if basket.tracking_status in {"IDENTITY_HOLD", "LIFO_HOLD"}:
+                return None
+            slot_two_id = (
+                self._valid_slot_two_id(db, basket) if zone_id == "Z1" else None
+            )
+            if slot_two_id is not None:
+                lifo_assessment = self._z1_lifo_assessment(
+                    db, basket.id, slot_two_id, at
+                )
+                if lifo_assessment == "VIOLATION":
+                    event = self._latch_lifo_violation(
+                        db, basket, camera_id, at, detection
+                    )
+                    return [event] if event else None
+                if lifo_assessment != "PROVEN":
+                    event = self._reject_transition(
+                        db, basket, camera_id, zone_id, at, detection
+                    )
+                    return [event]
             was_active = basket.status == "ACTIVE"
             self._close_current_visit(db, basket, zone_id, at, detection, allow_complete=True)
             visit_no = self._visit_no(db, basket.id, zone_id)
@@ -1013,8 +1272,8 @@ class GlobalLiveCoordinator:
 
     def _resolve_review(self, review_id: int, basket_id: str | None, accepted: bool):
         at = utc_now()
-        follow_up = None
-        emitted = None
+        emitted = []
+        failure = None
         with session_scope() as db:
             review = db.get(GlobalIdentityReview, review_id)
             if review is None:
@@ -1024,71 +1283,121 @@ class GlobalLiveCoordinator:
             if accepted and review.review_type == "CAPACITY_REJECTION":
                 raise ValueError("A capacity rejection cannot be converted into a basket")
             resolution = dict(review.resolution or {})
+            selected = None
             if accepted:
                 candidate = db.scalar(select(GlobalBasket).where(GlobalBasket.basket_id == basket_id))
                 if candidate is None:
                     raise ValueError("Selected basket does not exist")
                 if candidate.status != "ACTIVE":
                     raise ValueError("Selected basket is not active")
-                if review.candidate_basket_ids and basket_id not in review.candidate_basket_ids:
+                if basket_id not in (review.candidate_basket_ids or []):
                     raise ValueError("Selected basket is not one of the review candidates")
                 camera_id = review.evidence.get("camera_id")
                 track_ref = review.evidence.get("tracker")
                 zone_id = review.evidence.get("zone_id")
                 if not camera_id or not track_ref:
                     raise ValueError("Review does not contain a resolvable tracker reference")
+                pending_reviews = list(db.scalars(
+                    select(GlobalIdentityReview).where(
+                        GlobalIdentityReview.status == "PENDING",
+                        GlobalIdentityReview.id != review.id,
+                    )
+                ))
+                other_pending_reviews = [
+                    pending for pending in pending_reviews
+                    if candidate.basket_id in (pending.candidate_basket_ids or [])
+                ]
                 if (
-                    zone_id
-                    and candidate.current_zone != zone_id
-                    and not self._transition_allowed(db, candidate, zone_id)
+                    candidate.tracking_status == "LIFO_HOLD"
+                    or (candidate.process_state or {}).get("z1_lifo_violation")
                 ):
-                    raise ValueError("Selected basket is no longer eligible for this zone transition")
-                self._confirm_link(db, candidate.id, camera_id, track_ref, at, review.evidence)
-                self._insert_event(
-                    db, candidate.id, f"IDENTITY_REVIEW_CONFIRMED:{review.id}",
-                    "IDENTITY_LINK_CONFIRMED", camera_id,
-                    zone_id, at,
-                    {"review_id": review.id, "tracker": track_ref, "manual": True},
-                )
-                candidate.review_required = False
-                candidate.review_reason = None
-                candidate.current_camera_id = camera_id
-                candidate.last_seen_at = at
-                candidate.tracking_status = "TRACKING"
-                resolution.update({"basket_id": basket_id, "action": "CONFIRMED"})
-                detection = review.evidence.get("detection")
-                if detection and zone_id:
-                    detection["basket_id"] = candidate.basket_id
-                    follow_up = (candidate.id, camera_id, track_ref, detection, zone_id)
+                    raise ValueError("Selected basket is held for a Z1 LIFO violation")
+                if zone_id and candidate.current_zone != zone_id and not other_pending_reviews:
+                    slot_two_id = (
+                        self._valid_slot_two_id(db, candidate)
+                        if zone_id == "Z3" else None
+                    )
+                    lifo_assessment = (
+                        self._z1_lifo_assessment(
+                            db, candidate.id, slot_two_id, at
+                        )
+                        if slot_two_id is not None else "UNVERIFIED"
+                    )
+                    if lifo_assessment == "VIOLATION":
+                        violation_event = self._latch_lifo_violation(
+                            db, candidate, camera_id, at,
+                            review.evidence.get("detection") or review.evidence,
+                        )
+                        if violation_event:
+                            emitted.append(violation_event)
+                        failure = "Selected basket is held because Z1 exit order is not proven"
+                    else:
+                        if zone_id == "Z3" and lifo_assessment != "PROVEN":
+                            raise ValueError(
+                                "Selected basket's persisted Z1 visits do not prove the required exit order"
+                            )
+                        previous_status = candidate.tracking_status
+                        if previous_status == "IDENTITY_HOLD":
+                            candidate.tracking_status = "TRACKING"
+                        if not self._transition_allowed(db, candidate, zone_id, at=at):
+                            candidate.tracking_status = previous_status
+                            raise ValueError(
+                                "Selected basket is no longer eligible for this zone transition"
+                            )
+                if failure is None:
+                    self._confirm_link(
+                        db, candidate.id, camera_id, track_ref, at, review.evidence
+                    )
+                    self._insert_event(
+                        db, candidate.id, f"IDENTITY_REVIEW_CONFIRMED:{review.id}",
+                        "IDENTITY_LINK_CONFIRMED", camera_id,
+                        zone_id, at,
+                        {"review_id": review.id, "tracker": track_ref, "manual": True},
+                    )
+                    candidate.current_camera_id = camera_id
+                    candidate.last_seen_at = at
+                    resolution.update({"basket_id": basket_id, "action": "CONFIRMED"})
+                    detection = dict(review.evidence.get("detection") or {})
+                    if detection:
+                        detection["basket_id"] = candidate.basket_id
+                        if not other_pending_reviews and zone_id:
+                            follow_up_event = self._enter_zone_in_session(
+                                db, candidate.id, camera_id, track_ref,
+                                detection, zone_id, at,
+                            )
+                            if follow_up_event and follow_up_event.get("event") == "transition_rejected":
+                                raise ValueError(
+                                    "Selected basket is no longer eligible for this zone transition"
+                                )
+                            if follow_up_event:
+                                emitted.append(follow_up_event)
+                    selected = candidate
             else:
                 resolution["action"] = "REJECTED"
-                camera_id = review.evidence.get("camera_id")
-                track_ref = review.evidence.get("tracker")
-                if camera_id and track_ref:
-                    proposed = db.scalars(select(GlobalBasketLink).where(
-                        GlobalBasketLink.camera_id == camera_id,
-                        GlobalBasketLink.local_track_id == track_ref,
-                        GlobalBasketLink.link_status == "PROPOSED",
-                    )).all()
-                    for link in proposed:
-                        link.link_status = "SUPERSEDED"
-            review.status = "CONFIRMED" if accepted else "REJECTED"
-            review.resolution = resolution
-            review.resolved_at = at
-            result = {"id": review.id, "status": review.status, "resolution": resolution}
-            emitted = {
-                "type": "global_live",
-                "event": "identity_review_resolved",
-                "review_id": review.id,
-                "status": review.status,
-                "basket_id": basket_id,
-            }
-        if emitted:
-            hub.publish(emitted)
-        if follow_up:
-            event = self._enter_zone(*follow_up, at=at)
-            if event:
+            if failure is None:
+                review.status = "CONFIRMED" if accepted else "REJECTED"
+                review.resolution = resolution
+                review.resolved_at = at
+                candidate_ids = list(review.candidate_basket_ids or [])
+                self._recompute_identity_holds(
+                    db,
+                    candidate_ids,
+                    confirmed_basket_id=selected.basket_id if selected else None,
+                )
+                result = {"id": review.id, "status": review.status, "resolution": resolution}
+                emitted.append({
+                    "type": "global_live",
+                    "event": "identity_review_resolved",
+                    "review_id": review.id,
+                    "status": review.status,
+                    "basket_id": basket_id,
+                })
+        if failure:
+            for event in emitted:
                 hub.publish(event)
+            raise ValueError(failure)
+        for event in emitted:
+            hub.publish(event)
         return result
 
     def _confirm_link(self, db, basket_pk: int, camera_id: str, track_ref: str,
@@ -1107,12 +1416,88 @@ class GlobalLiveCoordinator:
             session=db,
         )
 
-    def _review(self, db, key: str, review_type: str, candidates: list[str],
-                reason: str, at: datetime, evidence: dict):
-        review_id = self._persistence.create_identity_review(
-            key, review_type, candidates, reason, at, evidence, session=db
+    @staticmethod
+    def _identity_review_prefix(
+        camera_id: str, track_ref: str, zone_id: str
+    ) -> str:
+        identity = "\0".join((camera_id, track_ref, zone_id))
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        return f"global-live:{digest}:"
+
+    def _pending_identity_review(
+        self, db, camera_id: str, track_ref: str, zone_id: str
+    ) -> GlobalIdentityReview | None:
+        prefix = self._identity_review_prefix(camera_id, track_ref, zone_id)
+        return db.scalar(
+            select(GlobalIdentityReview)
+            .where(
+                GlobalIdentityReview.review_key.like(f"{prefix}%"),
+                GlobalIdentityReview.status == "PENDING",
+            )
+            .order_by(GlobalIdentityReview.created_at.desc(), GlobalIdentityReview.id.desc())
+            .limit(1)
         )
-        review = db.get(GlobalIdentityReview, review_id)
+
+    def _review(
+        self,
+        db,
+        camera_id: str,
+        track_ref: str,
+        zone_id: str,
+        review_type: str,
+        candidates: list[GlobalBasket],
+        reason: str,
+        at: datetime,
+        evidence: dict,
+    ):
+        prefix = self._identity_review_prefix(camera_id, track_ref, zone_id)
+        reviews = list(db.scalars(
+            select(GlobalIdentityReview)
+            .where(GlobalIdentityReview.review_key.like(f"{prefix}%"))
+            .order_by(GlobalIdentityReview.id)
+        ))
+        review = next(
+            (row for row in reversed(reviews) if row.status == "PENDING"),
+            None,
+        )
+        created = False
+        if review is None:
+            generations = []
+            for row in reviews:
+                try:
+                    generations.append(int(row.review_key[len(prefix):]))
+                except ValueError:
+                    continue
+            generation = max(generations, default=0) + 1
+            while review is None:
+                review_id, created = self._persistence.create_identity_review(
+                    f"{prefix}{generation}",
+                    review_type,
+                    [],
+                    reason,
+                    at,
+                    self._public_evidence(evidence),
+                    session=db,
+                )
+                review = db.get(GlobalIdentityReview, review_id)
+                if review.status != "PENDING":
+                    generation += 1
+                    review = None
+        previous_ids = list(review.candidate_basket_ids or [])
+        candidate_ids = list(dict.fromkeys(
+            previous_ids + [basket.basket_id for basket in candidates]
+        ))
+        if candidate_ids != previous_ids:
+            review.candidate_basket_ids = candidate_ids
+        by_basket_id = {basket.basket_id: basket for basket in candidates}
+        for candidate_id in candidate_ids:
+            candidate = by_basket_id.get(candidate_id) or db.scalar(
+                select(GlobalBasket).where(GlobalBasket.basket_id == candidate_id)
+            )
+            if candidate is not None and candidate.tracking_status != "LIFO_HOLD":
+                self._mark_identity_hold([candidate], review.reason)
+        if not created and candidate_ids == previous_ids:
+            return None
         return {
             "type": "global_live",
             "event": "identity_review",
@@ -1121,6 +1506,53 @@ class GlobalLiveCoordinator:
             "reason": review.reason,
             "candidates": review.candidate_basket_ids,
         }
+
+    def _recompute_identity_holds(
+        self,
+        db,
+        basket_ids: list[str],
+        confirmed_basket_id: str | None = None,
+    ) -> None:
+        pending_reviews = list(db.scalars(
+            select(GlobalIdentityReview).where(
+                GlobalIdentityReview.status == "PENDING"
+            ).order_by(GlobalIdentityReview.created_at, GlobalIdentityReview.id)
+        ))
+        for basket_id in basket_ids:
+            basket = db.scalar(
+                select(GlobalBasket).where(GlobalBasket.basket_id == basket_id)
+            )
+            if basket is None:
+                continue
+            if (basket.process_state or {}).get("z1_lifo_violation"):
+                basket.tracking_status = "LIFO_HOLD"
+                basket.review_required = False
+                basket.review_reason = (
+                    (basket.process_state or {}).get("z1_lifo_violation", {}).get("reason")
+                )
+                continue
+            if basket.tracking_status == "LIFO_HOLD":
+                continue
+            holding_reviews = [
+                review for review in pending_reviews
+                if basket_id in (review.candidate_basket_ids or [])
+            ]
+            if holding_reviews:
+                self._mark_identity_hold(
+                    [basket], holding_reviews[-1].reason
+                )
+            elif basket.tracking_status == "IDENTITY_HOLD" or basket.review_required:
+                state = dict(basket.process_state or {})
+                previous_status = state.pop("_identity_hold_previous_status", None)
+                basket.process_state = state
+                if basket.tracking_status == "IDENTITY_HOLD":
+                    basket.tracking_status = (
+                        "TRACKING"
+                        if basket_id == confirmed_basket_id
+                        else previous_status or "TRACKING"
+                    )
+                basket.review_required = False
+                basket.review_reason = None
 
     def _insert_event(self, db, basket_pk: int, event_key: str, event_type: str,
                       camera_id: str, zone_id: str | None, at: datetime, detail: dict):
@@ -1172,6 +1604,7 @@ class GlobalLiveCoordinator:
             state = dict(basket.process_state or {})
             visited = set(state.get("visited_zones", []))
             required_zones = set(state.get("required_process_zones") or [])
+            invalid_alternative_route = {"Z6", "Z7"}.issubset(required_zones)
             membership = db.scalar(
                 select(GlobalLiveBatchMembership).where(
                     GlobalLiveBatchMembership.global_basket_id == basket.id
@@ -1180,7 +1613,7 @@ class GlobalLiveCoordinator:
             expected_drain = (
                 "Z2" if membership and membership.slot == 2 else "Z3"
             )
-            complete = bool(required_zones) and (
+            complete = bool(required_zones) and not invalid_alternative_route and (
                 "Z1" in visited
                 and expected_drain in visited
                 and required_zones.issubset(visited)

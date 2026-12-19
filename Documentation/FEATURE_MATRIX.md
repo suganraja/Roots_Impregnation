@@ -7,9 +7,9 @@ Legend: **DONE** = implemented and covered by automated tests run in this build 
 | 1 | Dashboard | all | EXISTING | Stats from `/api/stats`. |
 | 2 | Live Monitoring | all | EXISTING + NEEDS RUNTIME CHECK | Needs `best.pt` and a reachable RTSP camera. |
 | 3 | Video Analysis | ADMIN, SUPER_ADMIN | EXISTING + NEEDS RUNTIME CHECK | 2 GB MP4, 8 MB chunks. No annotated-video download. |
-| 4 | Camera Management | all view, ADMIN+ edit | EXISTING | 5 cameras CAM-01..05; RTSP never returned. |
+| 4 | Camera Management | ADMIN, SUPER_ADMIN | EXISTING | 5 cameras CAM-01..05; RTSP never returned. |
 | 5 | Machine Connection | ADMIN, SUPER_ADMIN | PARTIAL | Registry, logs, telemetry store. **No real OPC UA / Modbus / MQTT adapter** - needs your PLC specs. Status stays NOT_CONFIGURED/DISCONNECTED, never faked. |
-| 6 | Zone & Tank Setup | all view, ADMIN+ edit | EXISTING | Z1-Z4 polygons per camera. |
+| 6 | Zone & Tank Setup | all view, ADMIN+ edit | EXISTING | Global LIVE configures Z1-Z7 on assigned cameras; legacy video analysis retains its separate Z1-Z4 engine. |
 | 7 | Batch Management | all | EXISTING | Basket ID vs Batch ID model preserved. |
 | 8 | Process Monitoring | all | EXISTING | |
 | 9 | Alerts & Anomalies | all | EXISTING | Anomaly list. Acknowledge/resolve workflow is not built. |

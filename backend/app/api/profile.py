@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .auth import COOKIE_NAME, decode_token, get_current_user, password_hasher
+from ..core.time_utils import utc_now
 from ..core.audit import write_audit
 from ..database.models import AuditLog, User
 from ..database.session import session_scope
@@ -69,6 +70,6 @@ def change_password(body: PasswordChange, user: User = Depends(get_current_user)
         if body.current_password == body.new_password:
             raise HTTPException(422, "New password must be different from the current password")
         u.password_hash = password_hasher.hash(body.new_password)
-        u.updated_at = datetime.utcnow()
+        u.updated_at = utc_now()
         write_audit(db, u, "PASSWORD_CHANGED", "USER", u.id)
     return dict(ok=True)

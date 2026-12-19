@@ -9,6 +9,7 @@ import threading
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ..database.global_live_models import (
     GlobalBasket,
@@ -497,7 +498,7 @@ class GlobalLivePersistence:
         evidence: dict | None = None,
         *,
         session=None,
-    ) -> int:
+    ) -> tuple[int, bool]:
         if session is None:
             with session_scope() as session:
                 return self.create_identity_review(
@@ -510,7 +511,7 @@ class GlobalLivePersistence:
             )
         )
         if existing is not None:
-            return existing.id
+            return existing.id, False
 
         review = GlobalIdentityReview(
             review_key=review_key,
@@ -521,6 +522,17 @@ class GlobalLivePersistence:
             reason=reason,
             created_at=created_at,
         )
-        session.add(review)
-        session.flush()
-        return review.id
+        try:
+            with session.begin_nested():
+                session.add(review)
+                session.flush()
+        except IntegrityError:
+            existing = session.scalar(
+                select(GlobalIdentityReview).where(
+                    GlobalIdentityReview.review_key == review_key
+                )
+            )
+            if existing is None:
+                raise
+            return existing.id, False
+        return review.id, True

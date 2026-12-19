@@ -16,7 +16,6 @@ from ..database.global_live_models import (
     GlobalIdentityReview,
     GlobalLiveBatch,
     GlobalLiveBatchMembership,
-    GlobalZoneCapacity,
     GlobalLiveZoneAvailabilityHistory,
     GlobalZoneVisit,
 )
@@ -89,6 +88,10 @@ def _report_status(
 ) -> str:
     required_zones = set(state.get("required_process_zones") or [])
     visited_zones = set(state.get("visited_zones") or [])
+    if {"Z6", "Z7"}.issubset(required_zones):
+        return "INVALID_ROUTE"
+    if state.get("z1_lifo_violation") or basket.tracking_status == "LIFO_HOLD":
+        return "LIFO_HOLD"
     closed_zones = {
         visit.zone_id for visit in visits if _visit_duration(visit) is not None
     }
@@ -268,12 +271,26 @@ def _basket_payload(
         if last_process_visit and _visit_duration(last_process_visit) is not None
         else None
     )
+    lifo_violation = public_state.get("z1_lifo_violation")
+    process_hold = dict(lifo_violation) if isinstance(lifo_violation, dict) else None
+    process_hold_reason = None
+    if basket.tracking_status == "LIFO_HOLD" or process_hold:
+        process_hold_reason = (
+            (process_hold or {}).get("reason") or basket.review_reason
+        )
     now = utc_now()
     return {
         "basket_id": basket.basket_id,
         "batch_id": basket.batch_id,
         "status": basket.status,
         "tracking_status": basket.tracking_status,
+        "process_hold": process_hold,
+        "process_hold_reason": process_hold_reason,
+        "route_configuration_error": (
+            "Z6 and Z7 are alternative routes and cannot both be required."
+            if {"Z6", "Z7"}.issubset(set(required_zones))
+            else None
+        ),
         "current_zone": basket.current_zone,
         "previous_zone": state.get("previous_zone"),
         "current_camera_id": basket.current_camera_id,
@@ -300,6 +317,7 @@ def _basket_payload(
             bool(state.get("required_process_complete"))
             and basket.status == "COMPLETED"
             and basket.completed_at is not None
+            and not {"Z6", "Z7"}.issubset(set(required_zones))
             if required_zones else None
         ),
         "basket_no": state.get("basket_no"),
@@ -463,6 +481,11 @@ def configure_basket_route(
         raise HTTPException(status_code=422, detail="required_zones must not contain duplicates")
     if any(zone not in {"Z4", "Z5", "Z6", "Z7"} for zone in payload.required_zones):
         raise HTTPException(status_code=422, detail="required_zones must contain only Z4-Z7")
+    if {"Z6", "Z7"}.issubset(payload.required_zones):
+        raise HTTPException(
+            status_code=422,
+            detail="Z6 and Z7 are alternative routes and cannot both be selected",
+        )
     try:
         return global_live_coordinator.set_basket_route(
             basket_id,
@@ -474,7 +497,10 @@ def configure_basket_route(
 
 
 @router.get("/identity-reviews")
-def identity_reviews(status: str = "PENDING", user=Depends(get_current_user)):
+def identity_reviews(
+    status: str = "PENDING",
+    user=Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
     with session_scope() as db:
         rows = db.scalars(
             select(GlobalIdentityReview)
@@ -485,7 +511,10 @@ def identity_reviews(status: str = "PENDING", user=Depends(get_current_user)):
 
 
 @router.get("/identity-reviews/{review_id}")
-def identity_review(review_id: int, user=Depends(get_current_user)):
+def identity_review(
+    review_id: int,
+    user=Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
     with session_scope() as db:
         row = db.get(GlobalIdentityReview, review_id)
         if row is None:
@@ -536,16 +565,11 @@ def _zone_occupancy(db) -> list[dict]:
     for basket in baskets:
         if basket.current_zone in occupied:
             occupied[basket.current_zone].append(basket.basket_id)
-    capacities = {
-        row.zone_id: int(row.capacity)
-        for row in db.scalars(select(GlobalZoneCapacity))
-    }
-    fixed_capacities = {"Z1": 2, "Z2": 1, "Z3": 1}
     return [{
         "zone_id": zone_id,
         "name": definition["name"],
-        "capacity": fixed_capacities.get(zone_id, capacities.get(zone_id)),
-        "capacity_configured": zone_id in fixed_capacities or zone_id in capacities,
+        "capacity": int(definition["capacity"]),
+        "capacity_configured": True,
         "occupancy": len(occupied[zone_id]),
         "basket_ids": occupied[zone_id],
     } for zone_id, definition in ZONE_DEFINITIONS.items()]
@@ -562,6 +586,9 @@ def process_status(user=Depends(get_current_user)):
             if row.status == "COMPLETED"
             and row.completed_at is not None
             and (row.process_state or {}).get("required_process_complete") is True
+            and not {"Z6", "Z7"}.issubset(
+                set((row.process_state or {}).get("required_process_zones") or [])
+            )
         ]
         process_started = lambda row: bool(
             set((row.process_state or {}).get("required_process_zones") or [])
@@ -607,6 +634,9 @@ def process_status(user=Depends(get_current_user)):
             "pending_process_count": pending_count,
             "identity_hold_count": sum(
                 row.tracking_status == "IDENTITY_HOLD" for row in active_baskets
+            ),
+            "lifo_hold_count": sum(
+                row.tracking_status == "LIFO_HOLD" for row in active_baskets
             ),
             "total_elapsed_s": total_elapsed_s,
             "active_elapsed_s": active_elapsed_s,

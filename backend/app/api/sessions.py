@@ -83,7 +83,11 @@ def start(body: StartBody):
         if registry.active_live(body.camera_id):
             raise HTTPException(409, "Live analysis is running for this camera. Stop it before analysing a video.")
         for old in registry.active_for_camera(body.camera_id):      # an older video run still going -> stop it first
-            old.stop_and_wait()
+            if not old.stop_and_wait():
+                raise HTTPException(
+                    409,
+                    "The previous analysis is still stopping. Retry after its camera worker has exited.",
+                )
     if body.kind == "video":
         if not body.upload_id:
             raise HTTPException(400, "upload_id required")
@@ -97,8 +101,8 @@ def start(body: StartBody):
             label = j.filename
         base = datetime.fromisoformat(body.recorded_at) if body.recorded_at else None
     elif body.kind == "live":
-        if registry.active_live(body.camera_id):
-            raise HTTPException(409, "Live analysis already running for this camera")
+        if registry.active_for_camera(body.camera_id):
+            raise HTTPException(409, "An analysis is already running for this camera")
         with session_scope() as db:
             c = db.get(Camera, body.camera_id)
             if not c:
@@ -110,8 +114,13 @@ def start(body: StartBody):
     sess = AnalysisSession(body.kind, source, body.camera_id, build_rules(body), body.conf or s.conf_threshold,
                            body.iou or s.iou_threshold, body.process_fps or s.process_fps, base,
                            label, hub.publish, upload_id=body.upload_id)
-    registry.add(sess)
-    sess.start()
+    if not registry.add_if_camera_available(sess):
+        raise HTTPException(409, "An analysis is already running for this camera")
+    try:
+        sess.start()
+    except Exception:
+        registry.remove(sess.id)
+        raise
     return sess.info()
 
 
@@ -172,7 +181,7 @@ def list_sessions():
     # In-memory state is fresher for sessions that are still running.
     active = {
         item.id: dict(item.info(), detections=None, batches=None, rows=None)
-        for item in registry.sessions.values()
+        for item in registry.all_sessions()
     }
 
     merged = []

@@ -14,6 +14,7 @@ from .machines import machine_dict
 from .sessions import registry
 from ..core.config import get_settings
 from ..core.runtime_settings import get_setting
+from ..core.time_utils import utc_now
 from ..database.models import Camera, Machine, ZoneConfig
 from ..database.session import get_engine, session_scope
 from ..websocket.hub import hub
@@ -52,7 +53,7 @@ def connection_status(request: Request):
             cams.append(dict(id=c.id, name=c.name, rtsp_configured=configured, ip_configured=bool(c.ip_address and c.username and c.password_encrypted), last_test_status=c.last_test_status, last_tested_at=c.last_tested_at.isoformat(timespec="seconds") if c.last_tested_at else None, zones_configured=zone_counts.get(c.id, 0), live_session_state=live.state if live else None, status=status))
         machines = [machine_dict(m) for m in d.query(Machine).order_by(Machine.id).all()]
     stale = int(get_setting("connectivity.stale_after_s"))
-    now = datetime.utcnow()
+    now = utc_now()
     for m in machines:
         last = m["last_communication_at"]
         m["stale"] = bool(last and (now - last).total_seconds() > stale)
@@ -64,7 +65,7 @@ def connection_status(request: Request):
         free = None
     from ..detection import detector
     model = dict(loaded=detector._model is not None, error=getattr(request.app.state, "model_error", None))
-    active = [x for x in registry.sessions.values() if x.state in registry.ACTIVE_STATES]
+    active = [x for x in registry.all_sessions() if registry.is_active(x)]
     parts = [db["status"] == "ONLINE", model["loaded"]]
     return dict(
         checked_at=now.isoformat(timespec="seconds"),

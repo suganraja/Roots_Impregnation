@@ -136,7 +136,7 @@ export default function Reports() {
               <SummaryCard label="Total batches" value={t.batches} note="Production batches" icon={Layers3} tone="teal" />
               <SummaryCard label="Completed" value={t.completed} note="Completed baskets" icon={CheckCircle2} tone="green" />
               <SummaryCard label="Incomplete" value={t.incomplete} note="Not completed baskets" icon={AlertTriangle} tone="amber" />
-              <SummaryCard label="Entered process zone" value={t.reached_final_tank_count ?? 0} note="Entered a configured process tank" icon={DropletsIcon} tone="cyan" />
+              <SummaryCard label="Entered process zone" value={t.reached_final_tank ?? 0} note="Entered a configured process tank" icon={DropletsIcon} tone="cyan" />
               <SummaryCard label="Average duration" value={fmtSec(t.avg_duration_s)} note="Completed baskets only" icon={Clock3} tone="blue" />
             </div>
           </section>

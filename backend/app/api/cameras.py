@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..core.config import get_settings
+from ..core.time_utils import utc_now
 from ..database.models import Camera
 from ..database.session import session_scope
 from ..services.camera_stream import (
@@ -154,7 +155,7 @@ def _record_test(cid: str, status: str, error: str | None = None):
     with session_scope() as s:
         c = s.get(Camera, cid)
         if c is not None:
-            c.last_tested_at = datetime.utcnow()
+            c.last_tested_at = utc_now()
             c.last_test_status = status
             c.last_test_error = error
 

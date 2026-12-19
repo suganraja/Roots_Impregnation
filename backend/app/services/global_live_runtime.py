@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from ..core.config import get_settings
+from ..core.time_utils import utc_now
 from ..detection.detector import ByteTrackSession, Detector, EXPECTED_CLASSES, get_model
 from ..services.camera_stream import camera_stream_manager
 from ..services.global_live_coordinator import global_live_coordinator
@@ -80,19 +81,30 @@ class CameraWorker:
             "error": None,
         }
 
-    def start(self):
+    def start(self) -> bool:
         if self._thread and self._thread.is_alive():
-            return
+            return False
         self._stop.clear()
         self._thread = threading.Thread(
             target=self._run, name=f"global-live-{self.camera_id}", daemon=True
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except Exception as exc:
+            self._thread = None
+            self._set(status="ERROR", error=f"{type(exc).__name__}: {exc}")
+            raise
+        return True
 
-    def stop(self):
+    def stop(self, timeout: float = 3) -> bool:
         self._stop.set()
-        if self._thread and self._thread is not threading.current_thread():
-            self._thread.join(timeout=3)
+        thread = self._thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+        stopped = thread is None or not thread.is_alive()
+        if stopped:
+            self._set(status="DISCONNECTED", error=None)
+        return stopped
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -214,7 +226,7 @@ class CameraWorker:
                         "bbox": bbox,
                         "zone_id": zone_id if fraction >= settings.enter_fraction else None,
                         "zone_config_version": zone_versions.get(zone_id) if zone_id else None,
-                        "timestamp": datetime.utcnow().isoformat(timespec="milliseconds") + "Z",
+                        "timestamp": utc_now().isoformat(timespec="milliseconds") + "Z",
                         "_identity_signature": signature.tolist() if signature is not None else None,
                     })
                 tracking_lost = False
@@ -287,18 +299,38 @@ class GlobalLiveRuntime:
             if self._started:
                 return
             get_model()
-            for worker in self._workers.values():
-                worker.start()
+            try:
+                for worker in self._workers.values():
+                    if not worker.start():
+                        raise RuntimeError(
+                            f"Previous Global LIVE worker for {worker.camera_id} has not exited"
+                        )
+            except Exception as exc:
+                still_running = [
+                    worker.camera_id for worker in self._workers.values()
+                    if not worker.stop()
+                ]
+                if still_running:
+                    raise RuntimeError(
+                        "Global LIVE startup failed and workers remain active: "
+                        + ", ".join(still_running)
+                    ) from exc
+                raise
             self._started = True
 
     def stop(self):
         with self._lock:
-            if not self._started:
-                return
             workers = list(self._workers.values())
             self._started = False
+        still_running = []
         for worker in workers:
-            worker.stop()
+            if not worker.stop():
+                still_running.append(worker.camera_id)
+        if still_running:
+            raise RuntimeError(
+                "Global LIVE workers did not exit before shutdown: "
+                + ", ".join(still_running)
+            )
 
     def snapshot(self, camera_id: str | None = None) -> list[dict]:
         if camera_id is not None:

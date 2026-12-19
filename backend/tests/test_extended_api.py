@@ -1,9 +1,10 @@
 ﻿"""Tests for the added production modules: auth hardening, RBAC on every new route, shifts, reports, audit,
 settings, backup/restore, notifications, help, profile, live connection."""
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 import pytest
 from fastapi.testclient import TestClient
 from conftest import make_user, login_client
+from app.core.time_utils import IST, to_ist, utc_now
 
 
 @pytest.fixture(scope="module")
@@ -22,6 +23,13 @@ def sup(app): return login_client(app, "t_super")
 def adm(app): return login_client(app, "t_admin2")
 @pytest.fixture(scope="module")
 def usr(app): return login_client(app, "t_user")
+
+
+def test_utc_now_preserves_naive_utc_storage_and_ist_display():
+    timestamp = utc_now()
+    assert timestamp.tzinfo is None
+    assert timestamp.replace(tzinfo=timezone.utc).astimezone(IST).utcoffset().total_seconds() == 19800
+    assert to_ist("2026-10-05T00:00:00Z").isoformat() == "2026-10-05T05:30:00+05:30"
 
 
 # ---------- RBAC matrix: every new route, every role ----------
@@ -132,6 +140,8 @@ def test_reports_and_shift_mapping(sup, usr):
     _seed_batches()
     d = usr.get("/api/reports/summary?date_from=2026-10-05&date_to=2026-10-05").json()
     assert d["totals"]["baskets"] == 3 and d["totals"]["completed"] == 2
+    assert "reached_final_tank" in d["totals"]
+    assert "reached_final_tank_count" not in d["totals"]
     assert d["totals"]["active"] == 1 and d["totals"]["incomplete"] == 0
     assert "needs_review" not in d["totals"]
     assert d["totals"]["avg_duration_s"] == 1800 and d["series"][0]["period"] == "2026-10-05"
@@ -141,6 +151,7 @@ def test_reports_and_shift_mapping(sup, usr):
     assert by_shift["A"] == 2 and by_shift["C"] == 1          # 08h,09h => A ; 23h => C (crosses midnight)
     s = usr.get("/api/shifts/summary?day=2026-10-05").json()
     assert {x["shift"]["name"]: x["baskets"] for x in s["shifts"]} == {"A": 2, "C": 1}
+    assert all(x["reached_final_tank"] == 0 for x in s["shifts"])
     csv = usr.get("/api/reports/export.csv?date_from=2026-10-05&date_to=2026-10-05")
     assert csv.text.count("RCPL-TEST-") == 3
     pdf = usr.get("/api/reports/export.pdf?date_from=2026-10-05&date_to=2026-10-05")

@@ -2,8 +2,10 @@
 import io, os
 from datetime import datetime
 import pytest
+from sqlalchemy import select
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
+from app.core.time_utils import utc_now
 
 
 @pytest.fixture(scope="module")
@@ -71,7 +73,7 @@ def test_global_live_identity_review_api(client):
     from app.database.global_live_models import GlobalBasket, GlobalIdentityReview
     from app.database.session import session_scope
 
-    at = datetime.utcnow()
+    at = utc_now()
     with session_scope() as db:
         basket = GlobalBasket(
             basket_id="BASKET-API-REVIEW",
@@ -140,6 +142,170 @@ def test_global_live_identity_review_api(client):
     assert rejected.json()["status"] == "REJECTED"
 
 
+def test_global_live_identity_review_read_requires_admin(client):
+    from conftest import make_user
+
+    make_user("t_user_identity_review", "USER")
+    user_login = client.post(
+        "/api/auth/login",
+        json={"username": "t_user_identity_review", "password": "Passw0rd!x"},
+    )
+    assert user_login.status_code == 200
+    try:
+        assert client.get(
+            "/api/global-live/runtime/identity-reviews"
+        ).status_code == 403
+        assert client.get(
+            "/api/global-live/runtime/identity-reviews/1"
+        ).status_code == 403
+        assert client.post(
+            "/api/global-live/runtime/identity-reviews/1/confirm",
+            json={"basket_id": "BASKET-API-REVIEW"},
+        ).status_code == 403
+        assert client.post(
+            "/api/global-live/runtime/identity-reviews/1/reject"
+        ).status_code == 403
+    finally:
+        admin_login = client.post(
+            "/api/auth/login",
+            json={"username": "t_admin", "password": "Passw0rd!x"},
+        )
+        assert admin_login.status_code == 200
+
+
+def test_global_live_lifo_hold_is_exposed_in_basket_api(client):
+    from app.database.global_live_models import GlobalBasket
+    from app.database.session import session_scope
+
+    at = utc_now()
+    basket_id = "BASKET-LIFO-HOLD-API"
+    with session_scope() as db:
+        db.add(GlobalBasket(
+            basket_id=basket_id,
+            batch_id=None,
+            current_zone="Z1",
+            current_camera_id="CAM-01",
+            status="ACTIVE",
+            tracking_status="LIFO_HOLD",
+            review_required=False,
+            review_reason="Slot 1 exited before slot 2.",
+            first_seen_at=at,
+            last_seen_at=at,
+            process_state={
+                "basket_no": 1,
+                "visited_zones": ["Z1"],
+                "route": ["Z1"],
+                "required_process_complete": False,
+                "z1_lifo_violation": {
+                    "observed_at": at.isoformat(),
+                    "reason": "Slot 1 exited before slot 2.",
+                },
+            },
+        ))
+
+    response = client.get(
+        f"/api/global-live/runtime/baskets/{basket_id}"
+    )
+    assert response.status_code == 200
+    assert response.json()["tracking_status"] == "LIFO_HOLD"
+    assert response.json()["process_hold"]["reason"] == "Slot 1 exited before slot 2."
+    assert response.json()["process_hold_reason"] == "Slot 1 exited before slot 2."
+
+
+def test_global_live_route_alternatives_and_factory_capacity_contract(client, monkeypatch):
+    from uuid import uuid4
+    from app.database.global_live_models import GlobalBasket, GlobalZoneCapacity
+    from app.database.session import session_scope
+    from app.services.global_live_coordinator import global_live_coordinator
+
+    monkeypatch.setattr(global_live_coordinator, "_zone_available", lambda _zone_id: True)
+
+    basket_id = f"BASKET-HISTORIC-{uuid4().hex}"
+    at = utc_now()
+    with session_scope() as db:
+        db.add(GlobalBasket(
+            basket_id=basket_id,
+            batch_id=None,
+            current_zone="Z1",
+            status="ACTIVE",
+            tracking_status="TRACKING",
+            first_seen_at=at,
+            last_seen_at=at,
+            process_state={
+                "basket_no": 1,
+                "visited_zones": ["Z1"],
+                "route": ["Z1"],
+                "required_process_zones": ["Z6", "Z7"],
+                "required_process_complete": False,
+            },
+        ))
+        db.add(GlobalZoneCapacity(
+            zone_id="Z4", capacity=8, occupied=7, updated_at=at,
+        ))
+
+    detail = client.get(
+        f"/api/global-live/runtime/baskets/{basket_id}"
+    )
+    assert detail.status_code == 200
+    assert detail.json()["required_process_zones"] == ["Z6", "Z7"]
+    assert detail.json()["route_configuration_error"]
+    report_rows = client.get("/api/global-live/runtime/reports").json()["rows"]
+    invalid_route_row = next(row for row in report_rows if row["Basket ID"] == basket_id)
+    assert invalid_route_row["Status"] == "INVALID_ROUTE"
+    assert invalid_route_row["Required Process Complete"] == "NO"
+    invalid_update = client.put(
+        f"/api/global-live/runtime/baskets/{basket_id}/route",
+        json={"required_zones": ["Z6", "Z7"]},
+    )
+    assert invalid_update.status_code == 422
+    with session_scope() as db:
+        stored = db.scalar(select(GlobalBasket).where(
+            GlobalBasket.basket_id == basket_id,
+        ))
+        legacy_capacity = db.get(GlobalZoneCapacity, "Z4")
+        assert stored.process_state["required_process_zones"] == ["Z6", "Z7"]
+        assert legacy_capacity.capacity == 8
+        assert legacy_capacity.occupied == 7
+
+    occupancy = client.get("/api/global-live/runtime/zones/occupancy")
+    assert occupancy.status_code == 200
+    capacities = {row["zone_id"]: row for row in occupancy.json()}
+    assert {
+        zone: capacities[zone]["capacity"]
+        for zone in ("Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7")
+    } == {"Z1": 2, "Z2": 1, "Z3": 1, "Z4": 1, "Z5": 1, "Z6": 1, "Z7": 1}
+    assert all(capacities[zone]["capacity_configured"] for zone in capacities)
+
+    capacity_update = client.put(
+        "/api/global-live/runtime/process/capacity/Z4",
+        json={"capacity": 1},
+    )
+    assert capacity_update.status_code == 200
+    assert capacity_update.json()["capacity_configured"] is True
+    assert capacity_update.json()["updated_by"] is None
+    assert capacity_update.json()["updated_at"] is None
+    with session_scope() as db:
+        assert db.get(GlobalZoneCapacity, "Z4").capacity == 8
+
+
+def test_factory_capacity_noop_does_not_publish_websocket_event(client, monkeypatch):
+    from app.websocket.hub import hub
+
+    events = []
+    monkeypatch.setattr(hub, "publish", events.append)
+
+    response = client.put(
+        "/api/global-live/runtime/process/capacity/Z4",
+        json={"capacity": 1},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["capacity_configured"] is True
+    assert response.json()["updated_by"] is None
+    assert response.json()["updated_at"] is None
+    assert events == []
+
+
 def test_global_live_zone_availability_is_audited(client):
     updated = client.put(
         "/api/global-live/runtime/process/availability/Z4",
@@ -175,6 +341,9 @@ def test_global_live_websocket_broadcast(client):
 def test_zone_save_and_restore(client):
     r = client.put("/api/cameras/CAM-01/zones", json=dict(frame_width=1918, frame_height=1028, zones=ZONES))
     assert r.status_code == 200
+    legacy_zones = client.get("/api/cameras/CAM-01/zones").json()["zones"]
+    assert legacy_zones
+    assert all("capacity" not in zone and "capacity_configured" not in zone for zone in legacy_zones)
     from app.zones.store import load_zone_set
     zs = load_zone_set("CAM-01")                         # what a fresh process would read after restart
     assert zs.order == ["Z1", "Z2", "Z3", "Z4"] and zs.zones[0].frame_width == 1918
@@ -268,7 +437,17 @@ def test_chunked_upload_resume_and_invalid_file(client):
     assert client.put(f"/api/uploads/{u}/chunk", params={"offset": 0}, content=b"x" * 1000).json()["received"] == 1000
     r = client.put(f"/api/uploads/{u}/chunk", params={"offset": 0}, content=b"x" * 1000)
     assert r.status_code == 409 and r.json()["detail"]["received"] == 1000        # resume point reported
-    assert client.put(f"/api/uploads/{u}/chunk", params={"offset": 1000}, content=b"x" * 2000).status_code == 413
+    overflow = client.put(
+        f"/api/uploads/{u}/chunk",
+        params={"offset": 1000},
+        content=iter([b"x" * 500, b"x" * 1500]),
+    )
+    assert overflow.status_code == 413
+    from app.database.models import VideoJob
+    from app.database.session import session_scope
+    with session_scope() as db:
+        upload_path = db.get(VideoJob, u).path
+    assert os.path.getsize(upload_path) == 1000
     assert client.post(f"/api/uploads/{u}/complete").status_code == 409            # incomplete
     client.put(f"/api/uploads/{u}/chunk", params={"offset": 1000}, content=b"y" * 1000)
     assert client.post(f"/api/uploads/{u}/complete").status_code == 422            # not a real mp4
@@ -293,7 +472,7 @@ def test_unreachable_camera_reports_disconnected_and_can_be_stopped(client):
     from app.api.sessions import registry
     session = registry.get(s["id"])
     assert session is not None
-    session.stop_and_wait(timeout=10)
+    assert session.stop_and_wait(timeout=10) is True
     assert session.state == "STOPPED"
 
     client.put("/api/cameras/CAM-01", json=dict(rtsp_url=""))

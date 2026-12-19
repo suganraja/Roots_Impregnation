@@ -16,6 +16,7 @@ from onvif import ONVIFCamera
 from zeep.transports import Transport
 
 from ..core.config import get_settings
+from ..core.time_utils import utc_now
 from ..database.models import Camera
 from ..database.session import session_scope
 
@@ -341,7 +342,7 @@ class CameraStreamSession:
                             self._width = width
                             self._height = height
                             self._sequence += 1
-                            self._last_frame_at = datetime.utcnow()
+                            self._last_frame_at = utc_now()
                             self._has_frame = True
                             self._state = "ONLINE"
                             self._error = None
@@ -403,7 +404,7 @@ class CameraStreamSession:
                 state = "ERROR"
             elif state == "ONLINE" and last_frame_at is not None:
                 stale_after = get_settings().camera_read_timeout_ms / 1000 + 1
-                if (datetime.utcnow() - last_frame_at).total_seconds() > stale_after:
+                if (utc_now() - last_frame_at).total_seconds() > stale_after:
                     state = "RECONNECTING"
                     error = "No recent frames received"
             orig_w, orig_h = self.original_dimensions
@@ -432,7 +433,7 @@ class CameraStreamSession:
                     fresh = (
                         self._jpeg is not None
                         and self._last_frame_at is not None
-                        and (datetime.utcnow() - self._last_frame_at).total_seconds()
+                        and (utc_now() - self._last_frame_at).total_seconds()
                         <= get_settings().camera_read_timeout_ms / 1000 + 1
                     )
                     if fresh:

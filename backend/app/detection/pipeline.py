@@ -82,11 +82,12 @@ class AnalysisSession:
     def stop(self):
         self._stop.set(); self._run.set()
 
-    def stop_and_wait(self, timeout: float = 20.0):
+    def stop_and_wait(self, timeout: float = 20.0) -> bool:
         """Stop and wait for the analysis thread to end, so two runs never allocate IDs at the same time."""
         self.stop()
         if self._thread is not None and self._thread.is_alive() and self._thread is not threading.current_thread():
             self._thread.join(timeout)
+        return self._thread is None or not self._thread.is_alive()
 
     def info(self) -> dict:
         return dict(id=self.id, kind=self.kind, camera_id=self.camera_id, state=self.state, error=self.error,
@@ -296,16 +297,53 @@ class SessionRegistry:
         with self._lock:
             self.sessions[s.id] = s
 
+    def add_if_camera_available(self, s: AnalysisSession) -> bool:
+        with self._lock:
+            if any(
+                existing.camera_id == s.camera_id
+                and self.is_active(existing)
+                for existing in self.sessions.values()
+            ):
+                return False
+            self.sessions[s.id] = s
+            return True
+
+    def remove(self, sid: str):
+        with self._lock:
+            return self.sessions.pop(sid, None)
+
+    def all_sessions(self) -> list[AnalysisSession]:
+        with self._lock:
+            return list(self.sessions.values())
+
     def get(self, sid: str) -> AnalysisSession | None:
-        return self.sessions.get(sid)
+        with self._lock:
+            return self.sessions.get(sid)
 
     ACTIVE_STATES = ("CREATED", "RUNNING", "PAUSED", "DISCONNECTED")
 
+    @classmethod
+    def is_active(cls, session) -> bool:
+        thread = getattr(session, "_thread", None)
+        return (
+            session.state in cls.ACTIVE_STATES
+            or (thread is not None and thread.is_alive())
+        )
+
     def active_for_camera(self, camera_id: str) -> list:
-        return [s for s in list(self.sessions.values()) if s.camera_id == camera_id and s.state in self.ACTIVE_STATES]
+        with self._lock:
+            return [
+                s for s in self.sessions.values()
+                if s.camera_id == camera_id and self.is_active(s)
+            ]
 
     def active_live(self, camera_id: str):
-        for s in self.sessions.values():
-            if s.kind == "live" and s.camera_id == camera_id and s.state in ("CREATED", "RUNNING", "PAUSED", "DISCONNECTED"):
-                return s
-        return None
+        with self._lock:
+            for s in self.sessions.values():
+                if (
+                    s.kind == "live"
+                    and s.camera_id == camera_id
+                    and self.is_active(s)
+                ):
+                    return s
+            return None

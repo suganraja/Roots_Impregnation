@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import desc
 
+from ..core.time_utils import utc_now
 from ..database.models import Machine, MachineTelemetry, MachineConnectionLog
 from ..database.session import session_scope
 from .auth import get_current_user, require_roles
@@ -37,7 +38,7 @@ class TelemetryInput(BaseModel):
 def machine_dict(m):
     status = m.status
     if status == "ONLINE" and (not m.last_communication_at or
-       datetime.utcnow() - m.last_communication_at > timedelta(seconds=60)):
+       utc_now() - m.last_communication_at > timedelta(seconds=60)):
         status = "DISCONNECTED"
 
     endpoint = m.endpoint

@@ -16,7 +16,7 @@ const uptime = (s) => `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
 
 export default function LiveConnection() {
   const { connected } = useLive()
-  const [d, error] = usePoll(
+  const [d, error, refresh] = usePoll(
     signal => api('/api/connection', { signal }),
     5000,
     [],
@@ -87,7 +87,7 @@ export default function LiveConnection() {
         }
       `}</style>
       <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / CONNECTIVITY" title="Live Connection" subtitle="Real-time health of every service and device link. Refreshes every 5 seconds." />
-      {error && <Banner kind="error">Cannot reach the backend: {error}</Banner>}
+      {error && <Banner kind="error">Cannot reach the backend: {error}{!d && <> <button type="button" className="btn btn-ghost !py-1" onClick={refresh}>Retry</button></>}</Banner>}
       {!d ? <Loading /> : (
         <>
           <div className="flex flex-wrap items-center gap-3 text-sm"><span>Overall</span><S v={d.overall} /><span className="text-slate-400">Checked {formatIST(d.checked_at)}</span></div>

@@ -4,11 +4,13 @@ import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
+from app.core.time_utils import utc_now
 from app.batch_manager.global_live_persistence import GlobalLivePersistence
 from app.database.global_live_models import (
     GlobalBasket,
     GlobalBasketEvent,
     GlobalBasketLink,
+    GlobalIdentityReview,
     GlobalLiveBatch,
     GlobalZoneVisit,
 )
@@ -49,7 +51,7 @@ def _create_basket(persistence, session, at, basket_no):
 
 def test_coordinated_ids_events_and_tracker_sessions_are_idempotent(isolated_store):
     persistence = GlobalLivePersistence()
-    at = datetime.utcnow()
+    at = utc_now()
     with isolated_store.begin() as db:
         first_pk, first_id = _create_basket(persistence, db, at, 1)
         second_pk, second_id = _create_basket(persistence, db, at, 2)
@@ -106,7 +108,7 @@ def test_coordinated_ids_events_and_tracker_sessions_are_idempotent(isolated_sto
 
 def test_closed_zone_visit_cannot_be_reopened(isolated_store):
     persistence = GlobalLivePersistence()
-    at = datetime.utcnow()
+    at = utc_now()
     with isolated_store.begin() as db:
         basket_pk, _ = _create_basket(persistence, db, at, 1)
         persistence.open_visit(
@@ -134,7 +136,7 @@ def test_closed_zone_visit_cannot_be_reopened(isolated_store):
 
 def test_session_rollback_removes_basket_and_creation_event(isolated_store):
     persistence = GlobalLivePersistence()
-    at = datetime.utcnow()
+    at = utc_now()
 
     with pytest.raises(RuntimeError, match="rollback"):
         with isolated_store.begin() as db:
@@ -145,3 +147,34 @@ def test_session_rollback_removes_basket_and_creation_event(isolated_store):
         assert db.scalar(select(func.count()).select_from(GlobalBasket)) == 0
         assert db.scalar(select(func.count()).select_from(GlobalBasketEvent)) == 0
         assert db.scalar(select(func.count()).select_from(GlobalLiveBatch)) == 0
+
+
+def test_identity_review_creation_is_idempotent_for_a_unique_event_key(isolated_store):
+    persistence = GlobalLivePersistence()
+    at = utc_now()
+    with isolated_store.begin() as db:
+        first_id, first_created = persistence.create_identity_review(
+            "identity-event-key",
+            "AMBIGUOUS_IDENTITY",
+            ["BASKET-ONE"],
+            "Ambiguous match",
+            at,
+            {"camera_id": "CAM-03"},
+            session=db,
+        )
+        duplicate_id, duplicate_created = persistence.create_identity_review(
+            "identity-event-key",
+            "AMBIGUOUS_IDENTITY",
+            ["BASKET-TWO"],
+            "Duplicate observation",
+            at + timedelta(seconds=1),
+            {"camera_id": "CAM-03"},
+            session=db,
+        )
+    with isolated_store() as db:
+        reviews = list(db.scalars(select(GlobalIdentityReview)))
+    assert first_id == duplicate_id
+    assert first_created is True
+    assert duplicate_created is False
+    assert len(reviews) == 1
+    assert reviews[0].candidate_basket_ids == ["BASKET-ONE"]

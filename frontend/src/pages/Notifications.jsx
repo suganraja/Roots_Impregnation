@@ -12,6 +12,8 @@ export default function Notifications() {
   const [severity, setSeverity] = useState('')
   const [category, setCategory] = useState('')
   const [pref, setPref] = useState(null)
+  const [prefError, setPrefError] = useState(null)
+  const [prefReload, setPrefReload] = useState(0)
   const notificationQuery = qs({ status: tab, severity, category, limit: 100 })
   const [data, error, refreshNotifications] = usePoll(
     signal => api(`/api/notifications?${notificationQuery}`, { signal }),
@@ -19,7 +21,13 @@ export default function Notifications() {
     [notificationQuery],
     `notifications:list:${notificationQuery}`,
   )
-  useEffect(() => { api('/api/notifications/preferences').then(setPref).catch(() => {}) }, [])
+  useEffect(() => {
+    let alive = true
+    api('/api/notifications/preferences')
+      .then((data) => alive && (setPref(data), setPrefError(null)))
+      .catch((e) => alive && setPrefError(e.message))
+    return () => { alive = false }
+  }, [prefReload])
 
   const markRead = async (id) => { try { await api(`/api/notifications/${id}/read`, { method: 'POST' }); refreshNotifications() } catch (e) { show('error', e.message) } }
   const markAll = async () => { try { const r = await api('/api/notifications/read-all', { method: 'POST' }); show('ok', `${r.marked} marked as read`); refreshNotifications() } catch (e) { show('error', e.message) } }
@@ -37,7 +45,8 @@ export default function Notifications() {
         subtitle="Created from real anomalies, review items and system events. Read and acknowledgment status is kept per user; this does not resolve a factory incident.">
         <button type="button" className="btn btn-ghost" onClick={markAll} disabled={!data?.unread_count}>Acknowledge all for this user</button>
       </PageHeader>
-      {error && <Banner kind="error">{error}</Banner>}
+      {error && <Banner kind="error">{error}{!data && <> <button type="button" className="btn btn-ghost !py-1" onClick={refreshNotifications}>Retry</button></>}</Banner>}
+      {prefError && <Banner kind="error">Could not load notification preferences: {prefError} <button type="button" className="btn btn-ghost !py-1" onClick={() => setPrefReload(value => value + 1)}>Retry</button></Banner>}
 
       <section className="card flex flex-wrap items-end gap-3 p-4">
         <div className="flex gap-1" role="tablist">{['all', 'unread', 'read'].map((t) => (
@@ -50,7 +59,7 @@ export default function Notifications() {
       </section>
 
       <section className="card overflow-hidden">
-        {!data ? <Loading /> : data.items.length === 0 ? <Empty text="No notifications." /> : (
+        {!data ? error ? <Empty text="Notifications could not be loaded." /> : <Loading /> : data.items.length === 0 ? <Empty text="No notifications." /> : (
           <ul className="divide-y">{data.items.map((n) => (
             <li key={n.id} className={`flex items-start gap-3 p-4 ${n.read ? 'opacity-60' : 'bg-blue-50/40'}`}>
               <Pill cls={SEVERITY_CLASS[n.severity]}>{n.severity}</Pill>

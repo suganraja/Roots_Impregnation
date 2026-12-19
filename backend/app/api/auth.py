@@ -14,6 +14,7 @@ from pwdlib.hashers.argon2 import Argon2Hasher
 
 from ..core.config import get_settings
 from ..core.runtime_settings import get_setting
+from ..core.time_utils import utc_now
 from ..database.models import AuditLog, User
 from ..database.models_ext import RevokedToken
 from ..database.session import session_scope
@@ -160,7 +161,7 @@ def login(body: LoginBody, response: Response, request: Request):
         if not ok:
             failed_user_id = user.id if user is not None else None
         else:
-            user.last_login_at = datetime.utcnow()
+            user.last_login_at = utc_now()
             db.add(AuditLog(actor_user_id=user.id, actor_username=user.username, action="LOGIN",
                             resource_type="AUTH", resource_id=str(user.id), details={"role": user.role}))
             token = _create_token(user)
@@ -200,12 +201,14 @@ def logout(request: Request, response: Response):
             with session_scope() as db:
                 if jti and not db.get(RevokedToken, jti):
                     db.add(RevokedToken(jti=jti, user_id=uid,
-                                        expires_at=datetime.utcfromtimestamp(int(payload["exp"]))))
+                                        expires_at=datetime.fromtimestamp(
+                                            int(payload["exp"]), timezone.utc
+                                        ).replace(tzinfo=None)))
                     u = db.get(User, uid)
                     db.add(AuditLog(actor_user_id=uid, actor_username=u.username if u else "", action="LOGOUT",
                                     resource_type="AUTH", resource_id=str(uid), details={}))
                 # housekeeping: expired revocations are no longer needed
-                db.query(RevokedToken).filter(RevokedToken.expires_at < datetime.utcnow()).delete()
+                db.query(RevokedToken).filter(RevokedToken.expires_at < utc_now()).delete()
         except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
             pass                                  # expired / bad token => just clear cookie
     response.delete_cookie(key=COOKIE_NAME, path="/", httponly=True, samesite="lax")

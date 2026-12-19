@@ -24,6 +24,7 @@ from .notifications import notify
 from ..core.audit import write_audit
 from ..core.config import get_settings
 from ..core.runtime_settings import get_setting
+from ..core.time_utils import utc_now
 from ..database import session as dbsession
 from ..database.models import User
 from ..database.session import get_engine, session_scope
@@ -124,7 +125,7 @@ def make_backup(kind: str, note: str, who: str) -> dict:
         tmp.unlink(missing_ok=True)
         raise HTTPException(500, f"Backup failed verification: {msg}")
     os.replace(tmp, final)
-    meta = dict(kind=kind, created_at=datetime.utcnow().isoformat(timespec="seconds"), created_by=who, note=note,
+    meta = dict(kind=kind, created_at=utc_now().isoformat(timespec="seconds"), created_by=who, note=note,
                 sha256=_sha(final), size_bytes=final.stat().st_size)
     final.with_suffix(".json").write_text(json.dumps(meta, indent=2))
     return _describe(final)
@@ -181,7 +182,7 @@ def restore_backup(name: str, body: RestoreBody, actor: User = Depends(require_r
     p = _resolve(name)
     if body.confirm.strip() != f"RESTORE {name}":
         raise HTTPException(400, f'Confirmation text must be exactly: RESTORE {name}')
-    busy = [s.id for s in registry.sessions.values() if s.state in registry.ACTIVE_STATES]
+    busy = [s.id for s in registry.all_sessions() if registry.is_active(s)]
     if busy:
         raise HTTPException(409, "Stop all running analysis / live sessions before restoring.")
     ok, msg = _check_db(p)

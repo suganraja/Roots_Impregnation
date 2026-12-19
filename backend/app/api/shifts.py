@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
+from sqlalchemy.orm import selectinload
 
 from .auth import get_current_user, require_roles
 from ..core.audit import write_audit
@@ -126,7 +127,7 @@ def shift_summary(day: date = Query(...)):
             if end <= start:
                 end += timedelta(days=1)
             when = func.coalesce(Batch.process_start_at, Batch.first_detected_at)
-            rows = db.query(Batch).filter(when >= start, when < end).all()
+            rows = db.query(Batch).options(selectinload(Batch.visits)).filter(when >= start, when < end).all()
             durs = [b.total_duration_s for b in rows if _effective_status(b) == "COMPLETED" and b.total_duration_s is not None]
             out.append(dict(shift=_d(s), window_start=start.isoformat(sep=" "), window_end=end.isoformat(sep=" "),
                             baskets=len(rows), batches=len({b.group_id for b in rows if b.group_id}),

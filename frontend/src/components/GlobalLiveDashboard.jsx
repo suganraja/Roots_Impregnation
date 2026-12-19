@@ -19,6 +19,10 @@ const REFRESH_INTERVAL_MS = 2000
 const REPORT_REFRESH_INTERVAL_MS = 15000
 const MAX_RETRY_DELAY_MS = 30000
 
+export function hasAlternativeRouteConflict(requiredZones = []) {
+  return requiredZones.includes('Z6') && requiredZones.includes('Z7')
+}
+
 function DashboardSectionHeading({ title, note, icon: Icon, action }) {
   return (
     <div className="rd-section-heading">
@@ -211,12 +215,13 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
   const refreshTimer = useRef(null)
   const refreshController = useRef(null)
   const canResolve = ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
-  const routeUnavailable = Boolean(basketDetail?.required_process_zones?.some(zoneId => (
+  const routeUnavailable = Boolean(routeDraft?.some(zoneId => (
     process?.availability?.some(item => (
       item.zone_id === zoneId
       && ['CLEANING', 'MAINTENANCE', 'UNAVAILABLE', 'UNKNOWN', 'NOT_CONFIGURED'].includes(item.status)
     ))
   )))
+  const routeAlternativeInvalid = hasAlternativeRouteConflict(routeDraft)
   const reportQuery = new URLSearchParams(
     Object.entries(reportFilters).filter(([, value]) => String(value || '').trim()),
   ).toString()
@@ -383,6 +388,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
             ['Pending process', process?.pending_process_count ?? '—', 'Required process steps still pending', Clock3, 'purple'],
             ['Completed baskets', process?.completed_baskets_count ?? '—', 'Persisted completed basket records', CheckCircle2, 'green'],
             ['Identity holds', process?.identity_hold_count ?? '—', 'Basket identity held for reliable matching', ShieldAlert, 'rose'],
+            ['Z1 LIFO holds', process?.lifo_hold_count ?? '—', 'Latched physical exit-order violations', ShieldAlert, 'rose'],
             ['Completed processes', process?.completed_count ?? '—', 'Recorded completed process routes', Layers3, 'teal'],
             ['Elapsed production', formatElapsedSeconds(process?.total_elapsed_s), 'Recorded production elapsed time', Clock3, 'blue'],
             ['Connected cameras', endpointStatuses.cameras.state === 'ready'
@@ -509,6 +515,21 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
               <p className="mt-1 text-xs text-slate-500">
                 Selected tanks may be visited in any order. Completion is recorded only after the configured route is completed and exited.
               </p>
+              {basketDetail.route_configuration_error && (
+                <p role="alert" className="mt-2 text-sm text-red-700">
+                  Historical route warning: {basketDetail.route_configuration_error} The stored route has not been rewritten.
+                </p>
+              )}
+              {(basketDetail.tracking_status === 'LIFO_HOLD' || basketDetail.process_hold) && (
+                <p role="alert" className="mt-2 rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">
+                  {basketDetail.process_hold?.observed_at
+                    ? `Z1 LIFO hold latched at ${basketDetail.process_hold.observed_at}: `
+                    : 'Z1 LIFO hold: '}
+                  {basketDetail.process_hold?.reason
+                    || basketDetail.process_hold_reason
+                    || 'Physical slot exit order requires review.'}
+                </p>
+              )}
               <div className="mt-3 flex flex-wrap items-center gap-3">
               {['Z4', 'Z5', 'Z6', 'Z7'].map(zoneId => (
                 <label key={zoneId} className="flex items-center gap-2 text-sm">
@@ -518,7 +539,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                     disabled={
                       !canResolve
                       || !basketDetail.process_route_editable
-                      || routeUnavailable
                       || (!routeDraft.includes(zoneId)
                         && ['CLEANING', 'MAINTENANCE', 'UNAVAILABLE', 'UNKNOWN', 'NOT_CONFIGURED'].includes(
                           process?.availability?.find(item => item.zone_id === zoneId)?.status,
@@ -537,7 +557,9 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                   type="button"
                   className="btn btn-primary"
                   disabled={
-                    busy === `route-${basketDetail.basket_id}` || routeUnavailable
+                    busy === `route-${basketDetail.basket_id}`
+                    || routeUnavailable
+                    || routeAlternativeInvalid
                   }
                   onClick={saveBasketRoute}
                 >
@@ -549,7 +571,12 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
               )}
               {routeUnavailable && (
                 <span className="text-sm text-amber-700">
-                  Saved route held until every required tank is available.
+                  The draft includes a tank that is currently unavailable.
+                </span>
+              )}
+              {routeAlternativeInvalid && (
+                <span className="text-sm text-red-700">
+                  Select Z6 or Z7, not both. Existing historical routes remain unchanged until edited.
                 </span>
               )}
               </div>

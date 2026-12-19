@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .auth import require_roles
+from ..core.time_utils import utc_now
 from ..database.models import AuditLog, PasswordRecoveryRequest, User
 from ..database.session import session_scope
 
@@ -139,7 +140,7 @@ def review_recovery_request(
             raise HTTPException(status_code=409, detail="Recovery request has already been reviewed")
 
         item.status = body.status
-        item.reviewed_at = datetime.utcnow()
+        item.reviewed_at = utc_now()
         item.reviewer_user_id = actor.id
         item.reviewer_username = actor.username
         item.resolution_note = body.resolution_note.strip()

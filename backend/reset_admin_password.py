@@ -1,4 +1,3 @@
-from datetime import datetime
 from getpass import getpass
 
 from pwdlib import PasswordHash
@@ -6,6 +5,7 @@ from pwdlib.hashers.argon2 import Argon2Hasher
 
 from app.database.session import session_scope
 from app.database.models import User, AuditLog
+from app.core.time_utils import utc_now
 
 password_hasher = PasswordHash((Argon2Hasher(),))
 
@@ -31,7 +31,7 @@ with session_scope() as db:
         raise SystemExit("STOP: Active ADMIN account required.")
 
     user.password_hash = password_hasher.hash(new_password)
-    user.updated_at = datetime.utcnow()
+    user.updated_at = utc_now()
 
     db.add(AuditLog(
         actor_user_id=None,

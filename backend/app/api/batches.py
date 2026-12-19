@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api", tags=["batches"], dependencies=[Depends(get_cu
 def _live_map() -> dict:
     """basket_id -> live snapshot of the newest analysis that knows this basket."""
     out = {}
-    for s in registry.sessions.values():
+    for s in registry.all_sessions():
         if s.state in ("RUNNING", "PAUSED", "DISCONNECTED", "COMPLETED", "STOPPED"):
             for b in s.snapshot:
                 out[b["basket_id"]] = b

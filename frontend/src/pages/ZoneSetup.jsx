@@ -31,6 +31,9 @@ const statusText = (s) => ({
 
 export default function ZoneSetup() {
   const [cameras, setCameras] = useState([])
+  const [cameraLoading, setCameraLoading] = useState(true)
+  const [cameraLoadError, setCameraLoadError] = useState(null)
+  const [cameraLoadAttempt, setCameraLoadAttempt] = useState(0)
   const [selectedCameraId, setSelectedCameraId] = useState(null)
   const [selectedZoneIndex, setSelectedZoneIndex] = useState(null)
   const [frame, setFrame] = useState(null)        // {imageUrl, encW, encH, origW, origH, status, error}
@@ -45,21 +48,31 @@ export default function ZoneSetup() {
   const undoStack = useRef({})    // cameraId => [zonesSnapshot, ...]
   const redoStack = useRef({})
   const draftRef = useRef({})     // cameraId => {zones, origW, origH, encW, encH}
+  const frameRequestId = useRef(0)
 
   /* ---------- cameras ---------- */
-  const loadCameras = useCallback(async () => {
+  const loadCameras = useCallback(async (signal) => {
+    setCameraLoading(true)
+    setCameraLoadError(null)
     try {
-      const rows = await api('/api/global-live/cameras')
+      const rows = await api('/api/global-live/cameras', { signal })
+      if (signal?.aborted) return
       setCameras(rows)
       if (rows.length) setSelectedCameraId(current => current || rows[0].camera_id)
     } catch (e) {
-      setStatus({ kind: 'error', text: `Could not load cameras: ${e.message}` })
+      if (!signal?.aborted && e?.name !== 'AbortError') {
+        setCameraLoadError(e.message || 'Could not load cameras')
+      }
+    } finally {
+      if (!signal?.aborted) setCameraLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    loadCameras()
-  }, [loadCameras])
+    const controller = new AbortController()
+    loadCameras(controller.signal)
+    return () => controller.abort()
+  }, [loadCameras, cameraLoadAttempt])
 
   /* ---------- per-camera connection status (independent per camera) ---------- */
   useEffect(() => {
@@ -70,7 +83,7 @@ export default function ZoneSetup() {
       await Promise.all(ids.map(async (cid) => {
         try {
           const st = await api(`/api/global-live/cameras/${cid}/status`)
-          setCameraStatus((prev) => ({ ...prev, [cid]: st }))
+          if (running) setCameraStatus((prev) => ({ ...prev, [cid]: st }))
         } catch { /* keep last known */ }
       }))
     }
@@ -136,6 +149,7 @@ export default function ZoneSetup() {
 
   /* ---------- frame loading ---------- */
   const loadFrame = useCallback(async (cid) => {
+    const requestId = ++frameRequestId.current
     setFrame({ imageUrl: null, encW: 0, encH: 0, origW: 0, origH: 0, status: 'loading', error: null })
     try {
       const r = await api(`/api/global-live/cameras/${cid}/frame?_=${Date.now()}`, {
@@ -143,6 +157,10 @@ export default function ZoneSetup() {
       })
       const blob = await r.blob()
       const imageUrl = URL.createObjectURL(blob)
+      if (requestId !== frameRequestId.current) {
+        URL.revokeObjectURL(imageUrl)
+        return
+      }
       const encW = Number(r.headers.get('X-Frame-Width') || 0)
       const encH = Number(r.headers.get('X-Frame-Height') || 0)
       const origW = Number(r.headers.get('X-Frame-Original-Width') || encW || 0)
@@ -162,6 +180,7 @@ export default function ZoneSetup() {
         commitZones(cid, d.zones, { record: false })
       }
     } catch (e) {
+      if (requestId !== frameRequestId.current) return
       setFrame({ imageUrl: null, encW: 0, encH: 0, origW: 0, origH: 0, status: 'error',
                  error: e.message || 'Could not load the live frame' })
       setStatus({ kind: 'error', text: `${cid}: ${e.message}` })
@@ -170,6 +189,7 @@ export default function ZoneSetup() {
 
   /* ---------- camera selection ---------- */
   const selectCamera = useCallback(async (cid) => {
+    frameRequestId.current += 1
     setSelectedCameraId(cid)
     setSelectedZoneIndex(null)
     setEditorResetKey((key) => key + 1)
@@ -195,6 +215,16 @@ export default function ZoneSetup() {
 
     await loadFrame(cid)
   }, [cameras, loadFrame])
+
+  useEffect(() => {
+    if (!frame?.imageUrl) return undefined
+    const imageUrl = frame.imageUrl
+    return () => URL.revokeObjectURL(imageUrl)
+  }, [frame?.imageUrl])
+
+  useEffect(() => () => {
+    frameRequestId.current += 1
+  }, [])
 
   useEffect(() => {
     if (selectedCameraId && !draftRef.current[selectedCameraId]) {
@@ -397,6 +427,18 @@ export default function ZoneSetup() {
           </span>
         </div>
       </PageHeader>
+      {cameraLoadError && (
+        <Banner kind="error">
+          Could not load cameras: {cameraLoadError}{' '}
+          <button type="button" className="btn btn-ghost !py-1" onClick={() => setCameraLoadAttempt(attempt => attempt + 1)}>
+            Retry
+          </button>
+        </Banner>
+      )}
+      {cameraLoading && <div role="status" className="text-sm text-slate-500">Loading cameras...</div>}
+      {!cameraLoading && !cameraLoadError && cameras.length === 0 && (
+        <Banner kind="warn">No cameras are currently available for zone setup.</Banner>
+      )}
       {status && <Banner kind={status.kind}>{status.text}</Banner>}
 
       <section className="rd-section zone-summary-section" aria-label="Zone setup summary">

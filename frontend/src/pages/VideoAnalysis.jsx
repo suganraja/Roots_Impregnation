@@ -22,6 +22,7 @@ function putChunk(uid, offset, blob, onProg) {
 
 export default function VideoAnalysis() {
   const [uploads, setUploads] = useState([])
+  const [uploadListError, setUploadListError] = useState(null)
   const [sel, setSel] = useState('')
   const [pct, setPct] = useState(null)
   const [msg, setMsg] = useState(null)
@@ -33,7 +34,16 @@ export default function VideoAnalysis() {
   const [p, setP] = useParams()
   const input = useRef()
 
-  const refresh = () => api('/api/uploads').then(setUploads)
+  const refresh = async () => {
+    try {
+      const items = await api('/api/uploads')
+      setUploads(items)
+      setUploadListError(null)
+    } catch (error) {
+      setUploadListError(error.message)
+      throw error
+    }
+  }
 
   const refreshHistory = async () => {
     setHistoryLoading(true)
@@ -56,7 +66,10 @@ export default function VideoAnalysis() {
     }
   }
 
-  useEffect(() => { refresh(); refreshHistory() }, [])
+  useEffect(() => {
+    refresh().catch(() => {})
+    refreshHistory()
+  }, [])
 
   const upload = async (file) => {
     setMsg(null)
@@ -92,8 +105,12 @@ export default function VideoAnalysis() {
       await api(`/api/uploads/${init.upload_id}/complete`, { method: 'POST' })
       setPct(100)
       setMsg({ kind: 'ok', text: 'Upload complete and validated.' })
-      await refresh()
       setSel(init.upload_id)
+      try {
+        await refresh()
+      } catch (refreshError) {
+        setMsg({ kind: 'error', text: `Upload completed, but the video list could not be refreshed: ${refreshError.message}` })
+      }
     } catch (e) {
       setMsg({ kind: 'error', text: e.message })
       setPct(null)
@@ -133,6 +150,14 @@ export default function VideoAnalysis() {
         title="Video Analysis"
         subtitle="Upload recorded MP4 footage, configure processing and review saved basket and tank journey records."
       />
+      {uploadListError && (
+        <Banner kind="error">
+          Could not load uploaded videos: {uploadListError}{' '}
+          <button type="button" className="btn btn-ghost !py-1" onClick={() => refresh().catch(() => {})}>
+            Retry
+          </button>
+        </Banner>
+      )}
 
       <section className="va-summary-grid">
         <div className="va-summary-card">

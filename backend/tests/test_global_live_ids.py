@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 import unittest
 
+from app.core.time_utils import utc_now
 from app.batch_manager.global_live_ids import daily_identifier, next_daily_number
 from app.services.global_live_coordinator import GlobalLiveCoordinator
 
@@ -25,7 +26,7 @@ class GlobalLiveIdentifierTests(unittest.TestCase):
             daily_identifier("BATCH", date(2026, 12, 11), 0, 3)
 
     def test_identity_matching_holds_when_evidence_is_tied_or_stale(self):
-        at = datetime.utcnow()
+        at = utc_now()
         first = SimpleNamespace(
             last_seen_at=at,
             process_state={"_identity_signature": [1.0, 0.0]},

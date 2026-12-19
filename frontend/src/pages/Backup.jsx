@@ -53,7 +53,7 @@ export default function Backup() {
       <section className="card overflow-x-auto">
         <div className="border-b px-4 py-3"><h2 className="font-semibold">Backup history</h2>
           <p className="text-xs text-slate-500">Newest {list?.retention_count} manual backups are kept (System Settings). Rollback points are never auto-deleted.</p></div>
-        {!list ? <Loading /> : list.items.length === 0 ? <Empty text="No backups yet." /> : (
+        {!list ? error ? <div className="p-4"><button type="button" className="btn btn-ghost" onClick={load}>Retry loading backups</button></div> : <Loading /> : list.items.length === 0 ? <Empty text="No backups yet." /> : (
           <table className="w-full"><thead><tr><th>File</th><th>Type</th><th>Created (UTC)</th><th>By</th><th>Size</th><th>Verified</th><th>Actions</th></tr></thead>
             <tbody>{list.items.map((b) => {
               const v = verify[b.name]

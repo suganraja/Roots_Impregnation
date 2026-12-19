@@ -1,6 +1,7 @@
 /* Help & Support: articles + FAQ, raise an issue, support history (answering for Admin / Super Admin). */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api, useAuth } from '../api.jsx'
+import { Banner } from '../components/ui.jsx'
 import { Empty, Loading, PageHeader, Pill, useToast } from '../components/common.jsx'
 
 const STATUS_CLS = { OPEN: 'bg-blue-100 text-blue-800', IN_PROGRESS: 'bg-amber-100 text-amber-900', RESOLVED: 'bg-green-100 text-green-800', CLOSED: 'bg-slate-200 text-slate-600' }
@@ -9,14 +10,29 @@ export default function Help() {
   const { user } = useAuth()
   const [toast, show] = useToast()
   const [content, setContent] = useState(null)
+  const [contentError, setContentError] = useState(null)
+  const [contentReload, setContentReload] = useState(0)
   const [tickets, setTickets] = useState(null)
+  const [ticketsError, setTicketsError] = useState(null)
+  const [ticketsReload, setTicketsReload] = useState(0)
   const [form, setForm] = useState({ category: 'GENERAL', subject: '', message: '' })
   const [reply, setReply] = useState({})          // ticket id -> { status, response }
   const [busy, setBusy] = useState(false)
   const canAnswer = user?.role !== 'USER'
 
-  const loadTickets = () => api('/api/help/tickets').then(setTickets).catch((e) => show('error', e.message))
-  useEffect(() => { api('/api/help/articles').then(setContent).catch((e) => show('error', e.message)); loadTickets() }, [])
+  const loadTickets = useCallback(() => api('/api/help/tickets').then((data) => {
+    setTickets(data)
+    setTicketsError(null)
+  }).catch((e) => setTicketsError(e.message)), [])
+  useEffect(() => {
+    let alive = true
+    setContentError(null)
+    api('/api/help/articles')
+      .then((data) => alive && setContent(data))
+      .catch((e) => alive && setContentError(e.message))
+    return () => { alive = false }
+  }, [contentReload])
+  useEffect(() => { loadTickets() }, [loadTickets, ticketsReload])
 
   const submit = async (e) => {
     e.preventDefault(); setBusy(true)
@@ -33,12 +49,14 @@ export default function Help() {
     <div className="space-y-5">
       {toast}
       <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / SUPPORT" title="Help & Support" subtitle="Operating guidance, frequently asked questions and issue tracking." />
+      {contentError && <Banner kind="error">Could not load help articles: {contentError} <button type="button" className="btn btn-ghost !py-1" onClick={() => setContentReload(value => value + 1)}>Retry</button></Banner>}
+      {ticketsError && <Banner kind="error">Could not load support history: {ticketsError} <button type="button" className="btn btn-ghost !py-1" onClick={() => setTicketsReload(value => value + 1)}>Retry</button></Banner>}
       <div className="grid gap-5 lg:grid-cols-2">
         <section className="card p-4"><h2 className="mb-2 font-semibold">Help articles</h2>
-          {!content ? <Loading /> : content.articles.map((a) => (
+          {!content ? contentError ? <Empty text="Help articles are unavailable." /> : <Loading /> : content.articles.map((a) => (
             <details key={a.id} className="border-b py-2 last:border-0"><summary className="cursor-pointer text-sm font-medium">{a.title}</summary><p className="mt-2 text-sm text-slate-600">{a.body}</p></details>))}</section>
         <section className="card p-4"><h2 className="mb-2 font-semibold">FAQ</h2>
-          {!content ? <Loading /> : content.faqs.map((q) => (
+          {!content ? contentError ? <Empty text="FAQ is unavailable." /> : <Loading /> : content.faqs.map((q) => (
             <details key={q.q} className="border-b py-2 last:border-0"><summary className="cursor-pointer text-sm font-medium">{q.q}</summary><p className="mt-2 text-sm text-slate-600">{q.a}</p></details>))}</section>
       </div>
 
@@ -57,7 +75,7 @@ export default function Help() {
       </form>
 
       <section className="card overflow-hidden"><div className="border-b px-4 py-3"><h2 className="font-semibold">Support history</h2></div>
-        {!tickets ? <Loading /> : tickets.length === 0 ? <Empty text="No issues submitted yet." /> : (
+        {!tickets ? ticketsError ? <Empty text="Support history is unavailable." /> : <Loading /> : tickets.length === 0 ? <Empty text="No issues submitted yet." /> : (
           <ul className="divide-y">{tickets.map((t) => (
             <li key={t.id} className="space-y-2 p-4 text-sm">
               <div className="flex flex-wrap items-center gap-2"><Pill cls={STATUS_CLS[t.status]}>{t.status}</Pill><span className="font-medium">{t.subject}</span>
