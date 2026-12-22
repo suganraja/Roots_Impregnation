@@ -45,6 +45,13 @@ function formatReportValue(column, value) {
   return value
 }
 
+export function formatRecordsFetchError(requestError) {
+  if (requestError?.status === 404 || requestError?.message === 'Not found') {
+    return 'Global LIVE Records unavailable — backend API route may be unavailable.'
+  }
+  return requestError?.message || 'Global LIVE records could not be loaded.'
+}
+
 export async function refreshGlobalLiveData(
   request,
   updateState,
@@ -193,16 +200,14 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
   const { subscribe } = useLive()
   const { globalState, updateGlobalState, globalRefreshInFlight } = useLiveMonitoringState()
   const {
-    cameras, zonesByCamera, batches, baskets, process, timeline, selectedBasketId,
-    basketDetail,
+    cameras, zonesByCamera, process, records,
+    selectedBatchId, batchDetail, selectedBasketId, basketDetail,
   } = globalState
-  const report = globalState.report || {
-    columns: GLOBAL_LIVE_REPORT_COLUMNS,
-    rows: [],
-  }
   const [error, setError] = useState('')
+  const [recordsError, setRecordsError] = useState('')
+  const [recordsLoading, setRecordsLoading] = useState(false)
   const [endpointStatuses, setEndpointStatuses] = useState(() => Object.fromEntries(
-    ['cameras', 'zonesByCamera', 'batches', 'baskets', 'process', 'timeline', 'report']
+    ['cameras', 'zonesByCamera', 'process']
       .map(key => [key, { state: 'idle', error: '', lastSuccessAt: null }]),
   ))
   const [busy, setBusy] = useState('')
@@ -211,8 +216,21 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
     date_from: '',
     date_to: '',
     q: '',
+    search_batch: '',
+    search_basket: '',
+    camera: '',
+    zone: '',
+    process_status: '',
+    tracking_status: '',
+    visit_status: '',
+    duration_status: '',
+    sort_by: 'entry_time',
+    sort_dir: 'desc',
   })
   const [reportFilters, setReportFilters] = useState({})
+  const [recordsPage, setRecordsPage] = useState(1)
+  const [recordsRefreshTick, setRecordsRefreshTick] = useState(0)
+  const [exportScope, setExportScope] = useState('all')
   const refreshTimer = useRef(null)
   const refreshController = useRef(null)
   const canResolve = ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
@@ -223,9 +241,13 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
     ))
   )))
   const routeAlternativeInvalid = hasAlternativeRouteConflict(routeDraft)
-  const reportQuery = new URLSearchParams(
-    Object.entries(reportFilters).filter(([, value]) => String(value || '').trim()),
-  ).toString()
+  const exportParams = {
+    ...Object.fromEntries(
+      Object.entries(reportFilters).filter(([, value]) => String(value || '').trim()),
+    ),
+    ...(exportScope === 'page' ? { scope: 'page', page: String(recordsPage), page_size: '50' } : {}),
+  }
+  const reportQuery = new URLSearchParams(exportParams).toString()
   const reportExportHref = `/api/global-live/runtime/reports/export.csv${reportQuery ? `?${reportQuery}` : ''}`
 
   useEffect(() => {
@@ -338,6 +360,61 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
     }
   }, [selectedBasketId, updateGlobalState])
 
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    const query = new URLSearchParams({
+      page: String(recordsPage),
+      page_size: '50',
+      ...(reportFilters.q ? { q: reportFilters.q } : {}),
+      ...(reportFilters.search_batch ? { search_batch: reportFilters.search_batch } : {}),
+      ...(reportFilters.search_basket ? { search_basket: reportFilters.search_basket } : {}),
+      ...(reportFilters.date_from ? { date_from: reportFilters.date_from } : {}),
+      ...(reportFilters.date_to ? { date_to: reportFilters.date_to } : {}),
+      ...(reportFilters.camera ? { camera: reportFilters.camera } : {}),
+      ...(reportFilters.zone ? { zone: reportFilters.zone } : {}),
+      ...(reportFilters.process_status ? { process_status: reportFilters.process_status } : {}),
+      ...(reportFilters.tracking_status ? { tracking_status: reportFilters.tracking_status } : {}),
+      ...(reportFilters.visit_status ? { visit_status: reportFilters.visit_status } : {}),
+      ...(reportFilters.duration_status ? { duration_status: reportFilters.duration_status } : {}),
+      ...(reportFilters.sort_by ? { sort_by: reportFilters.sort_by } : {}),
+      ...(reportFilters.sort_dir ? { sort_dir: reportFilters.sort_dir } : {}),
+    }).toString()
+    setRecordsLoading(true)
+    setRecordsError('')
+    api(`/api/global-live/runtime/records?${query}`, { signal: controller.signal })
+      .then(data => {
+        if (active) {
+          updateGlobalState('records', data)
+          setRecordsError('')
+          setRecordsLoading(false)
+        }
+      })
+      .catch(requestError => {
+        if (active && requestError?.name !== 'AbortError') {
+          setRecordsError(formatRecordsFetchError(requestError))
+          setRecordsLoading(false)
+        }
+      })
+    return () => { active = false; controller.abort() }
+  }, [recordsPage, recordsRefreshTick, reportFilters, updateGlobalState])
+
+  useEffect(() => {
+    if (!selectedBatchId) {
+      updateGlobalState('batchDetail', null)
+      return
+    }
+    let active = true
+    api(`/api/global-live/runtime/batches/${encodeURIComponent(selectedBatchId)}/details`)
+      .then(detail => {
+        if (active) updateGlobalState('batchDetail', detail)
+      })
+      .catch(requestError => {
+        if (active) setError(requestError.message || 'Batch details could not be loaded.')
+      })
+    return () => { active = false }
+  }, [selectedBatchId, updateGlobalState])
+
   async function saveBasketRoute() {
     if (!basketDetail) return
     setBusy(`route-${basketDetail.basket_id}`)
@@ -377,33 +454,30 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
 
       <section className="rd-section">
         <DashboardSectionHeading
-          title="Global LIVE production summary"
-          note="Current persisted batch, basket, process and camera status"
+          title="Operational summary"
+          note="Verified Global LIVE production and duration metrics"
           icon={Radio}
         />
         <div className="rd-metrics-grid">
           {[
-            ['Active batches', process?.active_batches_count ?? '—', 'Currently active production batches', Boxes, 'orange'],
-            ['Active baskets', process?.active_baskets_count ?? '—', 'Persisted baskets currently active', Package, 'teal'],
-            ['In-progress baskets', process?.in_progress_baskets_count ?? '—', 'Basket process visits in progress', Activity, 'blue'],
-            ['Pending process', process?.pending_process_count ?? '—', 'Required process steps still pending', Clock3, 'purple'],
-            ['Completed baskets', process?.completed_baskets_count ?? '—', 'Persisted completed basket records', CheckCircle2, 'green'],
-            ['Identity holds', process?.identity_hold_count ?? '—', 'Basket identity held for reliable matching', ShieldAlert, 'rose'],
-            ['Z1 LIFO holds', process?.lifo_hold_count ?? '—', 'Latched physical exit-order violations', ShieldAlert, 'rose'],
-            ['Completed processes', process?.completed_count ?? '—', 'Recorded completed process routes', Layers3, 'teal'],
-            ['Elapsed production', formatElapsedSeconds(process?.total_elapsed_s), 'Recorded production elapsed time', Clock3, 'blue'],
+            ['Active batches', process?.active_batches_count ?? '—', 'Currently active production batches', Boxes],
+            ['Active baskets', process?.active_baskets_count ?? '—', 'Persisted baskets currently active', Package],
+            ['In-progress visits', process?.in_progress_visits_count ?? process?.in_progress_baskets_count ?? '—', 'Open confirmed tank visits', Activity],
+            ['Completed baskets', process?.completed_baskets_count ?? '—', 'Persisted completed basket records', CheckCircle2],
+            ['Identity holds', process?.identity_hold_count ?? '—', 'Basket identity held for reliable matching', ShieldAlert],
+            ['Overdue visits', process?.overdue_visits_count ?? '—', 'Confirmed visits above 10 minutes', ShieldAlert],
             ['Connected cameras', endpointStatuses.cameras.state === 'ready'
               ? cameras.filter(camera => camera.status === 'CONNECTED').length
-              : '—', 'Configured cameras reporting connected', Camera, 'green'],
-          ].map(([label, value, note, Icon, tone], index) => (
-            <article key={label} className={`rd-metric rd-tone-${tone}`}>
+              : '—', 'Configured cameras reporting connected', Camera],
+          ].map(([label, value, note, Icon], index) => (
+            <article key={label} className="rd-metric rd-tone-orange">
               <div className="flex items-start justify-between gap-3">
                 <span className="rd-metric-icon"><Icon size={20} strokeWidth={1.9} /></span>
                 <span className="rd-metric-index">{String(index + 1).padStart(2, '0')}</span>
               </div>
               <div className="mt-5">
                 <p className="rd-metric-label">{label}</p>
-                <p className="rd-metric-value">{value}</p>
+                <p className="rd-metric-value tabular-nums">{value}</p>
                 <p className="rd-metric-note">{note}</p>
               </div>
             </article>
@@ -442,61 +516,224 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
 
       <section className="rd-section rd-activity-section">
         <DashboardSectionHeading
-          title="Global basket identity and process"
-          note="Persisted basket identity, current position and process state"
+          title="Global LIVE records"
+          note="All historical and current Batch-Basket relationships"
           icon={Package}
+          action={(
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className="btn btn-ghost" onClick={() => setRecordsRefreshTick(tick => tick + 1)}>Refresh records</button>
+              <select
+                aria-label="Export scope"
+                className="input !py-1.5 text-xs"
+                value={exportScope}
+                onChange={event => setExportScope(event.target.value)}
+              >
+                <option value="all">Export: All Filtered</option>
+                <option value="page">Export: Current Page</option>
+              </select>
+              <a className="btn btn-primary" href={`/api/global-live/runtime/reports/export.xlsx${reportQuery ? `?${reportQuery}` : ''}`}>Export Excel</a>
+              <a className="btn btn-primary" href={`/api/global-live/runtime/reports/export.pdf${reportQuery ? `?${reportQuery}` : ''}`}>Export PDF</a>
+              <a className="btn btn-ghost" href={reportExportHref}>Export CSV</a>
+            </div>
+          )}
         />
+        <div className="rd-panel mb-3 grid gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <label className="text-xs font-semibold text-neutral-600">
+            Batch ID
+            <input type="search" className="input mt-1 w-full" placeholder="Partial Batch ID" value={reportFilterDraft.search_batch}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, search_batch: event.target.value }))}/>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Basket ID
+            <input type="search" className="input mt-1 w-full" placeholder="Partial Basket ID" value={reportFilterDraft.search_basket}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, search_basket: event.target.value }))}/>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            From date
+            <input type="date" className="input mt-1 w-full" value={reportFilterDraft.date_from}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, date_from: event.target.value }))}/>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            To date
+            <input type="date" className="input mt-1 w-full" value={reportFilterDraft.date_to}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, date_to: event.target.value }))}/>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Camera
+            <select className="input mt-1 w-full" value={reportFilterDraft.camera}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, camera: event.target.value }))}>
+              <option value="">All</option>{CAMERA_IDS.map(id => <option key={id} value={id}>{id}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Zone
+            <select className="input mt-1 w-full" value={reportFilterDraft.zone}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, zone: event.target.value }))}>
+              <option value="">All</option>{['Z1','Z2','Z3','Z4','Z5','Z6','Z7'].map(id => <option key={id} value={id}>{id}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Process
+            <select className="input mt-1 w-full" value={reportFilterDraft.process_status}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, process_status: event.target.value }))}>
+              <option value="">All</option><option>ACTIVE</option><option>COMPLETED</option><option>HOLD</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Tracking
+            <select className="input mt-1 w-full" value={reportFilterDraft.tracking_status}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, tracking_status: event.target.value }))}>
+              <option value="">All</option><option>TRACKING</option><option>LOST</option><option>IDENTITY_HOLD</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Visit Status
+            <select className="input mt-1 w-full" value={reportFilterDraft.visit_status}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, visit_status: event.target.value }))}>
+              <option value="">All</option><option>In Progress</option><option>Completed</option><option>Limit Reached</option><option>Overdue</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Duration
+            <select className="input mt-1 w-full" value={reportFilterDraft.duration_status}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, duration_status: event.target.value }))}>
+              <option value="">All</option><option>Within Limit</option><option>Limit Reached</option><option>Overdue</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Sort
+            <select className="input mt-1 w-full" value={reportFilterDraft.sort_by}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, sort_by: event.target.value }))}>
+              <option value="entry_time">Entry Time</option><option value="exit_time">Exit Time</option>
+              <option value="actual_duration">Actual Duration</option><option value="batch_id">Batch ID</option>
+              <option value="basket_id">Basket ID</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-neutral-600">
+            Direction
+            <select className="input mt-1 w-full" value={reportFilterDraft.sort_dir}
+              onChange={event => setReportFilterDraft(previous => ({ ...previous, sort_dir: event.target.value }))}>
+              <option value="desc">Descending</option><option value="asc">Ascending</option>
+            </select>
+          </label>
+          <div className="flex flex-wrap items-end gap-2">
+            <button type="button" className="btn btn-primary" onClick={() => { setRecordsPage(1); setReportFilters({ ...reportFilterDraft, q: reportFilterDraft.q.trim(), search_batch: reportFilterDraft.search_batch.trim(), search_basket: reportFilterDraft.search_basket.trim() }) }}>Apply Filters</button>
+            <button type="button" className="btn btn-ghost" onClick={() => {
+              const reset = { date_from:'', date_to:'', q:'', search_batch:'', search_basket:'', camera:'', zone:'', process_status:'', tracking_status:'', visit_status:'', duration_status:'', sort_by:'entry_time', sort_dir:'desc' }
+              setReportFilterDraft(reset); setReportFilters(reset); setRecordsPage(1)
+            }}>Reset Filters</button>
+          </div>
+        </div>
+        {recordsError && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2" data-testid="records-error-banner">
+            <Banner kind="error">{recordsError}</Banner>
+            <button type="button" className="btn btn-ghost" onClick={() => setRecordsRefreshTick(tick => tick + 1)}>
+              Retry Records
+            </button>
+          </div>
+        )}
         <div className="rd-table-panel">
           <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>{['Batch ID', 'Basket ID', 'Current camera', 'Current tank', 'Last processed tank', 'Loaded / unloaded', 'Process status', 'Tracking', 'Elapsed', 'Required process'].map(label =>
-                  <th key={label} className="px-4 py-3">{label}</th>)}</tr>
+            <table className="min-w-[1100px] text-left text-sm">
+              <thead className="bg-neutral-50 text-xs uppercase text-neutral-600">
+                <tr>{[
+                  'Batch ID', 'Basket ID', 'Camera', 'Current Zone', 'Entry Time',
+                  'Exit Time', 'Actual Time / Duration', 'Duration Limit',
+                  'Process Status', 'Tracking Status',
+                ].map(label => <th key={label} className="px-4 py-3">{label}</th>)}</tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {baskets.map(basket => (
-                  <tr key={basket.basket_id}>
-                    <td className="px-4 py-3">{basket.batch_id || '—'}</td>
+              <tbody className="divide-y divide-neutral-100">
+                {(records?.items || []).map((row, index) => (
+                  <tr key={`${row['Batch ID']}-${row['Basket ID']}-${index}`}>
                     <td className="px-4 py-3 font-semibold">
-                      <button
-                        type="button"
-                        className="text-orange-700 underline decoration-dotted underline-offset-2"
-                        onClick={() => updateGlobalState('selectedBasketId', basket.basket_id)}
-                      >
-                        {basket.basket_id}
+                      <button type="button" className="text-[#111111] underline decoration-[#FC5C02] underline-offset-2 hover:text-[#FC5C02]"
+                        onClick={() => updateGlobalState('selectedBatchId', row['Batch ID'])}>
+                        {row['Batch ID']}
                       </button>
                     </td>
-                    <td className="px-4 py-3">{basket.current_camera_id || '—'}</td>
-                    <td className="px-4 py-3">
-                      {basket.current_zone || (basket.previous_zone
-                        ? `Between zones (from ${basket.previous_zone})`
-                        : 'Between zones')}
+                    <td className="px-4 py-3 font-semibold">
+                      <button type="button" className="text-[#111111] underline decoration-[#FC5C02] underline-offset-2 hover:text-[#FC5C02]"
+                        onClick={() => updateGlobalState('selectedBasketId', row['Basket ID'])}>
+                        {row['Basket ID']}
+                      </button>
                     </td>
-                    <td className="px-4 py-3">{basket.last_processed_tank || '—'}</td>
-                    <td className="px-4 py-3">{basket.basket_state?.replaceAll('_', ' ') || 'Unknown'}</td>
-                    <td className="px-4 py-3">{basket.status}</td>
-                    <td className="px-4 py-3">{basket.tracking_status}</td>
-                    <td className="px-4 py-3">{formatElapsedSeconds(basket.total_duration_s)}</td>
-                    <td className="px-4 py-3">
-                      {basket.required_process_complete === null
-                        ? 'Route not configured'
-                        : basket.required_process_complete ? 'Complete' : 'Incomplete'}
-                    </td>
+                    <td className="px-4 py-3">{row.Camera || '—'}</td>
+                    <td className="px-4 py-3">{row['Current Zone'] || 'Not Entered'}</td>
+                    <td className="px-4 py-3 tabular-nums">{row['Entry Time'] ? formatIST(row['Entry Time']) : 'Not Entered'}</td>
+                    <td className="px-4 py-3 tabular-nums">{row['Exit Time'] === 'In Progress' ? 'In Progress' : row['Exit Time'] ? formatIST(row['Exit Time']) : 'Not Entered'}</td>
+                    <td className="px-4 py-3 tabular-nums">{row['Actual Time / Duration'] == null ? '—' : formatElapsedSeconds(row['Actual Time / Duration'])}</td>
+                    <td className="px-4 py-3">{row['Duration Limit']}</td>
+                    <td className="px-4 py-3">{row['Process Status']}</td>
+                    <td className="px-4 py-3">{row['Tracking Status']}</td>
                   </tr>
                 ))}
-                {!baskets.length && (
-                  <tr><td className="px-4 py-5 text-slate-500" colSpan="10">
-                    {endpointStatuses.baskets.error
-                      || (endpointStatuses.baskets.state === 'ready'
-                        ? 'No persisted baskets yet.'
-                        : 'Waiting for basket records')}
-                  </td></tr>
+                {!records?.items?.length && (
+                  <tr>
+                    <td className="px-4 py-5 text-neutral-500" colSpan={10}>
+                      {recordsLoading
+                        ? 'Loading Global LIVE records…'
+                        : recordsError
+                          ? 'Global LIVE records could not be loaded.'
+                          : 'No Global LIVE records.'}
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>
           </div>
+          <div className="flex items-center justify-between border-t border-neutral-100 px-4 py-3 text-xs text-neutral-600">
+            <span className="tabular-nums">{records?.filtered_count ?? 0} matching records (of {records?.total ?? 0} total)</span>
+            <div className="flex gap-2">
+              <button type="button" className="btn btn-ghost" disabled={recordsPage <= 1}
+                onClick={() => setRecordsPage(page => Math.max(1, page - 1))}>Previous</button>
+              <span className="self-center tabular-nums">Page {recordsPage} of {records?.pages || 1}</span>
+              <button type="button" className="btn btn-ghost"
+                disabled={!records || recordsPage >= (records.pages || 1)}
+                onClick={() => setRecordsPage(page => page + 1)}>Next</button>
+            </div>
+          </div>
         </div>
       </section>
+
+      {batchDetail && (
+        <section className="rd-section rd-activity-section">
+          <DashboardSectionHeading
+            title={`Batch details · ${batchDetail.batch_id}`}
+            note="Batch information, basket assignments and production report"
+            icon={Boxes}
+            action={(
+              <div className="flex gap-2">
+                <a className="btn btn-ghost" href={`/api/global-live/runtime/batches/${encodeURIComponent(batchDetail.batch_id)}/report.pdf`}>Batch PDF</a>
+                <a className="btn btn-primary" href={`/api/global-live/runtime/batches/${encodeURIComponent(batchDetail.batch_id)}/report.xlsx`}>Batch Excel</a>
+                <a className="btn btn-ghost" href={`/api/global-live/runtime/batches/${encodeURIComponent(batchDetail.batch_id)}/report.csv`}>Batch CSV</a>
+                <button type="button" className="btn btn-ghost" onClick={() => updateGlobalState('selectedBatchId', '')}>Close</button>
+              </div>
+            )}
+          />
+          <div className="rd-panel grid gap-3 md:grid-cols-3">
+            <p><strong>Created:</strong> {batchDetail.created_at ? formatIST(batchDetail.created_at) : '—'}</p>
+            <p><strong>Status:</strong> {batchDetail.status}</p>
+            <p><strong>Capacity:</strong> {batchDetail.capacity}</p>
+            <p><strong>Confirmed baskets:</strong> {batchDetail.confirmed_basket_count}</p>
+            <p><strong>Pending slots:</strong> {batchDetail.pending_basket_slots}</p>
+            <p><strong>Completion:</strong> {batchDetail.completion_status}</p>
+            <details className="md:col-span-3 rounded-lg border border-slate-200 p-3">
+              <summary className="cursor-pointer font-semibold">Advanced Details</summary>
+              <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap text-xs">
+                {JSON.stringify({
+                  batch_id: batchDetail.batch_id,
+                  status: batchDetail.status,
+                  assignments: batchDetail.baskets,
+                  completed_at: batchDetail.completed_at,
+                  assignment_history: batchDetail.assignment_history || [],
+                  event_timeline: batchDetail.event_timeline || [],
+                  alerts: batchDetail.alerts || [],
+                }, null, 2)}
+              </pre>
+            </details>
+          </div>
+        </section>
+      )}
 
       {basketDetail && (
         <section className="rd-section rd-activity-section">
@@ -505,12 +742,33 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
             note={`${basketDetail.basket_id} · ${basketDetail.batch_id || 'No batch'}`}
             icon={Activity}
             action={(
-              <button type="button" className="btn btn-ghost" onClick={() => updateGlobalState('selectedBasketId', '')}>
-                Close
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <a className="btn btn-ghost" href={`/api/global-live/runtime/baskets/${encodeURIComponent(basketDetail.basket_id)}/report.pdf`}>Basket PDF</a>
+                <a className="btn btn-primary" href={`/api/global-live/runtime/baskets/${encodeURIComponent(basketDetail.basket_id)}/report.xlsx`}>Basket Excel</a>
+                <a className="btn btn-ghost" href={`/api/global-live/runtime/baskets/${encodeURIComponent(basketDetail.basket_id)}/report.csv`}>Basket CSV</a>
+                <button type="button" className="btn btn-ghost" onClick={() => updateGlobalState('selectedBasketId', '')}>Close</button>
+              </div>
             )}
           />
           <div className="rd-panel !p-0 overflow-hidden">
+            <details className="border-b border-slate-200 p-4">
+              <summary className="cursor-pointer text-sm font-semibold">Advanced Details</summary>
+              <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap text-xs">
+                {JSON.stringify({
+                  basket_id: basketDetail.basket_id,
+                  batch_id: basketDetail.batch_id,
+                  current_camera_id: basketDetail.current_camera_id,
+                  current_zone: basketDetail.current_zone,
+                  tracker_links: basketDetail.links || [],
+                  process_state: basketDetail.process_state || {},
+                  events: basketDetail.events || [],
+                  identity_reviews: basketDetail.identity_reviews || [],
+                  zone_config_history: basketDetail.zone_config_history || [],
+                  review_required: basketDetail.review_required,
+                  review_reason: basketDetail.review_reason,
+                }, null, 2)}
+              </pre>
+            </details>
             <div className="border-b border-slate-200 p-4">
               <h4 className="text-sm font-semibold">Required process tanks</h4>
               <p className="mt-1 text-xs text-slate-500">
@@ -593,7 +851,9 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                   <tbody className="divide-y divide-slate-100">
                     {(basketDetail.visits || []).map((visit, index) => (
                       <tr key={`${visit.zone_id}-${visit.visit_no}-${index}`}>
-                        <td className="px-2 py-2">{visit.zone_id}</td>
+                        <td className="px-2 py-2">
+                          {visit.zone_id} · {visit.visit_no === 1 ? '1st Entry' : visit.visit_no === 2 ? '2nd Entry' : visit.visit_no === 3 ? '3rd Entry' : `${visit.visit_no}th Entry`}
+                        </td>
                         <td className="px-2 py-2">{visit.camera_id}</td>
                         <td className="px-2 py-2">{visit.entry_at}</td>
                         <td className="px-2 py-2">{visit.exit_at || 'In progress'}</td>
@@ -647,162 +907,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
           </div>
         </section>
       )}
-
-      <section className="rd-section rd-activity-section">
-        <DashboardSectionHeading
-          title="Two-basket batch tracking"
-          note="Confirmed basket assignments for each persisted batch"
-          icon={Boxes}
-        />
-        <div className="rd-table-panel">
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>{['Batch ID', 'Status', 'Confirmed baskets', 'Slot 1', 'Slot 2'].map(label =>
-                  <th key={label} className="px-4 py-3">{label}</th>)}</tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {batches.map(batch => (
-                  <tr key={batch.batch_id}>
-                    <td className="px-4 py-3 font-semibold">{batch.batch_id}</td>
-                    <td className="px-4 py-3">{batch.status}</td>
-                    <td className="px-4 py-3">{batch.basket_count} / 2</td>
-                    {[1, 2].map(slot => {
-                      const member = batch.baskets?.find(item => item.slot === slot)
-                      return <td key={slot} className="px-4 py-3">{member?.basket_id || 'Waiting for basket'}</td>
-                    })}
-                  </tr>
-                ))}
-                {!batches.length && (
-                  <tr><td className="px-4 py-5 text-slate-500" colSpan={5}>
-                    {endpointStatuses.batches.error
-                      || (endpointStatuses.batches.state === 'ready'
-                        ? 'No persisted batches yet.'
-                        : 'Waiting for batch records')}
-                  </td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section className="rd-section rd-activity-section">
-        <DashboardSectionHeading
-          title="Global LIVE report"
-          note="Chronological confirmed tank visits; open visits have no exit or actual duration yet."
-          icon={FileSpreadsheet}
-          action={(
-            <div className="flex gap-2">
-              <button type="button" className="btn btn-ghost" onClick={refresh}>Refresh report</button>
-              <a className="btn btn-primary" href={reportExportHref}>Export CSV</a>
-            </div>
-          )}
-        />
-        <div className="rd-panel !p-0 overflow-hidden">
-          <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 xl:grid-cols-4">
-            <label className="text-xs font-semibold text-slate-600">
-              From date
-              <input
-                type="date"
-                className="input mt-1 w-full"
-                value={reportFilterDraft.date_from}
-                onChange={event => setReportFilterDraft(previous => ({
-                  ...previous,
-                  date_from: event.target.value,
-                }))}
-              />
-            </label>
-            <label className="text-xs font-semibold text-slate-600">
-              To date
-              <input
-                type="date"
-                className="input mt-1 w-full"
-                value={reportFilterDraft.date_to}
-                onChange={event => setReportFilterDraft(previous => ({
-                  ...previous,
-                  date_to: event.target.value,
-                }))}
-              />
-            </label>
-            <label className="text-xs font-semibold text-slate-600">
-              Batch ID / Basket ID
-              <input
-                type="search"
-                className="input mt-1 w-full"
-                value={reportFilterDraft.q}
-                onChange={event => setReportFilterDraft(previous => ({
-                  ...previous,
-                  q: event.target.value,
-                }))}
-                placeholder="Search either ID"
-              />
-            </label>
-            <button
-              type="button"
-              className="btn btn-primary self-end"
-              onClick={() => setReportFilters({
-                date_from: reportFilterDraft.date_from,
-                date_to: reportFilterDraft.date_to,
-                q: reportFilterDraft.q.trim(),
-              })}
-            >
-              Apply filters
-            </button>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="min-w-[1100px] text-left text-xs">
-              <thead className="bg-slate-50 text-slate-500">
-                <tr>{report.columns.map(column => <th key={column} className="px-3 py-3">{column}</th>)}</tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {report.rows.map((row, index) => (
-                  <tr key={`${row['Basket ID']}-${index}`}>
-                    {report.columns.map(column => <td key={column} className="px-3 py-3">{formatReportValue(column, row[column])}</td>)}
-                  </tr>
-                ))}
-                {!report.rows.length && (
-                  <tr><td colSpan={11} className="px-3 py-5 text-slate-500">
-                    {endpointStatuses.report.error
-                      || (endpointStatuses.report.state === 'ready'
-                        ? 'No report rows.'
-                        : 'Waiting for production report')}
-                  </td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section className="rd-section">
-        <DashboardSectionHeading
-          title="Factory process timeline"
-          note="Recorded basket movement and process events"
-          icon={Clock3}
-        />
-        <div className="rd-panel">
-          <ol className="max-h-72 space-y-2 overflow-auto text-sm">
-            {timeline.map((event, index) => (
-              <li key={`${event.basket_id}-${event.event_type}-${event.occurred_at}-${index}`} className="flex flex-wrap gap-x-3 border-l-2 border-orange-400 pl-3">
-                <time className="text-xs text-slate-500">{formatIST(event.occurred_at)}</time>
-                <strong>{event.basket_id}</strong>
-                <span>{event.batch_id || ''}</span>
-                <span>{event.event_type}</span>
-                <span>{event.zone_id || ''}</span>
-              </li>
-            ))}
-            {!timeline.length && (
-              <li className="text-slate-500">
-                {endpointStatuses.timeline.error
-                  || (endpointStatuses.timeline.state === 'ready'
-                    ? 'No process events recorded.'
-                    : 'Waiting for process timeline')}
-              </li>
-            )}
-          </ol>
-        </div>
-      </section>
     </div>
   )
 }

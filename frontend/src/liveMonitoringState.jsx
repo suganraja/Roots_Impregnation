@@ -21,6 +21,9 @@ function createGlobalLiveState() {
     process: null,
     timeline: [],
     report: null,
+    records: null,
+    selectedBatchId: '',
+    batchDetail: null,
     selectedBasketId: '',
     basketDetail: null,
   }

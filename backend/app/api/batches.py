@@ -187,44 +187,8 @@ def export_individual_batch_pdf(batch_id: str):
             value = ""
         return Paragraph(escape(str(value)), styles["RCPLCell"])
 
-    story = []
-
-    logo_path = (
-        Path(__file__).resolve().parents[3]
-        / "frontend" / "public"
-        / "roots-company-logo-removebg-preview.png"
-    )
-
-    if logo_path.is_file():
-        logo = ReportImage(str(logo_path), width=24 * mm, height=24 * mm)
-        logo.hAlign = "LEFT"
-        logo_table = Table(
-            [[logo, [
-                Paragraph("ROOTS CAST PRIVATE LIMITED", styles["RCPLCompany"]),
-                Paragraph(
-                    "COIMBATORE - IMPREGNATION PROCESS MONITORING",
-                    styles["RCPLSub"],
-                ),
-            ]]],
-            colWidths=[30 * mm, 150 * mm],
-        )
-        logo_table.setStyle(TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ("BACKGROUND", (0, 0), (-1, -1), colors.white),
-        ]))
-        story.append(logo_table)
-    else:
-        story.append(Paragraph(
-            "ROOTS CAST PRIVATE LIMITED", styles["RCPLCompany"]
-        ))
-        story.append(Paragraph(
-            "COIMBATORE - IMPREGNATION PROCESS MONITORING",
-            styles["RCPLSub"],
-        ))
+    from ..reports.letterhead import build_rcpl_letterhead_flowables, draw_rcpl_footer
+    story = build_rcpl_letterhead_flowables(styles)
 
     story.append(Paragraph(
         "BATCH PRODUCTION REPORT", styles["RCPLReportTitle"]
@@ -370,21 +334,10 @@ def export_individual_batch_pdf(batch_id: str):
             [30 * mm, 35 * mm, 25 * mm, 40 * mm, 50 * mm],
         ))
 
-    def add_page_number(canvas, document):
-        canvas.saveState()
-        canvas.setFont("Helvetica", 8)
-        canvas.setFillColor(colors.HexColor("#666666"))
-        canvas.drawString(15 * mm, 9 * mm, "ROOTS CAST PRIVATE LIMITED")
-        canvas.drawRightString(
-            A4[0] - 15 * mm, 9 * mm,
-            f"Page {document.page}",
-        )
-        canvas.restoreState()
-
     doc.build(
         story,
-        onFirstPage=add_page_number,
-        onLaterPages=add_page_number,
+        onFirstPage=draw_rcpl_footer,
+        onLaterPages=draw_rcpl_footer,
     )
 
     safe_batch_id = "".join(

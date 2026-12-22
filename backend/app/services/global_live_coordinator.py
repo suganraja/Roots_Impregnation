@@ -865,13 +865,13 @@ class GlobalLiveCoordinator:
                 operational_status = status
                 cleaning_status = "CLEANING" if status == "CLEANING" else "NOT_CLEANING"
                 maintenance_status = "MAINTENANCE" if status == "MAINTENANCE" else "NO_MAINTENANCE"
-                reason = override["reason"].strip() if override and override.get("reason", "").strip() else None
+                reason = override.get("reason", "").strip() if override and override.get("reason", "") else None
                 if status == "CLEANING" and not reason:
                     reason = "Cleaning reason not recorded"
                 if status == "MAINTENANCE" and not reason:
                     reason = "Maintenance reason not recorded"
                 data_source = "operator_override" if override else "camera_health"
-                updated_at = override["updated_at"] if override else None
+                updated_at = override.get("updated_at") if override else None
 
             rows.append({
                 "zone_id": zone_id,
@@ -884,7 +884,7 @@ class GlobalLiveCoordinator:
                 "capacity": capacity,
                 "capacity_configured": capacity is not None,
                 "basket_ids": basket_ids,
-                "updated_by": override["updated_by"] if override else None,
+                "updated_by": override.get("updated_by") if override else None,
                 "updated_at": updated_at,
                 "data_source": data_source,
             })

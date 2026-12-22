@@ -1,0 +1,3 @@
+backend/data/uploads/*.mp4
+*.db-wal
+*.db-shm

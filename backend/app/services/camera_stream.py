@@ -1,4 +1,4 @@
-﻿"""Secure camera credential handling and ONVIF RTSP stream resolution."""
+"""Secure camera credential handling and ONVIF RTSP stream resolution."""
 from __future__ import annotations
 
 import ipaddress
@@ -425,6 +425,11 @@ class CameraStreamSession:
         try:
             with self._condition:
                 while True:
+                    if self._stop.is_set():
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Camera stream service is shutting down",
+                        )
                     if self._error_status_code in (400, 404, 422, 500):
                         raise HTTPException(
                             status_code=self._error_status_code,

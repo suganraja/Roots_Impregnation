@@ -212,8 +212,11 @@ class AnalysisSession:
                         gap_start = datetime.now()
                     self.state, self.error = "DISCONNECTED", "Camera connection lost - retrying"
                     self._emit(force=True)
-                    time.sleep(reconnect_delay)
+                    if self._stop.wait(reconnect_delay):
+                        break
                     reconnect_delay = min(30.0, reconnect_delay * 2)
+                    if self._stop.is_set():
+                        break
                     cap = self._open()
                     if cap is not None:
                         self.state, self.error, reconnect_delay = "RUNNING", None, 1.0

@@ -61,9 +61,9 @@ async def lifespan(app: FastAPI):
         with runtime_lifecycle_lock:
             runtime_shutting_down = True
         try:
-            live_runtime.stop()
-        finally:
             camera_stream_manager.shutdown()
+        finally:
+            live_runtime.stop()
 
 
 app = FastAPI(title="RCPL Impregnation Monitor", version="1.1.0", lifespan=lifespan)

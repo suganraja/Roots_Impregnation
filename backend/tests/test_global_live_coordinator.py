@@ -29,6 +29,33 @@ def isolated_store(monkeypatch):
     Base.metadata.create_all(engine)
     session_factory = sessionmaker(engine, expire_on_commit=False, future=True)
 
+    class CommittingSessionFactory:
+        def __call__(self):
+            return CommittingSession(session_factory())
+
+        def begin(self):
+            return CommittingSession(session_factory())
+
+    CommittingSessionFactory.kw = {"bind": engine}
+    CommittingSessionFactory.bind = engine
+
+    class CommittingSession:
+        def __init__(self, session):
+            self._session = session
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            if exc_type is None:
+                self._session.commit()
+            else:
+                self._session.rollback()
+            self._session.close()
+
+        def __getattr__(self, name):
+            return getattr(self._session, name)
+
     @contextmanager
     def session_scope():
         db = session_factory()
@@ -42,7 +69,7 @@ def isolated_store(monkeypatch):
             db.close()
 
     monkeypatch.setattr(coordinator_module, "session_scope", session_scope)
-    yield session_factory
+    yield CommittingSessionFactory()
     engine.dispose()
 
 

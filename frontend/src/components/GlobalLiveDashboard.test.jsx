@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import GlobalLiveDashboard, {
+  formatRecordsFetchError,
   hasAlternativeRouteConflict,
   refreshGlobalLiveData,
 } from './GlobalLiveDashboard.jsx'
@@ -14,7 +15,7 @@ import { CAMERA_ZONES, ZONE_COLORS, ZONE_NAMES } from '../api.jsx'
 import { GLOBAL_LIVE_REPORT_COLUMNS } from './globalLiveReport.js'
 
 describe('Global LIVE dashboard structure', () => {
-  it('renders five live camera feeds and the report table', () => {
+  it('renders five live camera feeds and the consolidated 10-column Global LIVE records table', () => {
     const markup = renderToStaticMarkup(createElement(
       LiveMonitoringStateProvider,
       null,
@@ -26,17 +27,23 @@ describe('Global LIVE dashboard structure', () => {
       expect(markup).toContain(`/api/global-live/cameras/${cameraId}/stream`)
     }
 
-    expect(markup).toContain('Global LIVE report')
+    expect(markup).toContain('Global LIVE records')
     expect(markup).toContain('Active batches')
     expect(markup).toContain('Identity holds')
-    expect(markup).toContain('Z1 LIFO holds')
-    expect(markup).toContain('Batch ID</th>')
-    expect(markup).toContain('Required Process Complete</th>')
-    expect(markup).toContain('Status</th>')
+    expect(markup).toContain('Overdue visits')
+    for (const col of [
+      'Batch ID', 'Basket ID', 'Camera', 'Current Zone', 'Entry Time',
+      'Exit Time', 'Actual Time / Duration', 'Duration Limit',
+      'Process Status', 'Tracking Status',
+    ]) {
+      expect(markup).toContain(`${col}</th>`)
+    }
     expect(markup).toContain('/api/global-live/runtime/reports/export.csv')
+    expect(markup).toContain('/api/global-live/runtime/reports/export.xlsx')
+    expect(markup).toContain('/api/global-live/runtime/reports/export.pdf')
   })
 
-  it('renders the complete AI Process Dashboard with five camera feeds', () => {
+  it('renders the complete AI Process Dashboard without duplicate record tables', () => {
     const markup = renderToStaticMarkup(createElement(
       LiveMonitoringStateProvider,
       null,
@@ -49,10 +56,11 @@ describe('Global LIVE dashboard structure', () => {
       expect(markup).toContain(`/api/global-live/cameras/${cameraId}/stream`)
       expect(markup).toContain(`aria-label="${cameraId} YOLO detections"`)
     }
-    expect(markup).toContain('Global basket identity and process')
-    expect(markup).toContain('Two-basket batch tracking')
-    expect(markup).toContain('Global LIVE report')
-    expect(markup).toContain('Factory process timeline')
+    expect(markup).toContain('Global LIVE records')
+    expect(markup).not.toContain('Global basket identity and process')
+    expect(markup).not.toContain('Two-basket batch tracking')
+    expect(markup).not.toContain('Global LIVE report')
+    expect(markup).not.toContain('Factory process timeline')
     expect(markup).not.toContain('API connectivity')
     expect(markup).not.toContain('Loading identity reviews...')
     expect(markup).not.toContain('Loading zones...')
@@ -227,5 +235,16 @@ describe('Global LIVE dashboard structure', () => {
       Z7: '#EC4899',
     })
     expect(Object.keys(ZONE_NAMES)).toEqual(['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'])
+  })
+
+  it('formats 404 / Not found records API errors into a clear local records message', () => {
+    const err404 = Object.assign(new Error('Not found'), { status: 404 })
+    expect(formatRecordsFetchError(err404)).toBe(
+      'Global LIVE Records unavailable — backend API route may be unavailable.',
+    )
+    expect(formatRecordsFetchError(new Error('Not found'))).toBe(
+      'Global LIVE Records unavailable — backend API route may be unavailable.',
+    )
+    expect(formatRecordsFetchError(new Error('Network timeout'))).toBe('Network timeout')
   })
 })
