@@ -1,3 +1,4 @@
+import StreamImg from '../StreamImg.jsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAuth, useLive } from '../api.jsx'
 import { useLiveMonitoringState } from '../liveMonitoringState.jsx'
@@ -132,7 +133,7 @@ function CameraCard({ camera, zones, zonesStatus }) {
         }`}>{displayStatus}</span>
       </header>
       <div className="relative overflow-hidden bg-slate-950">
-        <img
+        <StreamImg
           ref={imageRef}
           src={`/api/global-live/cameras/${camera.camera_id}/stream`}
           alt={`${camera.camera_id} live feed`}

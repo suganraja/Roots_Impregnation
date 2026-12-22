@@ -1,3 +1,4 @@
+import StreamImg from '../StreamImg.jsx'
 import { useState } from 'react'
 import { api, fmtDur, useLive } from '../api.jsx'
 import { formatIST } from '../time.js'
@@ -162,7 +163,7 @@ export default function SessionViewer({ session, onChange }) {
                 Camera disconnected — retrying automatically…
               </div>
             ) : (
-              <img
+              <StreamImg
                 src={`/api/sessions/${s.id}/stream`}
                 alt="Live annotated analysis preview"
                 className="w-full block"

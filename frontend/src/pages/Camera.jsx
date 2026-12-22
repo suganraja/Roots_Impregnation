@@ -1,3 +1,4 @@
+import StreamImg from '../StreamImg.jsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { api, CAMERA_REQUEST_TIMEOUT_MS, createPollRunner, useLive } from '../api.jsx'
@@ -100,7 +101,7 @@ function CameraTile({ id, index, cam, selected, onSelect, expanded, setExpanded,
 
         <div className="live-camera-preview">
           {configured ? (
-            <img
+            <StreamImg
               ref={imgRef}
               key={`${id}-${streamVersion[id] || 0}`}
               src={`/api/cameras/${id}/stream`}

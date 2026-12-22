@@ -1,3 +1,4 @@
+import StreamImg from '../StreamImg.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { api, CAMERA_REQUEST_TIMEOUT_MS } from '../api.jsx'
@@ -422,7 +423,7 @@ export default function CameraManagement() {
 
                   <div className="cm-preview">
                     {configured ? (
-                      <img
+                      <StreamImg
                         key={`${id}-${streamVersion[id] || 0}`}
                         src={`/api/cameras/${id}/stream`}
                         alt={`${id} live camera preview`}

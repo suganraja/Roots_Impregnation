@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, fmtDur, usePoll, useAuth, useLive } from '../api.jsx'
 import ReportTable from '../components/ReportTable.jsx'
@@ -236,7 +237,16 @@ export default function Dashboard() {
   const [st, err] = usePoll(signal => api('/api/stats', { signal }), 2000, [], 'dashboard:stats')
   const [rep, repErr] = usePoll(signal => api('/api/report?limit=8', { signal }), 5000, [], 'dashboard:report')
   const [connection, connectionErr] = usePoll(signal => api('/api/connection', { signal }), 5000, [], 'dashboard:connection')
-  const [analytics, analyticsErr] = usePoll(signal => api('/api/reports/summary', { signal }), 15000, [], 'dashboard:summary')
+  // Production analytics date filter (kaali-na backend kadaisi 7 naal edukkum)
+  const [anFrom, setAnFrom] = useState('')   // From date
+  const [anTo, setAnTo] = useState('')       // To date
+  // select panna date-a mattum query-la serkkum
+  const anQuery = new URLSearchParams({
+    ...(anFrom && { date_from: anFrom }),
+    ...(anTo && { date_to: anTo }),
+  }).toString()
+  // date maarina udane pudhu data edukkum
+  const [analytics, analyticsErr] = usePoll(signal => api(`/api/reports/summary?${anQuery}`, { signal }), 15000, [anQuery], `dashboard:summary:${anQuery}`)
   const [globalProcess, globalProcessErr] = usePoll(
     signal => api('/api/global-live/runtime/process/status', { signal }),
     5000,
@@ -1245,6 +1255,11 @@ export default function Dashboard() {
           note={`Historical production records · ${periodLabel}`}
           icon={BarChart3}
         />
+        {/* Date filter: From / To */}
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+          <label>From <input type="date" value={anFrom} onChange={e => setAnFrom(e.target.value)} /></label>
+          <label>To <input type="date" value={anTo} onChange={e => setAnTo(e.target.value)} /></label>
+        </div>
         {analyticsErr && <Banner kind="error">Production analytics unavailable: {analyticsErr}</Banner>}
         <div className="rd-analytics-grid">
           <Panel title="Production trend" subtitle="Daily basket count and completed baskets" className="rd-trend-panel">
