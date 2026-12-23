@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import (admins, auth, batches, cameras, digital_log, global_live, global_live_runtime, logs, recovery, sessions, uploads, users,
+from .api import (admins, auth, batches, cameras, digital_log, global_live, global_live_runtime, logs, memory_video, recovery, sessions, uploads, users,
                   machines, shifts, analytics, audit, system_settings, backup, notifications, help_support, profile,
                   connection)
 from .core.config import BACKEND_DIR, get_settings
@@ -92,7 +92,7 @@ app.include_router(recovery.router)
 for r in (uploads.router, cameras.router, sessions.router, batches.router, digital_log.router, machines.router,   # digital_log = Digital Log Sheet
           shifts.router, analytics.router, audit.router, system_settings.router, backup.router,
           notifications.router, help_support.router, profile.router, connection.router, global_live.router,
-          global_live_runtime.router):
+          global_live_runtime.router, memory_video.router):
     app.include_router(r)
 
 

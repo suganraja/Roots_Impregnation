@@ -3,15 +3,41 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.database.global_live_models import (
     GlobalBasket,
+    GlobalBasketEvent,
+    GlobalBasketLink,
+    GlobalIdentityReview,
     GlobalLiveBatch,
     GlobalLiveBatchMembership,
     GlobalZoneVisit,
 )
-from app.database.session import session_scope
+from app.database.session import init_db, session_scope
+
+
+def _clear_global_live_tables() -> None:
+    init_db()
+    with session_scope() as db:
+        for model in (
+            GlobalIdentityReview,
+            GlobalBasketEvent,
+            GlobalBasketLink,
+            GlobalZoneVisit,
+            GlobalLiveBatchMembership,
+            GlobalBasket,
+            GlobalLiveBatch,
+        ):
+            db.query(model).delete()
+
+
+@pytest.fixture(autouse=True)
+def _clean_global_live_state():
+    _clear_global_live_tables()
+    yield
+    _clear_global_live_tables()
 
 
 def test_global_live_records_route_registered_and_empty_returns_200():

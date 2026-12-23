@@ -1,6 +1,9 @@
 # Python 3.10 - 3.12. Install torch first (see README) - CPU or CUDA build as suits the PC.
+# Verified RTX 5080 (Blackwell / CUDA 13.0):
+#   pip install torch==2.14.1+cu130 torchvision==0.29.1+cu130 --index-url https://download.pytorch.org/whl/cu130
 ultralytics>=8.3.0
 opencv-python-headless>=4.8
+av==19.1.0
 numpy>=1.26
 lap>=0.5.12
 scipy
