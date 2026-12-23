@@ -1,6 +1,7 @@
 /* Help & Support: articles + FAQ, raise an issue, support history (answering for Admin / Super Admin). */
 import { useCallback, useEffect, useState } from 'react'
 import { api, useAuth } from '../api.jsx'
+import { formatDateTime } from '../time.js'
 import { Banner } from '../components/ui.jsx'
 import { Empty, Loading, PageHeader, Pill, useToast } from '../components/common.jsx'
 
@@ -79,7 +80,7 @@ export default function Help() {
           <ul className="divide-y">{tickets.map((t) => (
             <li key={t.id} className="space-y-2 p-4 text-sm">
               <div className="flex flex-wrap items-center gap-2"><Pill cls={STATUS_CLS[t.status]}>{t.status}</Pill><span className="font-medium">{t.subject}</span>
-                <span className="text-xs text-slate-400">#{t.id} - {t.category} - {t.username} - {t.created_at}</span></div>
+                <span className="text-xs text-slate-400">#{t.id} - {t.category} - {t.username} - {formatDateTime(t.created_at)}</span></div>
               <p className="whitespace-pre-wrap text-slate-600">{t.message}</p>
               {t.response && <div className="rounded-md bg-slate-50 p-2"><span className="text-xs text-slate-400">Response by {t.responded_by}:</span><div>{t.response}</div></div>}
               {canAnswer && t.username !== user.username && (

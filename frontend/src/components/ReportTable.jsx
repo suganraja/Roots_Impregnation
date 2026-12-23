@@ -1,4 +1,5 @@
 import { ZONE_COLORS, fmtDur } from '../api.jsx'
+import { formatDateTime, formatTime } from '../time.js'
 import { StatusBadge } from './ui.jsx'
 
 /**
@@ -7,7 +8,7 @@ import { StatusBadge } from './ui.jsx'
  * `rows` come from the backend (/api/report or the live session `rows`), one row per basket per tank visit.
  * Batch ID = BATCH-… (baskets processed together). Basket ID = RCPL-… (one physical basket, same in every tank).
  */
-const hm = (t) => (t ? t.slice(11) : '—')
+const hm = (t) => formatTime(t)
 
 export default function ReportTable({ rows = [], empty = 'No records yet.', onRowClick, onBatchIdClick }) {
   let prevBatch = null, prevBasket = null
@@ -96,8 +97,8 @@ export default function ReportTable({ rows = [], empty = 'No records yet.', onRo
                 <td>{r.zone_id
                   ? <span className="inline-flex items-center gap-2 text-[15px] leading-6"><span className="w-2.5 h-2.5 rounded-full" style={{ background: ZONE_COLORS[r.zone_id] || '#64748b' }} />{r.zone_name}</span>
                   : <span className="text-slate-400">—</span>}</td>
-                <td className="whitespace-nowrap" title={r.entry_at || ''}>{hm(r.entry_at)}</td>
-                <td className="whitespace-nowrap" title={r.exit_at || ''}>{r.exit_at ? hm(r.exit_at) : r.running ? <span className="text-blue-700">in tank</span> : '—'}</td>
+                <td className="whitespace-nowrap" title={r.entry_at ? formatDateTime(r.entry_at) : ''}>{hm(r.entry_at)}</td>
+                <td className="whitespace-nowrap" title={r.exit_at ? formatDateTime(r.exit_at) : ''}>{r.exit_at ? hm(r.exit_at) : r.running ? <span className="text-blue-700">in tank</span> : '—'}</td>
                 <td className="whitespace-nowrap">{r.running
                   ? <span className="text-blue-700 font-semibold">{fmtDur(r.actual_s)} <span className="inline-block w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse" /></span>
                   : fmtDur(r.actual_s)}</td>

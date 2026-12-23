@@ -129,6 +129,39 @@ def test_global_live_records_supports_active_historical_search_filter_sort_pagin
             assert miss.status_code == 200
             assert miss.json()["filtered_count"] == 0
             assert miss.json()["items"] == []
+
+            # Batch & Basket report JSON + Excel advanced-details opt-in + 404 checks
+            from io import BytesIO
+            from openpyxl import load_workbook
+
+            bt_rep = client.get("/api/global-live/runtime/batches/BATCH-20261222-011/report")
+            assert bt_rep.status_code == 200
+            bt_json = bt_rep.json()
+            assert bt_json["summary"]["active_baskets"] == 1
+            assert bt_json["baskets"][0]["current_camera"] == "CAM-01"
+            assert bt_json["advanced"] == {}
+
+            bs_rep = client.get("/api/global-live/runtime/baskets/BASKET-20261222-0012/report")
+            assert bs_rep.status_code == 200
+            bs_json = bs_rep.json()
+            assert bs_json["summary"]["total_visits"] == 1
+            assert bs_json["advanced"] == {}
+
+            xlsx_no_adv = client.get("/api/global-live/runtime/batches/BATCH-20261222-011/report.xlsx")
+            assert xlsx_no_adv.status_code == 200
+            wb_no_adv = load_workbook(BytesIO(xlsx_no_adv.content))
+            assert "Advanced Event Timeline" not in wb_no_adv.sheetnames
+
+            xlsx_adv = client.get(
+                "/api/global-live/runtime/batches/BATCH-20261222-011/report.xlsx",
+                params={"include_advanced": "true"},
+            )
+            assert xlsx_adv.status_code == 200
+            wb_adv = load_workbook(BytesIO(xlsx_adv.content))
+            assert "Advanced Event Timeline" in wb_adv.sheetnames
+
+            assert client.get("/api/global-live/runtime/batches/BATCH-MISSING/report").status_code == 404
+            assert client.get("/api/global-live/runtime/baskets/BASKET-MISSING/report").status_code == 404
     finally:
         with session_scope() as db:
             for model in (GlobalZoneVisit, GlobalLiveBatchMembership, GlobalBasket, GlobalLiveBatch):

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import selectinload
 
 from ..batch_manager.queries import filtered, serialize, stats
+from ..core.time_utils import aware_utc_now, format_datetime, ist_iso
 from ..database.models import Anomaly, Batch
 from ..database.session import session_scope
 from ..reports.excel import build_workbook
@@ -56,7 +57,7 @@ def get_individual_batch_report(batch_id: str):
             for record in records
         ]
 
-    generated_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    generated_at = ist_iso(aware_utc_now())
     report_id = f"RPT-{datetime.now():%Y%m%d-%H%M%S}"
 
     total_baskets = len(baskets)
@@ -197,7 +198,7 @@ def export_individual_batch_pdf(batch_id: str):
     info_rows = [
         ["Batch ID", data["batch_id"]],
         ["Report ID", data["report_id"]],
-        ["Generated At", data["generated_at"]],
+        ["Generated At", format_datetime(data["generated_at"])],
         ["Report Type", data["report_type"]],
         ["Production Status", data["production_status"]],
     ]
@@ -275,8 +276,8 @@ def export_individual_batch_pdf(batch_id: str):
                 cell(basket.get("status")),
                 cell(tank),
                 cell(visit.get("visit_no")),
-                cell(visit.get("entry_at")),
-                cell(visit.get("exit_at")),
+                cell(format_datetime(visit.get("entry_at")) if visit.get("entry_at") else "—"),
+                cell(format_datetime(visit.get("exit_at")) if visit.get("exit_at") else "In Progress"),
                 cell(duration if duration is not None else ""),
             ])
 
@@ -326,7 +327,7 @@ def export_individual_batch_pdf(batch_id: str):
                     cell(basket.get("basket_id")),
                     cell(event.get("event_type") or event.get("event_key")),
                     cell(event.get("zone_id")),
-                    cell(event.get("occurred_at")),
+                    cell(format_datetime(event.get("occurred_at")) if event.get("occurred_at") else "—"),
                     cell(event.get("detail")),
                 ])
         story.append(make_table(
@@ -374,7 +375,7 @@ def export_individual_batch_excel(batch_id: str):
     info.append(["Field", "Value"])
     info.append(["Batch ID", data["batch_id"]])
     info.append(["Report ID", data["report_id"]])
-    info.append(["Generated At", data["generated_at"]])
+    info.append(["Generated At", format_datetime(data["generated_at"])])
     info.append(["Report Type", data["report_type"]])
     info.append(["Production Status", data["production_status"]])
 
@@ -414,8 +415,8 @@ def export_individual_batch_excel(batch_id: str):
                     visit.get("zone_id") or "",
                     visit.get("zone_name") or "",
                     visit.get("visit_no") or "",
-                    visit.get("entry_at") or "",
-                    visit.get("exit_at") or "",
+                    format_datetime(visit.get("entry_at")) if visit.get("entry_at") else "",
+                    format_datetime(visit.get("exit_at")) if visit.get("exit_at") else "",
                     visit.get("actual_s") if visit.get("actual_s") is not None else "",
                     "Yes" if visit.get("running") else "No",
                 ])
@@ -518,7 +519,7 @@ def export_individual_batch_csv(batch_id: str):
     writer.writerow(["BATCH PRODUCTION REPORT"])
     writer.writerow(["Batch ID", data["batch_id"]])
     writer.writerow(["Report ID", data["report_id"]])
-    writer.writerow(["Generated At", data["generated_at"]])
+    writer.writerow(["Generated At", format_datetime(data["generated_at"])])
     writer.writerow(["Production Status", data["production_status"]])
     writer.writerow([])
 
@@ -561,8 +562,8 @@ def export_individual_batch_csv(batch_id: str):
                 visit.get("zone_id") or "",
                 visit.get("zone_name") or "",
                 visit.get("visit_no") or "",
-                visit.get("entry_at") or "",
-                visit.get("exit_at") or "",
+                format_datetime(visit.get("entry_at")) if visit.get("entry_at") else "",
+                format_datetime(visit.get("exit_at")) if visit.get("exit_at") else "",
                 visit.get("actual_s") if visit.get("actual_s") is not None else "",
                 "Yes" if visit.get("running") else "No",
                 basket.get("last_processed_tank") or "",
@@ -630,7 +631,7 @@ def get_stats():
 def anomalies(limit: int = 100):
     with session_scope() as s:
         rows = s.query(Anomaly).order_by(Anomaly.id.desc()).limit(limit).all()
-        return [dict(id=a.id, at=a.occurred_at.isoformat(sep=" ", timespec="seconds"), kind=a.kind, detail=a.detail,
+        return [dict(id=a.id, at=ist_iso(a.occurred_at), kind=a.kind, detail=a.detail,
                      camera_id=a.camera_id, source=a.source_ref) for a in rows]
 
 

@@ -6,6 +6,7 @@ import GlobalLiveDashboard, {
   hasAlternativeRouteConflict,
   refreshGlobalLiveData,
 } from './GlobalLiveDashboard.jsx'
+import { GlobalLiveReportContent } from './GlobalLiveReportModal.jsx'
 import GlobalLiveDashboardPage from '../pages/GlobalLiveDashboard.jsx'
 import GlobalIdentityReviews from '../pages/GlobalIdentityReviews.jsx'
 import ProcessMonitoring from '../pages/ProcessMonitoring.jsx'
@@ -29,8 +30,12 @@ describe('Global LIVE dashboard structure', () => {
 
     expect(markup).toContain('Global LIVE records')
     expect(markup).toContain('Active batches')
+    expect(markup).toContain('Active baskets')
+    expect(markup).toContain('In-progress visits')
+    expect(markup).toContain('Completed baskets')
     expect(markup).toContain('Identity holds')
-    expect(markup).toContain('Overdue visits')
+    expect(markup).toContain('Connected cameras')
+    expect(markup).not.toContain('Overdue visits')
     for (const col of [
       'Batch ID', 'Basket ID', 'Camera', 'Current Zone', 'Entry Time',
       'Exit Time', 'Actual Time / Duration', 'Duration Limit',
@@ -246,5 +251,148 @@ describe('Global LIVE dashboard structure', () => {
       'Global LIVE Records unavailable — backend API route may be unavailable.',
     )
     expect(formatRecordsFetchError(new Error('Network timeout'))).toBe('Network timeout')
+  })
+
+  it('renders complete Batch and Basket Production Report previews with Advanced Details hidden by default', () => {
+    const batchMarkup = renderToStaticMarkup(createElement(GlobalLiveReportContent, {
+      mode: 'batch',
+      entityId: 'BATCH-20261222-001',
+      report: {
+        report_id: 'RPT BT-20261222-001',
+        generated_at: '2026-12-22 10:00:00 IST',
+        report_type: 'BATCH PRODUCTION REPORT',
+        batch: {
+          batch_id: 'BATCH-20261222-001',
+          status: 'FORMED',
+          created_at: '2026-12-22T09:00:00',
+          capacity: 2,
+          confirmed_basket_count: 1,
+          pending_basket_slots: 1,
+          completion_status: 'IN PROGRESS',
+          completion_percent: 0,
+        },
+        summary: {
+          total_process_duration_s: 300,
+          completed_baskets: 0,
+          active_baskets: 1,
+          pending_baskets: 1,
+          overdue_visits: 0,
+          identity_hold_count: 0,
+          alerts: [],
+        },
+        baskets: [{
+          slot: 1,
+          basket_id: 'BASKET-20261222-0001',
+          assigned_at: '2026-12-22T09:00:00',
+          assignment_status: 'CONFIRMED',
+          status: 'ACTIVE',
+          tracking_status: 'TRACKING',
+          current_camera: 'CAM-01',
+          current_zone: 'VIP Tank (Z1)',
+          completed_stages: ['Z1'],
+          pending_stages: ['Z4'],
+          visits: [{
+            zone: 'VIP Tank (Z1)',
+            camera_id: 'CAM-01',
+            visit_no: 1,
+            entry_at: '2026-12-22T09:00:00',
+            exit_at: null,
+            duration_s: 300,
+            visit_status: 'In Progress',
+          }],
+        }],
+        advanced: { event_timeline: [{ event_type: 'ZONE_ENTER' }] },
+      },
+      loading: false,
+      error: '',
+      includeAdvanced: false,
+      onToggleAdvanced: () => {},
+      downloading: '',
+      onDownload: () => {},
+      onPrint: () => {},
+      onClose: () => {},
+    }))
+
+    expect(batchMarkup).toContain('ROOTS CAST PRIVATE LIMITED')
+    expect(batchMarkup).toContain('PRODUCTION QUALITY &amp; PROCESS RECORD')
+    expect(batchMarkup).toContain('BATCH PRODUCTION REPORT')
+    expect(batchMarkup).toContain('RPT BT-20261222-001')
+    expect(batchMarkup).toContain('BATCH OVERVIEW')
+    expect(batchMarkup).toContain('BASKET ASSIGNMENT DETAILS')
+    expect(batchMarkup).toContain('PRODUCTION PROCESS DETAILS')
+    expect(batchMarkup).toContain('PRODUCTION SUMMARY')
+    expect(batchMarkup).toContain('Include Advanced Details in Download')
+    expect(batchMarkup).not.toContain('ZONE_ENTER')
+
+    const basketMarkup = renderToStaticMarkup(createElement(GlobalLiveReportContent, {
+      mode: 'basket',
+      entityId: 'BASKET-20261222-0001',
+      report: {
+        report_id: 'RPT BS-20261222-001',
+        generated_at: '2026-12-22 10:00:00 IST',
+        report_type: 'BASKET PRODUCTION REPORT',
+        basket: {
+          basket_id: 'BASKET-20261222-0001',
+          batch_id: 'BATCH-20261222-001',
+          process_status: 'ACTIVE',
+          current_camera: 'CAM-01',
+          current_zone: 'VIP Tank (Z1)',
+          first_seen_at: '2026-12-22T09:00:00',
+          last_seen_at: '2026-12-22T09:15:00',
+        },
+        summary: {
+          total_visits: 3,
+          total_duration_s: 900,
+          completed_zones: ['Z1'],
+          current_zone: 'VIP Tank (Z1)',
+          pending_stages: ['Z4'],
+          overdue_visits: 0,
+          overdue_duration_s: 0,
+          reentry_count: 2,
+          reentry_zones: ['Z1'],
+          tracking_status: 'TRACKING',
+          identity_review_status: 'CONFIRMED',
+          alerts: [],
+        },
+        movement_history: [
+          { zone_id: 'Z1', zone: 'VIP Tank (Z1)', camera_id: 'CAM-01', visit_no: 1, entry_at: '09:00', exit_at: '09:05', duration_s: 300, visit_status: 'Completed' },
+          { zone_id: 'Z1', zone: 'VIP Tank (Z1)', camera_id: 'CAM-01', visit_no: 2, entry_at: '09:06', exit_at: '09:10', duration_s: 240, visit_status: 'Completed' },
+          { zone_id: 'Z1', zone: 'VIP Tank (Z1)', camera_id: 'CAM-01', visit_no: 3, entry_at: '09:11', exit_at: null, duration_s: 360, visit_status: 'In Progress' },
+        ],
+        advanced: { tracker_links: [{ local_track_id: 'sess:99' }] },
+      },
+      loading: false,
+      error: '',
+      includeAdvanced: true,
+      onToggleAdvanced: () => {},
+      downloading: '',
+      onDownload: () => {},
+      onPrint: () => {},
+      onClose: () => {},
+    }))
+
+    expect(basketMarkup).toContain('BASKET PRODUCTION REPORT')
+    expect(basketMarkup).toContain('BASKET OVERVIEW')
+    expect(basketMarkup).toContain('COMPLETE ZONE MOVEMENT HISTORY')
+    expect(basketMarkup).toContain('1st Entry')
+    expect(basketMarkup).toContain('2nd Entry')
+    expect(basketMarkup).toContain('3rd Entry')
+    expect(basketMarkup).toContain('BASKET PROCESS SUMMARY')
+    expect(basketMarkup).toContain('sess:99')
+
+    const errMarkup = renderToStaticMarkup(createElement(GlobalLiveReportContent, {
+      mode: 'basket',
+      entityId: 'BASKET-MISSING',
+      report: null,
+      loading: false,
+      error: 'Basket not found',
+      includeAdvanced: false,
+      onToggleAdvanced: () => {},
+      downloading: '',
+      onDownload: () => {},
+      onPrint: () => {},
+      onClose: () => {},
+    }))
+    expect(errMarkup).toContain('Basket not found')
   })
 })

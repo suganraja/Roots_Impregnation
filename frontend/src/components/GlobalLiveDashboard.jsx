@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAuth, useLive } from '../api.jsx'
 import { useLiveMonitoringState } from '../liveMonitoringState.jsx'
 import LiveZoneOverlay from './LiveZoneOverlay.jsx'
-import { formatIST, parseTimestamp } from '../time.js'
+import GlobalLiveReportModal from './GlobalLiveReportModal.jsx'
+import { formatDateTime, formatIST, parseTimestamp } from '../time.js'
 import { PageHeader } from './common.jsx'
 import { Banner } from './ui.jsx'
 import {
@@ -465,7 +466,6 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
             ['In-progress visits', process?.in_progress_visits_count ?? process?.in_progress_baskets_count ?? '—', 'Open confirmed tank visits', Activity],
             ['Completed baskets', process?.completed_baskets_count ?? '—', 'Persisted completed basket records', CheckCircle2],
             ['Identity holds', process?.identity_hold_count ?? '—', 'Basket identity held for reliable matching', ShieldAlert],
-            ['Overdue visits', process?.overdue_visits_count ?? '—', 'Confirmed visits above 10 minutes', ShieldAlert],
             ['Connected cameras', endpointStatuses.cameras.state === 'ready'
               ? cameras.filter(camera => camera.status === 'CONNECTED').length
               : '—', 'Configured cameras reporting connected', Camera],
@@ -855,8 +855,8 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                           {visit.zone_id} · {visit.visit_no === 1 ? '1st Entry' : visit.visit_no === 2 ? '2nd Entry' : visit.visit_no === 3 ? '3rd Entry' : `${visit.visit_no}th Entry`}
                         </td>
                         <td className="px-2 py-2">{visit.camera_id}</td>
-                        <td className="px-2 py-2">{visit.entry_at}</td>
-                        <td className="px-2 py-2">{visit.exit_at || 'In progress'}</td>
+                        <td>{visit.entry_at ? formatDateTime(visit.entry_at) : '—'}</td>
+                        <td>{visit.exit_at ? formatDateTime(visit.exit_at) : 'In progress'}</td>
                         <td className="px-2 py-2">{visit.duration_s ?? '—'}</td>
                         <td className="px-2 py-2">{visit.evidence?.zone_config_version ?? '—'}</td>
                       </tr>
@@ -894,8 +894,8 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                       <td className="px-2 py-2 font-mono">{link.local_track_id}</td>
                       <td className="px-2 py-2">{link.link_generation}</td>
                       <td className="px-2 py-2">{link.link_status}</td>
-                      <td className="px-2 py-2">{link.first_seen_at}</td>
-                      <td className="px-2 py-2">{link.last_seen_at}</td>
+                      <td className="px-2 py-2">{link.first_seen_at ? formatDateTime(link.first_seen_at) : '—'}</td>
+                      <td className="px-2 py-2">{link.last_seen_at ? formatDateTime(link.last_seen_at) : '—'}</td>
                     </tr>
                   ))}
                   {!basketDetail.links?.length && (
@@ -906,6 +906,21 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
             </div>
           </div>
         </section>
+      )}
+      {selectedBatchId && (
+        <GlobalLiveReportModal
+          mode="batch"
+          entityId={selectedBatchId}
+          onClose={() => updateGlobalState('selectedBatchId', '')}
+        />
+      )}
+
+      {selectedBasketId && (
+        <GlobalLiveReportModal
+          mode="basket"
+          entityId={selectedBasketId}
+          onClose={() => updateGlobalState('selectedBasketId', '')}
+        />
       )}
     </div>
   )

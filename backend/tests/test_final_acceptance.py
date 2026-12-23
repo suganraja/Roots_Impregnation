@@ -206,7 +206,9 @@ def test_acceptance_batch_and_basket_reports_pdf_headings_and_ids(acceptance_cli
     assert second_batch.status_code == 200
     assert first_batch.json()["batch_id"] == batch_id
     assert first_batch.json()["report_type"] == "BATCH PRODUCTION REPORT"
-    assert first_batch.json()["report_id"].startswith("RPT BT-20261222-")
+    from zoneinfo import ZoneInfo
+    today_str = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y%m%d")
+    assert first_batch.json()["report_id"].startswith(f"RPT BT-{today_str}-")
     assert second_batch.json()["report_id"] == first_batch.json()["report_id"]
     new_batch = acceptance_client.get(
         f"/api/global-live/runtime/batches/{batch_id}/report",
@@ -226,7 +228,7 @@ def test_acceptance_batch_and_basket_reports_pdf_headings_and_ids(acceptance_cli
     assert first_basket.json()["basket_id"] == basket_id
     assert first_basket.json()["basket"]["batch_id"] == batch_id
     assert first_basket.json()["report_type"] == "BASKET PRODUCTION REPORT"
-    assert first_basket.json()["report_id"].startswith("RPT BS-20261222-")
+    assert first_basket.json()["report_id"].startswith(f"RPT BS-{today_str}-")
     assert second_basket.json()["report_id"] == first_basket.json()["report_id"]
     new_basket = acceptance_client.get(
         f"/api/global-live/runtime/baskets/{basket_id}/report",

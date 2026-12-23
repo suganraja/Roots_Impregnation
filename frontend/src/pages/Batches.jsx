@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, fmtDur, usePoll, ZONE_NAMES } from '../api.jsx'
-import { formatIST } from '../time.js'
+import { formatDateTime, formatIST } from '../time.js'
 import { Banner, StatusBadge } from '../components/ui.jsx'
 import ReportTable from '../components/ReportTable.jsx'
 import { PageHeader } from '../components/common.jsx'
@@ -125,7 +125,7 @@ export default function Batches() {
                   </button>
                 </td>
                 <td className="font-mono text-xs">{g.baskets}</td>
-                <td className="font-mono text-xs">{g.start_at || '—'}</td><td className="font-mono text-xs">{g.end_at || '—'}</td>
+                <td className="font-mono text-xs">{g.start_at ? formatDateTime(g.start_at) : '—'}</td><td className="font-mono text-xs">{g.end_at ? formatDateTime(g.end_at) : '—'}</td>
                 <td className="font-mono">{fmtDur(g.total_s)}</td><td><StatusBadge status={g.status} /></td></tr>
             ))}</tbody></table>
         </div>
@@ -302,7 +302,7 @@ function BatchReportViewer({ batchId, onClose }) {
                 <div className="bm-batch-report-info-grid">
                   <div><span>Batch ID</span><strong>{report.batch_id}</strong></div>
                   <div><span>Report ID</span><strong>{report.report_id || "?"}</strong></div>
-                  <div><span>Generated At</span><strong>{report.generated_at || "?"}</strong></div>
+                  <div><span>Generated At</span><strong>{report.generated_at ? formatDateTime(report.generated_at) : "—"}</strong></div>
                   <div><span>Report Type</span><strong>{report.report_type || "?"}</strong></div>
                   <div><span>Production Status</span><strong>{report.production_status || "?"}</strong></div>
                 </div>
@@ -328,8 +328,8 @@ function BatchReportViewer({ batchId, onClose }) {
                     </div>
                     <div className="bm-batch-report-info-grid">
                       <div><span>Basket No.</span><strong>{basket.basket_no ?? "?"}</strong></div>
-                      <div><span>Process Start</span><strong>{basket.start_at || "?"}</strong></div>
-                      <div><span>Process End</span><strong>{basket.end_at || "?"}</strong></div>
+                      <div><span>Process Start</span><strong>{basket.start_at ? formatDateTime(basket.start_at) : "—"}</strong></div>
+                      <div><span>Process End</span><strong>{basket.end_at ? formatDateTime(basket.end_at) : "In progress"}</strong></div>
                       <div><span>Last Processed Tank</span><strong>{basket.last_processed_tank || basket.last_processed_zone_name || "?"}</strong></div>
                       <div><span>Entered configured process zone</span><strong>{basket.reached_final_tank ? "Yes" : "No"}</strong></div>
                     </div>

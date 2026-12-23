@@ -11,6 +11,7 @@ from sqlalchemy import or_
 from .auth import require_roles
 from .analytics import _safe
 from ..core.audit import write_audit
+from ..core.time_utils import format_datetime
 from ..database.models import AuditLog, User
 from ..database.session import session_scope
 
@@ -79,7 +80,7 @@ def export_csv(actor: str | None = None, action: str | None = None, resource_typ
         w.writerow(["id", "time", "actor", "action", "target_type", "target_id", "result", "details"])
         for a in rows:
             r = _row(a)
-            w.writerow([r["id"], r["created_at"], _safe(r["actor"]), _safe(r["action"]), _safe(r["target_type"]),
+            w.writerow([r["id"], format_datetime(a.created_at), _safe(r["actor"]), _safe(r["action"]), _safe(r["target_type"]),
                         _safe(r["target_id"]), r["result"], _safe(str(r["details"]))])
         write_audit(db, me, "AUDIT_EXPORTED", "AUDIT", "", {"rows": len(rows)})
     return Response(buf.getvalue(), media_type="text/csv",
