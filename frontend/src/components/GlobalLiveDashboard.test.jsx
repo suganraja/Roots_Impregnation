@@ -395,4 +395,31 @@ describe('Global LIVE dashboard structure', () => {
     }))
     expect(errMarkup).toContain('Basket not found')
   })
+
+  it('exports StreamImg as a forwardRef component and renders img + LiveZoneOverlay canvas markup', async () => {
+    const { default: StreamImg } = await import('../StreamImg.jsx')
+    const { default: LiveZoneOverlay } = await import('./LiveZoneOverlay.jsx')
+    // React.forwardRef symbol check ensures React 18 forwards parent imageRef to <img>
+    expect(StreamImg.$$typeof?.toString()).toBe('Symbol(react.forward_ref)')
+
+    const imgMarkup = renderToStaticMarkup(createElement(StreamImg, {
+      src: '/api/global-live/cameras/CAM-01/stream',
+      alt: 'CAM-01 live feed',
+    }))
+    expect(imgMarkup).toContain('<img')
+    expect(imgMarkup).toContain('/api/global-live/cameras/CAM-01/stream')
+
+    const overlayMarkup = renderToStaticMarkup(createElement(LiveZoneOverlay, {
+      imageRef: { current: null },
+      zones: [{
+        zone_id: 'Z1',
+        name: 'VIP Tank',
+        color: '#EF4444',
+        frame_width: 640,
+        frame_height: 360,
+        points: [[50, 50], [200, 50], [200, 200], [50, 200]],
+      }],
+    }))
+    expect(overlayMarkup).toContain('live-zone-overlay-canvas')
+  })
 })
