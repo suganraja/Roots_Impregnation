@@ -24,6 +24,7 @@ dependencies = [
     "torchvision",
     "ultralytics>=8.3.0",
     "uvicorn[standard]>=0.29",
+    "av>=19.1.0",
 ]
 
 [dependency-groups]
