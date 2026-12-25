@@ -168,7 +168,7 @@ def test_end_to_end_manual_zones_upload_and_exports(monkeypatch):
             return [
                 _Res([
                     _Box(0, 0.91, [40.0, 40.0, 160.0, 280.0]),
-                    _Box(1, 0.88, [60.0, 60.0, 180.0, 300.0]),
+                    _Box(0, 0.88, [60.0, 60.0, 180.0, 300.0]),
                 ])
                 for _ in source
             ]
@@ -181,7 +181,7 @@ def test_end_to_end_manual_zones_upload_and_exports(monkeypatch):
     zones = [
         {"zone_id": "Z1", "zone_name": "First Tank", "tank_name": "Tank 1", "seq": 1, "polygon": [[0.02, 0.05], [0.45, 0.05], [0.45, 0.95], [0.02, 0.95]], "duration_limit_s": 60},
     ]
-    mp4 = _make_mp4(num_frames=10, fps=10, w=640, h=360)
+    mp4 = _make_mp4(num_frames=30, fps=10, w=640, h=360)
     res = client.post(
         "/api/video-analysis/analyze?client_request_id=req-zones-1",
         files={"file": ("two_baskets.mp4", mp4, "video/mp4")},
@@ -457,7 +457,7 @@ def test_more_than_60_detection_events_processes_to_eof_and_ignores_outside_zone
     assert rep["status"] == "COMPLETED"
     assert rep["ai_details"]["frames_analyzed"] + rep["ai_details"]["frames_skipped"] == 80
     assert rep["detection_summary"]["total_detections"] > 60
-    assert len(rep["tracking_rows"]) == 5
+    assert len(rep["tracking_rows"]) == 1  # 5 identical boxes = one physical basket
     assert rep["tracking_rows"][0]["Current Zone"] == "Tank 1 (Z1)"
 
 

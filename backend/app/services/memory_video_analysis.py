@@ -351,9 +351,10 @@ def analyze_video_bytes(
         eff_sample_fps = float(
             sample_fps
             if sample_fps is not None
-            else (fps if using_cuda else DEFAULT_SAMPLE_FPS)
+            else fps
         )
-        sample_step = 1 if (sample_fps is None and using_cuda) else max(1, int(round(fps / max(0.5, eff_sample_fps))))
+        # Every decoded frame goes to YOLO (CPU too) unless a caller asks to sample.
+        sample_step = 1 if sample_fps is None else max(1, int(round(fps / max(0.5, eff_sample_fps))))
         est_sampled_frames = max(1, int(round((duration_s * fps) / sample_step))) if duration_s > 0 else 0
         est_total_frames = max(est_sampled_frames, int(round(duration_s * fps))) if duration_s > 0 else 0
         eff_timeout_s = float(
@@ -380,13 +381,23 @@ def analyze_video_bytes(
         manual_tracker = None
         if manual_zones:
             from .video_zone_tracking import ManualVideoTracker
+            from .global_live_coordinator import (
+                CONFIRM_SECONDS, ENTRY_MIN_CONFIDENCE, MAX_OBSERVATION_GAP, MIN_OBSERVATIONS,
+            )
+            # Same entry rules as the Live Camera (single source: the coordinator).
             manual_tracker = ManualVideoTracker(
                 manual_zones, width, height, report_id=report_id or "RPT",
+                min_confirm_frames=MIN_OBSERVATIONS, min_exit_frames=MIN_OBSERVATIONS,
+                confirm_seconds=CONFIRM_SECONDS,
+                entry_min_confidence=ENTRY_MIN_CONFIDENCE,
+                loaded_only_ids=True,
+                max_observation_gap_s=MAX_OBSERVATION_GAP,
             )
 
         frames_decoded = 0
         frames_analyzed = 0
         frames_skipped = 0
+        frames_inferred = 0   # frames actually sent to YOLO
         loaded_count = 0
         empty_count = 0
         rejected_count = 0
@@ -419,7 +430,7 @@ def analyze_video_bytes(
                     })
 
         def _flush_batch() -> None:
-            nonlocal inference_s, frames_analyzed, loaded_count, empty_count, rejected_count
+            nonlocal inference_s, frames_analyzed, frames_inferred, loaded_count, empty_count, rejected_count
             nonlocal low_conf_count, multi_basket_frames
             if not batch_frames:
                 return
@@ -435,6 +446,7 @@ def analyze_video_bytes(
                         verbose=False,
                     )
                 names = getattr(model, "names", {}) or {}
+                frames_inferred += len(res)
                 for b_idx, r in enumerate(res):
                     v_ts, f_idx = batch_meta[b_idx] if b_idx < len(batch_meta) else (0.0, b_idx)
                     boxes = getattr(r, "boxes", None)
@@ -763,6 +775,9 @@ def analyze_video_bytes(
                 "total_frames_estimated": est_total_frames,
                 "frames_analyzed": frames_analyzed,
                 "frames_skipped": frames_skipped,
+                "frames_decoded": frames_decoded,
+                "frames_inferred": frames_inferred,
+                "frames_without_inference": frames_analyzed - frames_inferred,
                 "conf_threshold": settings.conf_threshold,
                 "warnings": warnings,
                 "limitations": [

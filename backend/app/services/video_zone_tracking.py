@@ -16,12 +16,18 @@ import cv2
 import numpy as np
 
 from ..database.session import session_scope
+from ..zones.store import ZONE_DEFINITIONS
 from .process_rules import get_duration_limits, limit_state, pending_water_stages, route_done
 
 ZONE_PALETTE = [
     "#EF4444", "#F97316", "#EAB308", "#22C55E",
     "#3B82F6", "#A855F7", "#EC4899", "#14B8A6",
 ]
+
+# ===== IDENTITY PROTECTION (recorded video) =====
+DUPLICATE_BOX_IOU = 0.75   # two boxes overlapping this much are one physical basket
+REATTACH_IOU = 0.30        # a lost basket must reappear over its last position
+Z1_CAPACITY = int(ZONE_DEFINITIONS["Z1"]["capacity"])  # same value Live uses
 
 TEN_COLUMNS = [
     "Batch ID",
@@ -193,6 +199,13 @@ class _BasketTrack:
     pending_zone_hits: int = 0
     pending_exit_hits: int = 0
     uncertain_events: list[dict[str, Any]] = field(default_factory=list)
+    pending_started_ts: float = 0.0      # when the current entry streak began
+    pending_last_ts: float = 0.0         # last frame that counted for the streak
+    pending_exit_ts: float | None = None  # first frame seen outside the tank
+    capacity_logged: bool = False
+    qualified: bool = False               # seen as a confident basket long enough
+    confident_since: float | None = None  # start of the current confident run
+    confident_last: float = 0.0
     unregistered_logged_zones: set[str] = field(default_factory=set)
 
 
@@ -209,7 +222,10 @@ class ManualVideoTracker:
         min_confirm_frames: int = 2,
         min_exit_frames: int = 2,
         max_occlusion_s: float = 2.5,
-        batch_formation_window_s: float = 30.0,
+        confirm_seconds: float = 0.0,
+        entry_min_confidence: float = 0.0,
+        loaded_only_ids: bool = False,
+        max_observation_gap_s: float | None = None,
     ):
         self.zones = sorted(
             [ManualZone.from_dict(z, i) for i, z in enumerate(zones_raw) if len(z.get("polygon") or z.get("points") or []) >= 3],
@@ -224,7 +240,11 @@ class ManualVideoTracker:
         self.min_confirm_frames = max(1, int(min_confirm_frames))
         self.min_exit_frames = max(1, int(min_exit_frames))
         self.max_occlusion_s = max(0.5, float(max_occlusion_s))
-        self.batch_formation_window_s = max(1.0, float(batch_formation_window_s))
+        # Entry/exit rules. The analysis service passes the Live Camera constants.
+        self.confirm_seconds = float(confirm_seconds)
+        self.entry_min_confidence = float(entry_min_confidence)
+        self.loaded_only_ids = bool(loaded_only_ids)
+        self.max_observation_gap_s = max_observation_gap_s
         self.max_match_dist = max(160.0, 0.45 * math.hypot(self.width, self.height))
 
         self.tracks: list[_BasketTrack] = []
@@ -283,12 +303,15 @@ class ManualVideoTracker:
         if track.basket_id and track.batch_id:
             return track.batch_id, track.basket_id
 
-        # Associate with an open first-zone batch (<2 baskets, within formation window) or create a new Batch
+        # Associate with an open first-zone batch whose first basket is still inside, or create a new Batch
         assigned_batch: str | None = None
         for bid, binfo in self.batches.items():
-            if (
-                len(binfo["basket_ids"]) < 2
-                and abs(entry_ts - binfo["created_at_s"]) <= self.batch_formation_window_s
+            # Same as Live: slot 2 is filled while the slot 1 basket is still in Z1.
+            if len(binfo["basket_ids"]) == 1 and any(
+                t.basket_id == binfo["basket_ids"][0]
+                and t.active_visit
+                and t.active_visit["zone_id"] == zone.zone_id
+                for t in self.tracks
             ):
                 assigned_batch = bid
                 break
@@ -359,6 +382,31 @@ class ManualVideoTracker:
             used_dets.add(d_idx)
             matched.append((self.tracks[t_idx], dets[d_idx]))
 
+        # ===== RE-ATTACH: a basket hidden for long keeps its old ID =====
+        # Only when exactly one lost basket and one detection overlap each other.
+        lost = [
+            i for i, t in enumerate(self.tracks)
+            if t.basket_id is not None and i not in used_tracks
+            and ts - t.last_seen_ts > self.max_occlusion_s
+        ]
+        links = [
+            (i, d) for i in lost for d in range(len(dets))
+            if d not in used_dets
+            and _bbox_iou(self.tracks[i].last_bbox, dets[d]["bbox"]) >= REATTACH_IOU
+        ]
+        for t_idx, d_idx in links:
+            if [a for a, _ in links].count(t_idx) != 1 or [b for _, b in links].count(d_idx) != 1:
+                continue  # ambiguous: never guess between two baskets
+            tr = self.tracks[t_idx]
+            tr.tracking_status = "Tracking"
+            tr.review_status = "CONFIRMED"
+            self.identity_registry[tr.basket_id]["review_status"] = "CONFIRMED"
+            for rev in tr.uncertain_events:
+                rev["status"] = "AUTO_RECOVERED"
+            used_tracks.add(t_idx)
+            used_dets.add(d_idx)
+            matched.append((tr, dets[d_idx]))
+
         for d_idx, det in enumerate(dets):
             if d_idx in used_dets:
                 continue
@@ -387,7 +435,12 @@ class ManualVideoTracker:
             for d in detections
             if not d.get("rejected") and isinstance(d.get("bbox"), list) and len(d["bbox"]) >= 4
         ]
-        matched = self._match_detections(valid_dets, ts)
+        # Class-wise NMS can leave a loaded and an empty box on one basket: keep the best.
+        unique: list[dict[str, Any]] = []
+        for det in sorted(valid_dets, key=lambda d: d["confidence"], reverse=True):
+            if all(_bbox_iou(det["bbox"], u["bbox"]) < DUPLICATE_BOX_IOU for u in unique):
+                unique.append(det)
+        matched = self._match_detections(unique, ts)
         seen_keys = {tr.internal_key for tr, _ in matched}
 
         for tr in self.tracks:
@@ -430,18 +483,62 @@ class ManualVideoTracker:
             cur_zone_id = z.zone_id if z else None
 
             if tr.active_visit is None:
-                if z is not None and frac >= z.entry_threshold and _direction_ok(tr.prev_center, tr.last_center, z.entry_direction):
-                    if tr.pending_zone_id == z.zone_id:
+                # STEP 1: prove it is a real basket (confident for confirm_seconds, anywhere).
+                # A basket sinking into a tank loses confidence, so Z1 itself cannot demand it.
+                right_class = not self.loaded_only_ids or det["class_name"] == "loaded_basket"
+                if not tr.qualified and right_class and det["confidence"] >= self.entry_min_confidence:
+                    if tr.confident_since is None or (
+                        self.max_observation_gap_s is not None
+                        and ts - tr.confident_last > self.max_observation_gap_s
+                    ):
+                        tr.confident_since = ts
+                    tr.confident_last = ts
+                    tr.qualified = ts - tr.confident_since >= self.confirm_seconds
+                # STEP 2: time inside Z1 is counted at the same time (weak frames count too).
+                may_count = tr.basket_id is not None or z is None or z.zone_id != self.first_zone_id or right_class
+                # A new Z1 ID still needs STEP 1 to have passed.
+                needs_proof = tr.basket_id is None and z is not None and z.zone_id == self.first_zone_id
+                if may_count and z is not None and frac >= z.entry_threshold and _direction_ok(tr.prev_center, tr.last_center, z.entry_direction):
+                    broken = (
+                        self.max_observation_gap_s is not None
+                        and ts - tr.pending_last_ts > self.max_observation_gap_s
+                    )
+                    tr.pending_last_ts = ts
+                    if tr.pending_zone_id == z.zone_id and not broken:
                         tr.pending_zone_hits += 1
                     else:
                         tr.pending_zone_id = z.zone_id
                         tr.pending_zone_hits = 1
+                        tr.pending_started_ts = ts
                         tr._pending_entry_ts = ts
                         tr._pending_entry_frame = frame_index
 
-                    if tr.pending_zone_hits >= self.min_confirm_frames:
+                    if (tr.pending_zone_hits >= self.min_confirm_frames
+                            and (tr.qualified or not needs_proof)
+                            and ts - tr.pending_started_ts >= self.confirm_seconds):
                         entry_ts = round(getattr(tr, "_pending_entry_ts", ts), 2)
                         entry_frame = int(getattr(tr, "_pending_entry_frame", frame_index))
+
+                        # Z1 is full: a further box cannot be a new basket.
+                        if tr.basket_id is None and z.zone_id == self.first_zone_id and sum(
+                            1 for t in self.tracks
+                            if t.active_visit and t.active_visit["zone_id"] == z.zone_id
+                        ) >= Z1_CAPACITY:
+                            if not tr.capacity_logged:
+                                tr.capacity_logged = True
+                                self.identity_reviews.append({
+                                    "basket_id": None, "batch_id": None,
+                                    "video_timestamp_s": entry_ts, "frame_index": entry_frame,
+                                    "reason": "Z1 capacity full: no new Basket ID created",
+                                    "status": "PENDING_REVIEW",
+                                })
+                            overlay_boxes.append({
+                                "class_name": det["class_name"], "confidence": det["confidence"],
+                                "bbox": bbox, "rejected": False, "unregistered_review": True,
+                                "basket_id": None, "batch_id": None,
+                                "zone_id": z.zone_id, "tank_name": z.tank_name,
+                            })
+                            continue
 
                         if tr.basket_id is None:
                             if z.zone_id == self.first_zone_id:
@@ -524,8 +621,11 @@ class ManualVideoTracker:
                 left_active = az_frac < az.exit_threshold and _direction_ok(tr.prev_center, tr.last_center, az.exit_direction)
                 if left_active:
                     tr.pending_exit_hits += 1
-                    if tr.pending_exit_hits >= self.min_exit_frames:
-                        exit_ts = round(ts, 2)
+                    if tr.pending_exit_ts is None:
+                        tr.pending_exit_ts = ts
+                    if (tr.pending_exit_hits >= self.min_exit_frames
+                            and ts - tr.pending_exit_ts >= self.confirm_seconds):
+                        exit_ts = round(tr.pending_exit_ts, 2)
                         tr.active_visit["exit_timestamp_s"] = exit_ts
                         tr.active_visit["exit_frame_index"] = frame_index
                         dur = round(max(0.0, exit_ts - tr.active_visit["entry_timestamp_s"]), 2)
@@ -546,8 +646,10 @@ class ManualVideoTracker:
                         frame_events.append(ev)
                         tr.active_visit = None
                         tr.pending_exit_hits = 0
+                        tr.pending_exit_ts = None
                 else:
                     tr.pending_exit_hits = 0
+                    tr.pending_exit_ts = None
 
             overlay_boxes.append({
                 "class_name": det["class_name"],
