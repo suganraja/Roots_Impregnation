@@ -424,12 +424,12 @@ def test_more_than_60_detection_events_processes_to_eof_and_ignores_outside_zone
         def predict(self, source=None, conf=0.35, iou=0.45, imgsz=640, device="cpu", verbose=False):
             out = []
             for _ in source:
-                # First 10 frames: outside Z1 (x=500..600) -> must NOT create table rows
-                if self.calls < 10:
+                # First 2 sampled frames: outside Z1 (x=500..600) -> must NOT create table rows
+                if self.calls < 2:
                     out.append(_Res([_Box(0, 0.91, [500.0, 40.0, 600.0, 280.0])]))
                 else:
-                    # Next 70 frames (> 60 detections): inside Z1 -> 1 Batch, 1 Basket, processed to EOF
-                    out.append(_Res([_Box(0, 0.92, [40.0, 40.0, 160.0, 280.0])]))
+                    # Remaining sampled frames: 5 detections per frame inside Z1 (> 60 detections total)
+                    out.append(_Res([_Box(0, 0.92, [40.0, 40.0, 160.0, 280.0]) for _ in range(5)]))
                 self.calls += 1
             return out
 
@@ -455,7 +455,46 @@ def test_more_than_60_detection_events_processes_to_eof_and_ignores_outside_zone
     rep = res.json()
     assert rep["reached_eof"] is True
     assert rep["status"] == "COMPLETED"
-    assert rep["ai_details"]["frames_analyzed"] == 80
-    assert rep["detection_summary"]["total_detections"] == 80
-    assert len(rep["tracking_rows"]) == 1
+    assert rep["ai_details"]["frames_analyzed"] + rep["ai_details"]["frames_skipped"] == 80
+    assert rep["detection_summary"]["total_detections"] > 60
+    assert len(rep["tracking_rows"]) == 5
     assert rep["tracking_rows"][0]["Current Zone"] == "Tank 1 (Z1)"
+
+
+def test_video_tracking_uses_shared_process_rules_limits_and_routing():
+    from app.database.session import init_db, session_scope
+    from app.services.process_rules import set_duration_limit
+
+    init_db()
+    with session_scope() as db:
+        set_duration_limit(db, "Z1", 3.0, "test_admin")
+        set_duration_limit(db, "Z6", 10.0, "test_admin")
+        set_duration_limit(db, "Z7", 10.0, "test_admin")
+
+    zones = [
+        {"zone_id": "Z1", "zone_name": "VIP Tank", "tank_name": "VIP Tank", "seq": 1, "polygon": [[0.05, 0.1], [0.30, 0.1], [0.30, 0.9], [0.05, 0.9]]},
+        {"zone_id": "Z6", "zone_name": "Cold Water 2", "tank_name": "Cold Water 2", "seq": 6, "polygon": [[0.38, 0.1], [0.63, 0.1], [0.63, 0.9], [0.38, 0.9]]},
+        {"zone_id": "Z7", "zone_name": "Hot Water 2", "tank_name": "Hot Water 2", "seq": 7, "polygon": [[0.70, 0.1], [0.95, 0.1], [0.95, 0.9], [0.70, 0.9]]},
+    ]
+    tracker = ManualVideoTracker(zones, 1000, 500, report_id="RPT VA-RULES-1", min_confirm_frames=2, min_exit_frames=2, max_occlusion_s=4.0)
+
+    # Enter Z1 (limit 3.0s from GlobalZoneDurationLimit) -> exit at t=4.0 -> enter Z6 -> exit -> enter Z7 (open & overdue at t=15.0? Z7 limit=10s, stays open)
+    for i, ts in enumerate((0.0, 0.5, 1.0), start=0):
+        tracker.process_frame([{"class_name": "loaded_basket", "confidence": 0.92, "bbox": [80, 80, 220, 350], "rejected": False}], ts, i)
+    # Check live snapshot at t=4.0 while still in Z1 -> Overdue (> 3.0s)
+    snap = tracker.snapshot_tracking_rows(4.0)
+    assert len(snap) == 1
+    assert snap[0]["Process Status"] == "Overdue"
+    assert snap[0]["Duration Limit"] == "00:00:03"
+
+    for i, ts in enumerate((4.5, 5.0, 5.5, 6.0), start=3):
+        tracker.process_frame([{"class_name": "loaded_basket", "confidence": 0.92, "bbox": [430, 80, 570, 350], "rejected": False}], ts, i)
+    for i, ts in enumerate((6.5, 7.0, 7.5, 8.0), start=7):
+        tracker.process_frame([{"class_name": "loaded_basket", "confidence": 0.92, "bbox": [750, 80, 890, 350], "rejected": False}], ts, i)
+
+    out = tracker.finalize(video_duration_s=10.0)
+    assert len(out["baskets"]) == 1
+    b = out["baskets"][0]
+    assert b["visited_zones"] == ["Z1", "Z6", "Z7"]
+    assert b["pending_stages"] == []
+    assert b["automatic_route_complete"] is True

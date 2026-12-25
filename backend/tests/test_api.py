@@ -248,16 +248,16 @@ def test_global_live_route_alternatives_and_factory_capacity_contract(client, mo
     )
     assert detail.status_code == 200
     assert detail.json()["required_process_zones"] == ["Z6", "Z7"]
-    assert detail.json()["route_configuration_error"]
+    assert detail.json()["route_configuration_error"] is None      # Z6 + Z7 allowed
     report_rows = client.get("/api/global-live/runtime/reports").json()["rows"]
     invalid_route_row = next(row for row in report_rows if row["Basket ID"] == basket_id)
-    assert invalid_route_row["Status"] == "INVALID_ROUTE"
+    assert invalid_route_row["Status"] == "PENDING"
     assert invalid_route_row["Required Process Complete"] == "NO"
     invalid_update = client.put(
         f"/api/global-live/runtime/baskets/{basket_id}/route",
         json={"required_zones": ["Z6", "Z7"]},
     )
-    assert invalid_update.status_code == 422
+    assert invalid_update.status_code == 200
     with session_scope() as db:
         stored = db.scalar(select(GlobalBasket).where(
             GlobalBasket.basket_id == basket_id,

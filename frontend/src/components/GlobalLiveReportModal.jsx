@@ -87,7 +87,7 @@ export function GlobalLiveReportContent({
             </div>
 
             <section className="bm-batch-report-section">
-              <h2>REPORT INFORMATION</h2>
+              <h2>1. REPORT INFORMATION</h2>
               <div className="bm-batch-report-info-grid">
                 <div><span>Report ID</span><strong>{report.report_id || '—'}</strong></div>
                 <div><span>Generated At</span><strong>{report.generated_at ? formatDateTime(report.generated_at) : '—'}</strong></div>
@@ -100,7 +100,7 @@ export function GlobalLiveReportContent({
             {isBatch ? (
               <>
                 <section className="bm-batch-report-section">
-                  <h2>BATCH OVERVIEW</h2>
+                  <h2>2. BATCH OVERVIEW</h2>
                   <div className="bm-batch-report-info-grid">
                     <div><span>Batch ID</span><strong>{batch.batch_id || entityId}</strong></div>
                     <div><span>Batch Status</span><strong>{batch.status || '—'}</strong></div>
@@ -114,34 +114,36 @@ export function GlobalLiveReportContent({
                 </section>
 
                 <section className="bm-batch-report-section">
-                  <h2>BASKET ASSIGNMENT DETAILS</h2>
+                  <h2>3. BASKET-WISE PRODUCTION SUMMARY</h2>
                   <div className="bm-batch-report-table-wrap">
                     <table>
                       <thead>
                         <tr>
                           <th>Slot</th>
                           <th>Basket ID</th>
-                          <th>Assignment Status</th>
-                          <th>Assignment Timestamp</th>
-                          <th>Current Camera</th>
                           <th>Current Zone</th>
+                          <th>Completed Stages</th>
+                          <th>Pending Stages</th>
+                          <th>Total Duration</th>
                           <th>Process Status</th>
+                          <th>Tracking Status</th>
                         </tr>
                       </thead>
                       <tbody>
                         {baskets.map((item) => (
-                          <tr key={item.basket_id}>
+                          <tr key={`sum-${item.basket_id}`}>
                             <td>{item.slot}</td>
                             <td>{item.basket_id}</td>
-                            <td>{item.assignment_status || 'CONFIRMED'}</td>
-                            <td>{item.assigned_at ? formatDateTime(item.assigned_at) : '—'}</td>
-                            <td>{item.current_camera || '—'}</td>
                             <td>{item.current_zone || 'Not Entered'}</td>
+                            <td>{item.completed_stages?.length ? item.completed_stages.join(', ') : 'None'}</td>
+                            <td>{item.pending_stages?.length ? item.pending_stages.join(', ') : 'None'}</td>
+                            <td>{fmtDuration(item.total_duration_s)}</td>
                             <td>{item.status || '—'}</td>
+                            <td>{item.tracking_status || '—'}</td>
                           </tr>
                         ))}
                         {!baskets.length && (
-                          <tr><td colSpan={7}>No basket assignments recorded.</td></tr>
+                          <tr><td colSpan={8}>No baskets recorded in this batch.</td></tr>
                         )}
                       </tbody>
                     </table>
@@ -149,7 +151,7 @@ export function GlobalLiveReportContent({
                 </section>
 
                 <section className="bm-batch-report-section">
-                  <h2>PRODUCTION PROCESS DETAILS</h2>
+                  <h2>4. INDIVIDUAL BASKET DETAILS</h2>
                   {baskets.map((item) => (
                     <div className="bm-batch-report-basket" key={item.basket_id}>
                       <div className="bm-batch-report-basket-heading">
@@ -157,40 +159,12 @@ export function GlobalLiveReportContent({
                         <span>{item.status || '—'} · {item.current_zone || 'Not Entered'}</span>
                       </div>
                       <div className="bm-batch-report-info-grid">
+                        <div><span>Current Camera</span><strong>{item.current_camera || '—'}</strong></div>
+                        <div><span>Assignment Status</span><strong>{item.assignment_status || 'CONFIRMED'}</strong></div>
                         <div><span>Completed Stages</span><strong>{item.completed_stages?.length ? item.completed_stages.join(', ') : 'None'}</strong></div>
                         <div><span>Pending Stages</span><strong>{item.pending_stages?.length ? item.pending_stages.join(', ') : 'None'}</strong></div>
                         <div><span>Tracking Status</span><strong>{item.tracking_status || '—'}</strong></div>
-                      </div>
-                      <div className="bm-batch-report-table-wrap">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Visit</th>
-                              <th>Zone</th>
-                              <th>Camera</th>
-                              <th>Entry Time</th>
-                              <th>Exit Time</th>
-                              <th>Duration</th>
-                              <th>Status</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(item.visits || []).map((v, idx) => (
-                              <tr key={`${item.basket_id}-${v.zone}-${v.visit_no}-${idx}`}>
-                                <td>{visitOrdinal(v.visit_no)}{v.visit_no > 1 ? ' (Re-entry)' : ''}</td>
-                                <td>{v.zone}</td>
-                                <td>{v.camera_id || '—'}</td>
-                                <td>{v.entry_at ? formatDateTime(v.entry_at) : '—'}</td>
-                                <td>{v.exit_at ? formatDateTime(v.exit_at) : 'In Progress'}</td>
-                                <td>{fmtDuration(v.duration_s)}</td>
-                                <td>{v.visit_status || (v.exit_at ? 'Completed' : 'In Progress')}</td>
-                              </tr>
-                            ))}
-                            {!item.visits?.length && (
-                              <tr><td colSpan={7}>No confirmed zone movements recorded.</td></tr>
-                            )}
-                          </tbody>
-                        </table>
+                        <div><span>Overdue Visits</span><strong>{item.overdue_visits ?? 0}</strong></div>
                       </div>
                     </div>
                   ))}
@@ -198,7 +172,172 @@ export function GlobalLiveReportContent({
                 </section>
 
                 <section className="bm-batch-report-section">
-                  <h2>PRODUCTION SUMMARY</h2>
+                  <h2>5. COMPLETE TANK MOVEMENT HISTORY</h2>
+                  <div className="bm-batch-report-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Basket ID</th>
+                          <th>Slot</th>
+                          <th>Visit</th>
+                          <th>Zone</th>
+                          <th>Camera</th>
+                          <th>Entry Time</th>
+                          <th>Exit Time</th>
+                          <th>Duration</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(report.movement_history || []).map((v, idx) => (
+                          <tr key={`mv-${v.basket_id}-${v.zone}-${v.visit_no}-${idx}`}>
+                            <td>{v.basket_id}</td>
+                            <td>{v.slot}</td>
+                            <td>{visitOrdinal(v.visit_no)}{v.visit_no > 1 ? ' (Re-entry)' : ''}</td>
+                            <td>{v.zone}</td>
+                            <td>{v.camera_id || '—'}</td>
+                            <td>{v.entry_at ? formatDateTime(v.entry_at) : '—'}</td>
+                            <td>{v.exit_at ? formatDateTime(v.exit_at) : 'In Progress'}</td>
+                            <td>{fmtDuration(v.duration_s)}</td>
+                            <td>{v.visit_status || (v.exit_at ? 'Completed' : 'In Progress')}</td>
+                          </tr>
+                        ))}
+                        {!(report.movement_history || []).length && (
+                          <tr><td colSpan={9}>No confirmed zone movements recorded.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section className="bm-batch-report-section">
+                  <h2>6. BASKET ASSIGNMENT HISTORY</h2>
+                  <div className="bm-batch-report-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Slot</th>
+                          <th>Basket ID</th>
+                          <th>Assignment Status</th>
+                          <th>Assigned At</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(report.assignment_history || baskets).map((item) => (
+                          <tr key={`assign-${item.slot}-${item.basket_id}`}>
+                            <td>{item.slot}</td>
+                            <td>{item.basket_id}</td>
+                            <td>{item.assignment_status || 'CONFIRMED'}</td>
+                            <td>{item.assigned_at ? formatDateTime(item.assigned_at) : '—'}</td>
+                          </tr>
+                        ))}
+                        {!baskets.length && (
+                          <tr><td colSpan={4}>No basket assignments recorded.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section className="bm-batch-report-section">
+                  <h2>7. ADVANCED TRACKER &amp; IDENTITY LINK HISTORY</h2>
+                  <div className="bm-batch-report-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Basket ID</th>
+                          <th>Camera</th>
+                          <th>Local Track</th>
+                          <th>Link Status</th>
+                          <th>Confidence</th>
+                          <th>First Seen</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(report.tracker_links || []).map((lnk, idx) => (
+                          <tr key={`lnk-${lnk.basket_id}-${idx}`}>
+                            <td>{lnk.basket_id}</td>
+                            <td>{lnk.camera_id}</td>
+                            <td>{lnk.local_track_id}</td>
+                            <td>{lnk.link_status || '—'}</td>
+                            <td>{lnk.confidence != null ? `${Math.round(lnk.confidence * 100)}%` : '—'}</td>
+                            <td>{lnk.first_seen_at ? formatDateTime(lnk.first_seen_at) : '—'}</td>
+                          </tr>
+                        ))}
+                        {!(report.tracker_links || []).length && (
+                          <tr><td colSpan={6}>No tracker identity links recorded.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section className="bm-batch-report-section">
+                  <h2>8. COMPLETE AUDIT / EVENT TIMELINE</h2>
+                  <div className="bm-batch-report-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Occurred At</th>
+                          <th>Basket ID</th>
+                          <th>Event Type</th>
+                          <th>Camera</th>
+                          <th>Zone</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(report.event_timeline || []).map((ev, idx) => (
+                          <tr key={`ev-${ev.id || idx}`}>
+                            <td>{ev.occurred_at ? formatDateTime(ev.occurred_at) : '—'}</td>
+                            <td>{ev.basket_id || '—'}</td>
+                            <td>{ev.event_type}</td>
+                            <td>{ev.camera_id || '—'}</td>
+                            <td>{ev.zone_id || '—'}</td>
+                          </tr>
+                        ))}
+                        {!(report.event_timeline || []).length && (
+                          <tr><td colSpan={5}>No audit events recorded.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section className="bm-batch-report-section">
+                  <h2>9. PROCESS EXCEPTIONS &amp; AUTOMATIC RECOVERY DIAGNOSTICS</h2>
+                  <div className="bm-batch-report-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Basket ID</th>
+                          <th>Camera</th>
+                          <th>Zone</th>
+                          <th>Status</th>
+                          <th>Reason</th>
+                          <th>Created At</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(report.recovery_diagnostics || []).map((diag, idx) => (
+                          <tr key={`diag-${diag.id || idx}`}>
+                            <td>{diag.basket_id || '—'}</td>
+                            <td>{diag.camera_id || '—'}</td>
+                            <td>{diag.zone_id || '—'}</td>
+                            <td>{diag.status}</td>
+                            <td>{diag.reason || '—'}</td>
+                            <td>{diag.created_at ? formatDateTime(diag.created_at) : '—'}</td>
+                          </tr>
+                        ))}
+                        {!(report.recovery_diagnostics || []).length && (
+                          <tr><td colSpan={6}>No process exceptions or recovery diagnostics recorded.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section className="bm-batch-report-section">
+                  <h2>10. FINAL PRODUCTION SUMMARY</h2>
                   <div className="bm-batch-report-summary">
                     <div><span>Total Process Duration</span><strong>{fmtDuration(summary.total_process_duration_s)}</strong></div>
                     <div><span>Completed Baskets</span><strong>{summary.completed_baskets ?? 0}</strong></div>

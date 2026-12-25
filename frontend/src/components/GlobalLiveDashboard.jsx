@@ -22,7 +22,8 @@ const REPORT_REFRESH_INTERVAL_MS = 15000
 const MAX_RETRY_DELAY_MS = 30000
 
 export function hasAlternativeRouteConflict(requiredZones = []) {
-  return requiredZones.includes('Z6') && requiredZones.includes('Z7')
+  // Z6 (Cold) + Z7 (Hot) rendum allowed; alternative conflict illa
+  return false
 }
 
 function DashboardSectionHeading({ title, note, icon: Icon, action }) {
@@ -162,17 +163,27 @@ function CameraCard({ camera, zones, zonesStatus }) {
         >
           {detections.map(detection => {
             const [x1, y1, x2, y2] = detection.bbox
-            const color = detection.class_name === 'loaded_basket' ? '#22c55e' : '#f59e0b'
-            const identity = detection.basket_id
-              ? `${detection.batch_id || 'Batch pending'} · ${detection.basket_id}`
-              : 'Identity pending'
-            const label = `${detection.class_name === 'loaded_basket' ? 'Loaded' : 'Unloaded'} · ${Math.round(detection.confidence * 100)}% · T${detection.tracker_id} · ${identity}`
+            // Colour: red = identity review, green = loaded, amber = unloaded
+            const review = detection.identity_status === 'IDENTITY_REVIEW'
+            const loaded = detection.class_name === 'loaded_basket'
+            const color = review ? '#ef4444' : loaded ? '#22c55e' : '#f59e0b'
+            // Label lines: Batch ID, Basket ID, class + confidence (tracker ID is never shown)
+            const lines = [
+              ...(review ? ['IDENTITY REVIEW']
+                : detection.basket_id ? [detection.batch_id || 'Batch pending', detection.basket_id]
+                  : ['Identity pending']),
+              `${detection.class_name} | ${Math.round(detection.confidence * 100)}%`,
+            ]
+            // Keep the label above the box, or inside it when the box touches the top
+            const top = y1 - lines.length * 15 >= 0 ? y1 - lines.length * 15 : y1 + 2
             return (
               <g key={`${detection.tracker_session}:${detection.tracker_id}`}>
                 <rect x={x1} y={y1} width={x2 - x1} height={y2 - y1} fill="none" stroke={color} strokeWidth="3" />
-                <text x={x1} y={Math.max(14, y1 - 5)} fill="white" stroke="#111827" strokeWidth="3" paintOrder="stroke" fontSize="13">
-                  {label}
-                </text>
+                {lines.map((line, index) => (
+                  <text key={index} x={x1} y={top + 12 + index * 15} fill="white" stroke="#111827" strokeWidth="3" paintOrder="stroke" fontSize="13">
+                    {line}
+                  </text>
+                ))}
               </g>
             )
           })}
@@ -826,7 +837,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                 </button>
               )}
               {!basketDetail.process_route_configured && (
-                <span className="text-sm text-amber-700">No required tank route configured.</span>
+                <span className="text-sm text-amber-700">Automatic route: any Cold tank, then any Hot tank.</span>
               )}
               {routeUnavailable && (
                 <span className="text-sm text-amber-700">

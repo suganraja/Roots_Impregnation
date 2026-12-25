@@ -15,6 +15,9 @@ from typing import Any
 import cv2
 import numpy as np
 
+from ..database.session import session_scope
+from .process_rules import get_duration_limits, limit_state, pending_water_stages, route_done
+
 ZONE_PALETTE = [
     "#EF4444", "#F97316", "#EAB308", "#22C55E",
     "#3B82F6", "#A855F7", "#EC4899", "#14B8A6",
@@ -236,6 +239,15 @@ class ManualVideoTracker:
         self.id_creation_by_zone: dict[str, dict[str, int]] = {
             z.zone_id: {"batches_created": 0, "baskets_created": 0} for z in self.zones
         }
+        self.configured_limits: dict[str, float | None] = {}
+        try:
+            with session_scope() as db:
+                self.configured_limits = get_duration_limits(db)
+        except Exception:
+            self.configured_limits = {}
+        for z in self.zones:
+            if z.duration_limit_s is None and self.configured_limits.get(z.zone_id) is not None:
+                z.duration_limit_s = self.configured_limits[z.zone_id]
 
     def _next_cand_key(self) -> str:
         self._cand_seq += 1
@@ -562,7 +574,8 @@ class ManualVideoTracker:
             elapsed = round(max(0.0, current_ts - v["entry_timestamp_s"]), 2) if is_open else v["duration_s"]
             dlim = v["duration_limit_s"]
             if is_open:
-                proc_st = "Overdue" if (dlim is not None and elapsed > dlim) else "In Progress"
+                st = limit_state(elapsed, dlim)
+                proc_st = st if st in {"Overdue", "Limit Reached"} else "In Progress"
             else:
                 proc_st = v["status"]
             if v.get("uncertain"):
@@ -598,7 +611,8 @@ class ManualVideoTracker:
             elapsed = round(max(0.0, video_duration_s - latest["entry_timestamp_s"]), 2) if is_open_last else latest["duration_s"]
             dlim = latest["duration_limit_s"]
             if is_open_last:
-                proc_st = "Overdue" if (dlim is not None and elapsed > dlim) else "In Progress"
+                st = limit_state(elapsed, dlim)
+                proc_st = st if st in {"Overdue", "Limit Reached"} else "In Progress"
             else:
                 proc_st = latest["status"]
             if latest.get("uncertain"):
@@ -623,6 +637,7 @@ class ManualVideoTracker:
                 "Tracking Status": trk_st,
             })
 
+            visited_zones = [v["zone_id"] for v in tr.visits]
             basket_summaries.append({
                 "batch_id": latest["batch_id"],
                 "basket_id": tr.basket_id,
@@ -630,7 +645,10 @@ class ManualVideoTracker:
                 "first_zone_registration_frame": tr.first_zone_reg_frame,
                 "first_zone_registration_timestamp": tr.first_zone_reg_ts,
                 "current_zone": f"{latest['tank_name']} ({latest['zone_id']})",
-                "process_status": ("In Progress") if is_open_last else latest["status"],
+                "visited_zones": visited_zones,
+                "pending_stages": pending_water_stages(visited_zones),
+                "automatic_route_complete": route_done(None, set(visited_zones)),
+                "process_status": proc_st,
                 "tracking_status": "Completed" if not is_open_last else tr.tracking_status,
                 "avg_confidence": avg_conf,
                 "visits": tr.visits,

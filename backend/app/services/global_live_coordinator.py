@@ -21,7 +21,8 @@ from ..database.global_live_models import (
 )
 from ..database.session import session_scope
 from ..services.camera_stream import camera_stream_manager
-from ..tracking.association import signature_similarity
+from ..services.process_rules import auto_route_allows, pending_water_stages
+from ..tracking.association import iou, signature_similarity
 from ..core.time_utils import utc_now
 from ..websocket.hub import hub
 from ..zones.store import CAMERA_ZONE_MAP, ZONE_DEFINITIONS
@@ -29,10 +30,14 @@ from ..zones.store import CAMERA_ZONE_MAP, ZONE_DEFINITIONS
 CONFIRM_SECONDS = 2.0
 MIN_OBSERVATIONS = 3
 MAX_OBSERVATION_GAP = 1.25
+# --- Z1 ENTRY RULE: a NEW Basket ID needs high confidence for the full confirm time ---
+ENTRY_MIN_CONFIDENCE = 0.80
 IDENTITY_MATCH_THRESHOLD = 0.94
 IDENTITY_MATCH_MARGIN = 0.05
 IDENTITY_DISTINCT_THRESHOLD = 0.45
 IDENTITY_HANDOFF_MAX_SECONDS = 120
+CROSSING_IOU = 0.30            # box overlap that counts as "baskets are crossing"
+LOOK_ALIKE_THRESHOLD = 0.90    # above this, colour cannot tell two baskets apart
 PROCESS_ZONES = {"Z4", "Z5", "Z6", "Z7"}
 
 
@@ -56,6 +61,9 @@ class GlobalLiveCoordinator:
         self._lock = threading.RLock()
         self._persistence = GlobalLivePersistence()
         self._pending: dict[tuple[str, str], tuple[str | None, datetime, datetime, int]] = {}
+        self._entry_streak: dict = {}   # Z1 high-confidence streak per track
+        self._anchor: dict = {}         # first clean appearance per (camera, track, basket)
+        self._crossed: set = set()      # track pairs that overlapped and need re-checking
         self._stable_zone: dict[tuple[str, str], str | None] = {}
         self._last_heartbeat: dict[tuple[str, str], datetime] = {}
         self._transition_retries: dict[tuple[str, str], datetime] = {}
@@ -69,12 +77,14 @@ class GlobalLiveCoordinator:
             for detection in detections
         }
         with self._lock:
+            events.extend(self._guard_identities(camera_id, detections))
             expired = [
                 key for key, pending in self._pending.items()
                 if key[0] == camera_id and (utc_now() - pending[2]).total_seconds() > 120
             ]
             for key in expired:
                 self._pending.pop(key, None)
+                self._entry_streak.pop(key, None)
                 self._stable_zone.pop(key, None)
                 self._last_heartbeat.pop(key, None)
                 self._transition_retries.pop(key, None)
@@ -83,6 +93,15 @@ class GlobalLiveCoordinator:
                 at = _when(detection.get("timestamp"))
                 zone_id = detection.get("zone_id")
                 key = (camera_id, track_ref)
+                # Track the unbroken high-confidence streak inside Z1 (start, last seen, frames).
+                streak = self._entry_streak.get(key)
+                if zone_id == "Z1" and float(detection["confidence"]) >= ENTRY_MIN_CONFIDENCE:
+                    if streak and (at - streak[1]).total_seconds() <= MAX_OBSERVATION_GAP:
+                        self._entry_streak[key] = (streak[0], at, streak[2] + 1)
+                    else:
+                        self._entry_streak[key] = (at, at, 1)
+                else:
+                    self._entry_streak.pop(key, None)
                 pending = self._pending.get(key)
                 if pending and pending[0] == zone_id and (at - pending[2]).total_seconds() <= MAX_OBSERVATION_GAP:
                     zone, started, _, count = pending
@@ -118,6 +137,13 @@ class GlobalLiveCoordinator:
                             self._heartbeat(camera_id, track_ref, at, detection)
                         self._last_heartbeat[key] = at
                     continue
+                # New (unlinked) basket in Z1: wait until the 80% streak is long enough.
+                # _stable_zone is NOT set here, so the next frame checks again.
+                if zone == "Z1" and self._basket_for_track(camera_id, track_ref) is None:
+                    streak = self._entry_streak.get(key)
+                    if (not streak or streak[2] < MIN_OBSERVATIONS
+                            or (at - streak[0]).total_seconds() < CONFIRM_SECONDS):
+                        continue
                 self._stable_zone[key] = zone
                 event = self._apply_confirmed_observation(
                     camera_id, track_ref, detection, zone, at, visible_track_refs
@@ -137,8 +163,87 @@ class GlobalLiveCoordinator:
                     if last is None or (at - last).total_seconds() >= 5:
                         self._heartbeat(camera_id, track_ref, at, detection)
                         self._last_heartbeat[key] = at
+            self._stamp_identities(camera_id, detections)
         for event in events:
             hub.publish(event)
+
+    # ===== CROSSING GUARD: two baskets crossing must never silently swap IDs =====
+    def _guard_identities(self, camera_id: str, detections: list[dict]) -> list[dict]:
+        """Hold both baskets for review when appearance cannot prove who is who."""
+        linked = []
+        for det in detections:
+            track_ref = f"{det['tracker_session']}:{det['tracker_id']}"
+            identity = self._basket_for_track(camera_id, track_ref)
+            if identity and det.get("_identity_signature") and det.get("bbox"):
+                linked.append((det, track_ref, identity[0]))
+        # Mark boxes that overlap now: their crops are mixed, so do not learn from them.
+        overlaps = set()
+        for i, (a, ref_a, pk_a) in enumerate(linked):
+            for b, ref_b, pk_b in linked[i + 1:]:
+                if iou(a["bbox"], b["bbox"]) > CROSSING_IOU:
+                    a["_overlapping"] = b["_overlapping"] = True
+                    overlaps.add(frozenset(((camera_id, ref_a, pk_a), (camera_id, ref_b, pk_b))))
+        self._crossed |= overlaps
+        # Remember each track's first clean appearance (the reference never drifts).
+        for det, ref, pk in linked:
+            if not det.get("_overlapping"):
+                self._anchor.setdefault((camera_id, ref, pk), det["_identity_signature"])
+        events = []
+        for i, (a, ref_a, pk_a) in enumerate(linked):
+            for b, ref_b, pk_b in linked[i + 1:]:
+                key_a, key_b = (camera_id, ref_a, pk_a), (camera_id, ref_b, pk_b)
+                pair = frozenset((key_a, key_b))
+                old_a, old_b = self._anchor.get(key_a), self._anchor.get(key_b)
+                if pair in overlaps or old_a is None or old_b is None:
+                    continue
+                sim = lambda x, y: signature_similarity(
+                    np.asarray(x, dtype=np.float32), np.asarray(y, dtype=np.float32))
+                same = sim(a["_identity_signature"], old_a) + sim(b["_identity_signature"], old_b)
+                swapped = sim(a["_identity_signature"], old_b) + sim(b["_identity_signature"], old_a)
+                just_separated = pair in self._crossed
+                self._crossed.discard(pair)
+                look_alike = sim(old_a, old_b) >= LOOK_ALIKE_THRESHOLD
+                if swapped - same > IDENTITY_MATCH_MARGIN or (just_separated and look_alike):
+                    events.extend(self._hold_pair(camera_id, [(a, ref_a, pk_a), (b, ref_b, pk_b)]))
+        return events
+
+    def _hold_pair(self, camera_id: str, items: list) -> list[dict]:
+        """One review per track; the operator picks the correct basket for each."""
+        events = []
+        with session_scope() as db:
+            baskets = [db.get(GlobalBasket, pk) for _, _, pk in items]
+            if any(b is None or b.status != "ACTIVE" or b.tracking_status in
+                   {"IDENTITY_HOLD", "LIFO_HOLD"} for b in baskets):
+                return events
+            for det, ref, pk in items:
+                zone = det.get("zone_id") or db.get(GlobalBasket, pk).current_zone or "Z1"
+                event = self._review(
+                    db, camera_id, ref, zone, "AMBIGUOUS_IDENTITY", baskets,
+                    "Baskets crossed; identity cannot be proven from appearance.",
+                    _when(det.get("timestamp")),
+                    {"camera_id": camera_id, "tracker": ref, "zone_id": zone, "detection": det})
+                if event:
+                    events.append(event)
+        return events
+
+    # ===== LABEL STAMP: every frame carries the committed Batch ID / Basket ID =====
+    def _stamp_identities(self, camera_id: str, detections: list[dict]) -> None:
+        with session_scope() as db:
+            for det in detections:
+                ref = f"{det['tracker_session']}:{det['tracker_id']}"
+                row = db.execute(
+                    select(GlobalBasket.basket_id, GlobalBasket.batch_id, GlobalBasket.tracking_status)
+                    .join(GlobalBasketLink, GlobalBasketLink.global_basket_id == GlobalBasket.id)
+                    .where(GlobalBasketLink.camera_id == camera_id,
+                           GlobalBasketLink.local_track_id == ref,
+                           GlobalBasketLink.link_status == "CONFIRMED")
+                    .order_by(GlobalBasketLink.link_generation.desc()).limit(1)).first()
+                review = (row[2] == "IDENTITY_HOLD") if row else bool(
+                    det.get("zone_id") and self._pending_identity_review(db, camera_id, ref, det["zone_id"]))
+                det["basket_id"] = row[0] if row and not review else None
+                det["batch_id"] = row[1] if row and not review else None
+                det["identity_status"] = ("IDENTITY_REVIEW" if review
+                                          else "CONFIRMED" if row else "UNCONFIRMED")
 
     def _apply_confirmed_observation(self, camera_id: str, track_ref: str,
                                      detection: dict, zone_id: str | None,
@@ -214,7 +319,9 @@ class GlobalLiveCoordinator:
                 basket.tracking_status = "TRACKING"
             state = dict(basket.process_state or {})
             state["basket_state"] = detection.get("class_name", state.get("basket_state"))
-            self._remember_detection(state, detection)
+            # Never learn appearance from mixed (overlapping) or disputed crops.
+            if not detection.get("_overlapping") and basket.tracking_status != "IDENTITY_HOLD":
+                self._remember_detection(state, detection)
             basket.process_state = state
             link.last_seen_at = at
             link.confidence = float(detection["confidence"])
@@ -541,11 +648,9 @@ class GlobalLiveCoordinator:
         if basket.current_zone not in {None, "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"}:
             return False
         required_zones = set(state.get("required_process_zones") or [])
-        invalid_alternative_route = {"Z6", "Z7"}.issubset(required_zones)
-        return (
-            not invalid_alternative_route
-            and (not required_zones or zone_id in required_zones)
-        )
+        if required_zones:
+            return zone_id in required_zones
+        return auto_route_allows(zone_id, visited)
 
     @staticmethod
     def _remember_detection(state: dict, detection: dict) -> None:
@@ -688,11 +793,13 @@ class GlobalLiveCoordinator:
             return self._capacity_available(db, basket.id, zone_id)
         if zone_id not in PROCESS_ZONES:
             return False
-        if {"Z6", "Z7"}.issubset(required_zones):
-            return False
         if not ({"Z2", "Z3"} & visited):
             return False
-        if not required_zones or zone_id not in required_zones:
+        # Manual route set panniyirundha adha follow; illana automatic Cold -> Hot
+        if required_zones:
+            if zone_id not in required_zones:
+                return False
+        elif not auto_route_allows(zone_id, visited):
             return False
         if current not in {None, "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"}:
             return False
@@ -774,8 +881,6 @@ class GlobalLiveCoordinator:
         zones = list(dict.fromkeys(required_zones))
         if any(zone not in PROCESS_ZONES for zone in zones):
             raise ValueError("Required process zones must be selected from Z4-Z7.")
-        if {"Z6", "Z7"}.issubset(zones):
-            raise ValueError("Z6 and Z7 are alternative routes and cannot both be selected.")
         with self._lock, session_scope() as db:
             basket = db.scalar(
                 select(GlobalBasket).where(GlobalBasket.basket_id == basket_id)
@@ -1271,6 +1376,8 @@ class GlobalLiveCoordinator:
             return self._resolve_review(review_id, basket_id, accepted)
 
     def _resolve_review(self, review_id: int, basket_id: str | None, accepted: bool):
+        self._anchor.clear()     # operator decision: learn appearances again
+        self._crossed.clear()
         at = utc_now()
         emitted = []
         failure = None
@@ -1604,7 +1711,6 @@ class GlobalLiveCoordinator:
             state = dict(basket.process_state or {})
             visited = set(state.get("visited_zones", []))
             required_zones = set(state.get("required_process_zones") or [])
-            invalid_alternative_route = {"Z6", "Z7"}.issubset(required_zones)
             membership = db.scalar(
                 select(GlobalLiveBatchMembership).where(
                     GlobalLiveBatchMembership.global_basket_id == basket.id
@@ -1613,11 +1719,12 @@ class GlobalLiveCoordinator:
             expected_drain = (
                 "Z2" if membership and membership.slot == 2 else "Z3"
             )
-            complete = bool(required_zones) and not invalid_alternative_route and (
-                "Z1" in visited
-                and expected_drain in visited
-                and required_zones.issubset(visited)
+            # Route illana: oru Cold tank + oru Hot tank mudinja complete
+            water_done = (
+                required_zones.issubset(visited) if required_zones
+                else not pending_water_stages(visited)
             )
+            complete = "Z1" in visited and expected_drain in visited and water_done
             state["required_process_complete"] = complete
             basket.process_state = state
             if complete:

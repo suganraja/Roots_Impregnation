@@ -471,7 +471,7 @@ def test_factory_process_capacity_is_used_without_rewriting_legacy_capacity(
         coordinator.set_zone_capacity("Z4", 2, "operator")
 
 
-def test_route_allows_neither_or_one_alternative_and_rejects_both(isolated_store):
+def test_route_allows_any_cold_hot_combination(isolated_store):
     coordinator = GlobalLiveCoordinator()
     coordinator._availability = {
         zone: {"status": "AVAILABLE"} for zone in ("Z4", "Z5", "Z6", "Z7")
@@ -489,8 +489,10 @@ def test_route_allows_neither_or_one_alternative_and_rejects_both(isolated_store
     assert coordinator.set_basket_route(basket_id, [], "admin")[
         "required_process_zones"
     ] == []
-    with pytest.raises(ValueError, match="alternative routes"):
-        coordinator.set_basket_route(basket_id, ["Z6", "Z7"], "admin")
+    assert coordinator.set_basket_route(basket_id, ["Z6", "Z7"], "admin")[
+        "required_process_zones"
+    ] == ["Z6", "Z7"]
+    coordinator.set_basket_route(basket_id, [], "admin")
     with isolated_store() as db:
         basket = db.scalar(select(GlobalBasket).where(
             GlobalBasket.basket_id == basket_id,
@@ -746,6 +748,8 @@ def test_ineligible_identity_candidate_is_not_held_or_reviewed(isolated_store):
         candidate = _basket(1, "Z3", ["Z1", "Z3"], at)
         candidate.process_state["required_process_zones"] = ["Z4"]
         occupying = _basket(2, "Z4", ["Z1", "Z3", "Z4"], at)
+        # Occupying basket-ku vera manual route: automatic mode-la adhu relink candidate aagum
+        occupying.process_state["required_process_zones"] = ["Z5"]
         db.add_all([candidate, occupying])
         db.flush()
         candidate_id = candidate.id
@@ -1121,3 +1125,35 @@ def test_tracker_classification_requires_consecutive_observations():
     assert _stable_class(states, 7, 1, 0.3) is None
     assert _stable_class(states, 7, 1, 0.4) is None
     assert _stable_class(states, 7, 1, 0.5) == 1
+
+
+@pytest.mark.parametrize("cold,hot", [("Z4", "Z5"), ("Z4", "Z7"), ("Z6", "Z5"), ("Z6", "Z7")])
+def test_automatic_route_completes_after_one_cold_and_one_hot(isolated_store, cold, hot):
+    """Route set pannama: Cold exit-la complete aaga koodadhu, Hot exit-la mattum complete."""
+    coordinator = GlobalLiveCoordinator()
+    coordinator._availability = {z: {"status": "AVAILABLE"} for z in ("Z4", "Z5", "Z6", "Z7")}
+    coordinator._availability_loaded = True
+    at = utc_now()
+    with isolated_store() as db:
+        first = _basket(1, None, ["Z1", "Z3"], at)
+        second = _basket(2, None, ["Z1", "Z2"], at)
+        db.add_all([first, second])
+        db.flush()
+        _batch_with_members(db, at, first, second)
+        assert coordinator._transition_allowed(db, first, cold, at=at)
+        assert not coordinator._transition_allowed(db, first, hot, at=at)
+        pk = first.id
+
+    for step, zone in enumerate((cold, hot), start=1):
+        with isolated_store() as db:
+            basket = db.get(GlobalBasket, pk)
+            assert basket.status == "ACTIVE"
+            state = dict(basket.process_state)
+            state["visited_zones"] = state["visited_zones"] + [zone]
+            basket.process_state, basket.current_zone = state, zone
+            db.add(GlobalZoneVisit(global_basket_id=pk, camera_id="CAM", zone_id=zone,
+                                   process_key=zone, visit_no=1, entry_at=at))
+        coordinator._exit_current_zone(pk, "CAM", {"confidence": 0.9}, at + timedelta(seconds=step))
+
+    with isolated_store() as db:
+        assert db.get(GlobalBasket, pk).status == "COMPLETED"

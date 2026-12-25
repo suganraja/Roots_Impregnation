@@ -237,3 +237,13 @@ class GlobalZoneCapacity(Base):
     capacity: Mapped[int] = mapped_column(Integer)
     occupied: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+# ---- Tank-wise duration limit (NULL = not configured) ----
+class GlobalZoneDurationLimit(Base):
+    __tablename__ = "global_zone_duration_limits"
+
+    zone_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    limit_s: Mapped[float | None] = mapped_column(Float, nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)

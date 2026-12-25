@@ -7,6 +7,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["DATA_DIR"] = _tmp
 os.environ["BACKUP_DIR"] = os.path.join(_tmp, "backups")
 os.environ["ALLOW_CREATE_DB"] = "true"      # test temp DB fresh-a create aaganum
+os.environ["CAMERA_ENCRYPTION_KEY"] = __import__("base64").urlsafe_b64encode(b"t" * 32).decode()   # test-only key; real backend/.env thevai illa
 os.environ["MAX_UPLOAD_BYTES"] = str(2 * 1024 ** 3)
 os.environ["AUTH_SECRET_KEY"] = "test-secret-key-for-pytest-only-0123456789abcdef"
 

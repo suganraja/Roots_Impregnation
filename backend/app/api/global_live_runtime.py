@@ -31,6 +31,10 @@ from ..services.global_live_runtime import CAMERA_IDS, global_live_runtime
 from ..core.time_utils import format_datetime, utc_now, ist_iso
 from ..core.config import get_settings
 from ..zones.store import ZONE_DEFINITIONS
+from ..services.process_rules import (
+    get_duration_limits, limit_state, pending_water_stages, route_done, route_started,
+    set_duration_limit,
+)
 
 router = APIRouter(
     prefix="/api/global-live/runtime",
@@ -100,8 +104,6 @@ def _report_status(
 ) -> str:
     required_zones = set(state.get("required_process_zones") or [])
     visited_zones = set(state.get("visited_zones") or [])
-    if {"Z6", "Z7"}.issubset(required_zones):
-        return "INVALID_ROUTE"
     if state.get("z1_lifo_violation") or basket.tracking_status == "LIFO_HOLD":
         return "LIFO_HOLD"
     closed_zones = {
@@ -111,16 +113,15 @@ def _report_status(
     completed = (
         basket.status == "COMPLETED"
         and basket.completed_at is not None
-        and bool(required_zones)
         and state.get("required_process_complete") is True
-        and required_zones.issubset(closed_zones)
+        and route_done(required_zones, closed_zones)
         and {"Z1", drain_zone}.issubset(closed_zones)
     )
     if completed:
         return "COMPLETED"
     if basket.tracking_status == "IDENTITY_HOLD":
         return "IDENTITY_HOLD"
-    if required_zones.intersection(visited_zones):
+    if route_started(required_zones, visited_zones):
         return "IN_PROGRESS"
     return "PENDING"
 
@@ -139,10 +140,7 @@ def _report_rows(
         state = basket.process_state or {}
         required_zones = list(state.get("required_process_zones") or [])
         required_complete = (
-            "YES"
-            if required_zones
-            and _report_status(basket, state, visits) == "COMPLETED"
-            else "NO" if required_zones else "NOT CONFIGURED"
+            "YES" if _report_status(basket, state, visits) == "COMPLETED" else "NO"
         )
         completed_process_visits = [
             visit for visit in visits
@@ -193,26 +191,24 @@ def _visit_duration_s(visit: GlobalZoneVisit, now: datetime) -> float:
     return 0.0
 
 
-def _visit_status(visit: GlobalZoneVisit | None, now: datetime) -> str:
+# ---- Visit status: confirmed exit = Completed; open visit is checked against tank limit ----
+def _visit_status(visit: GlobalZoneVisit | None, now: datetime, limits: dict) -> str:
     if visit is None:
         return "Not Entered"
-    duration = _visit_duration_s(visit, now)
-    if duration > 600:
-        return "Overdue"
-    if duration >= 600:
-        return "Limit Reached"
-    return "Completed" if visit.exit_at is not None else "In Progress"
+    if visit.exit_at is not None:
+        return "Completed"
+    state = limit_state(_visit_duration_s(visit, now), limits.get(visit.zone_id))
+    return state if state in {"Overdue", "Limit Reached"} else "In Progress"
 
 
-def _duration_status(visit: GlobalZoneVisit | None, now: datetime) -> str:
+def _duration_status(visit: GlobalZoneVisit | None, now: datetime, limits: dict) -> str:
     if visit is None:
-        return "Within Limit"
-    duration = _visit_duration_s(visit, now)
-    if duration > 600:
-        return "Overdue"
-    if duration >= 600:
-        return "Limit Reached"
-    return "Within Limit"
+        return "Not Entered"
+    return limit_state(_visit_duration_s(visit, now), limits.get(visit.zone_id))
+
+
+def _limit_label(limit_s: float | None) -> str:
+    return "Not configured" if limit_s is None else f"{limit_s:g} s"
 
 
 def _process_status(basket: GlobalBasket) -> str:
@@ -273,6 +269,7 @@ def _main_live_records(
         for basket in fallback_baskets
     ]
     now = utc_now()
+    limits = get_duration_limits(db)
     rows = []
     for membership, basket in relationships:
         batch_id = membership.batch_id if membership else basket.batch_id
@@ -282,8 +279,8 @@ def _main_live_records(
         entry_at = visit.entry_at if visit else None
         exit_at = visit.exit_at if visit else None
         duration_s = _visit_duration_s(visit, now) if visit else 0.0
-        actual_status = _visit_status(visit, now)
-        duration_label = _duration_status(visit, now)
+        actual_status = _visit_status(visit, now, limits)
+        duration_label = _duration_status(visit, now, limits)
         row = {
             "Batch ID": batch_id,
             "Basket ID": basket.basket_id,
@@ -292,7 +289,7 @@ def _main_live_records(
             "Entry Time": entry_at.isoformat() if entry_at else None,
             "Exit Time": exit_at.isoformat() if exit_at else "In Progress" if visit else None,
             "Actual Time / Duration": duration_s if visit else None,
-            "Duration Limit": "10 Minutes",
+            "Duration Limit": _limit_label(limits.get(zone_id)),
             "Process Status": _process_status(basket),
             "Tracking Status": basket.tracking_status,
             "_entry_dt": entry_at,
@@ -484,11 +481,7 @@ def _basket_payload(
         "tracking_status": basket.tracking_status,
         "process_hold": process_hold,
         "process_hold_reason": process_hold_reason,
-        "route_configuration_error": (
-            "Z6 and Z7 are alternative routes and cannot both be required."
-            if {"Z6", "Z7"}.issubset(set(required_zones))
-            else None
-        ),
+        "route_configuration_error": None,
         "current_zone": basket.current_zone,
         "previous_zone": state.get("previous_zone"),
         "current_camera_id": basket.current_camera_id,
@@ -515,8 +508,6 @@ def _basket_payload(
             bool(state.get("required_process_complete"))
             and basket.status == "COMPLETED"
             and basket.completed_at is not None
-            and not {"Z6", "Z7"}.issubset(set(required_zones))
-            if required_zones else None
         ),
         "basket_no": state.get("basket_no"),
     }
@@ -713,11 +704,6 @@ def configure_basket_route(
         raise HTTPException(status_code=422, detail="required_zones must not contain duplicates")
     if any(zone not in {"Z4", "Z5", "Z6", "Z7"} for zone in payload.required_zones):
         raise HTTPException(status_code=422, detail="required_zones must contain only Z4-Z7")
-    if {"Z6", "Z7"}.issubset(payload.required_zones):
-        raise HTTPException(
-            status_code=422,
-            detail="Z6 and Z7 are alternative routes and cannot both be selected",
-        )
     try:
         return global_live_coordinator.set_basket_route(
             basket_id,
@@ -810,6 +796,7 @@ def _zone_occupancy(db) -> list[dict]:
 @router.get("/process/status")
 def process_status(user=Depends(get_current_user)):
     with session_scope() as db:
+        limits = get_duration_limits(db)
         rows = list(db.scalars(select(GlobalBasket).order_by(GlobalBasket.first_seen_at)))
         now = utc_now()
         active_baskets = [row for row in rows if row.status == "ACTIVE"]
@@ -818,13 +805,10 @@ def process_status(user=Depends(get_current_user)):
             if row.status == "COMPLETED"
             and row.completed_at is not None
             and (row.process_state or {}).get("required_process_complete") is True
-            and not {"Z6", "Z7"}.issubset(
-                set((row.process_state or {}).get("required_process_zones") or [])
-            )
         ]
-        process_started = lambda row: bool(
-            set((row.process_state or {}).get("required_process_zones") or [])
-            & set((row.process_state or {}).get("visited_zones") or [])
+        process_started = lambda row: route_started(
+            (row.process_state or {}).get("required_process_zones"),
+            (row.process_state or {}).get("visited_zones"),
         )
         in_progress_count = sum(process_started(row) for row in active_baskets)
         pending_count = len(active_baskets) - in_progress_count
@@ -873,10 +857,12 @@ def process_status(user=Depends(get_current_user)):
                 visit.exit_at is None for visit in all_visits
             ),
             "overdue_visits_count": sum(
-                duration > 600 for duration in visit_durations
+                limit_state(_visit_duration_s(visit, utc_now()), limits.get(visit.zone_id)) == "Overdue"
+                for visit in all_visits
             ),
             "limit_reached_visits_count": sum(
-                abs(duration - 600) < 1 for duration in visit_durations
+                limit_state(_visit_duration_s(visit, utc_now()), limits.get(visit.zone_id)) == "Limit Reached"
+                for visit in all_visits
             ),
             "pending_process_count": pending_count,
             "identity_hold_count": sum(
@@ -965,6 +951,33 @@ def set_process_capacity(
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ---- Tank-wise duration limit settings ----
+class DurationLimitUpdate(BaseModel):
+    limit_s: float | None = None   # null = limit remove (Not configured)
+
+
+@router.get("/process/duration-limits")
+def duration_limits(user=Depends(get_current_user)):
+    with session_scope() as db:
+        return get_duration_limits(db)
+
+
+@router.put("/process/duration-limits/{zone_id}")
+def update_duration_limit(
+    zone_id: str,
+    payload: DurationLimitUpdate,
+    user=Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
+    try:
+        with session_scope() as db:
+            set_duration_limit(db, zone_id, payload.limit_s,
+                               str(getattr(user, "username", None) or user.id))
+            db.flush()
+            return get_duration_limits(db)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/process/timeline")
@@ -1327,6 +1340,7 @@ def batch_details(batch_id: str, user=Depends(get_current_user)):
 @router.get("/baskets/{basket_id}/movement-history")
 def basket_movement_history(basket_id: str, user=Depends(get_current_user)):
     with session_scope() as db:
+        limits = get_duration_limits(db)
         basket = db.scalar(select(GlobalBasket).where(GlobalBasket.basket_id == basket_id))
         if basket is None:
             raise HTTPException(status_code=404, detail="Basket not found")
@@ -1350,9 +1364,9 @@ def basket_movement_history(basket_id: str, user=Depends(get_current_user)):
                 "entry_at": visit.entry_at.isoformat(),
                 "exit_at": visit.exit_at.isoformat() if visit.exit_at else None,
                 "actual_duration_s": _visit_duration_s(visit, now),
-                "allowed_duration_s": 600,
-                "visit_status": _visit_status(visit, now),
-                "duration_status": _duration_status(visit, now),
+                "allowed_duration_s": limits.get(visit.zone_id),
+                "visit_status": _visit_status(visit, now, limits),
+                "duration_status": _duration_status(visit, now, limits),
             } for visit in visits],
         }
 
@@ -1365,6 +1379,7 @@ def batch_production_report(
     user=Depends(get_current_user),
 ):
     with session_scope() as db:
+        limits = get_duration_limits(db)
         batch = db.scalar(select(GlobalLiveBatch).where(GlobalLiveBatch.batch_id == batch_id))
         if batch is None:
             raise HTTPException(status_code=404, detail="Batch not found")
@@ -1381,7 +1396,10 @@ def batch_production_report(
         completed_baskets = 0
         active_baskets = 0
         now = utc_now()
+        movement_history = []
+        basket_pk_to_id = {}
         for membership, basket in memberships:
+            basket_pk_to_id[basket.id] = basket.basket_id
             visits = list(db.scalars(
                 select(GlobalZoneVisit)
                 .where(GlobalZoneVisit.global_basket_id == basket.id)
@@ -1391,14 +1409,24 @@ def batch_production_report(
             req_zones = list(state.get("required_process_zones") or [])
             visited = list(state.get("visited_zones") or [])
             completed_stages = [z for z in req_zones if z in visited]
-            pending_stages = [z for z in req_zones if z not in visited]
+            pending_stages = (
+                [z for z in req_zones if z not in visited] if req_zones
+                else pending_water_stages(visited)
+            )
             visit_rows = []
+            basket_dur_s = 0.0
+            basket_overdue = 0
             for visit in visits:
                 dur = _visit_duration_s(visit, now)
                 total_duration_s += dur
-                if dur > 600:
+                basket_dur_s += dur
+                dur_status = limit_state(dur, limits.get(visit.zone_id))
+                if dur_status == "Overdue":
                     overdue_visits += 1
-                visit_rows.append({
+                    basket_overdue += 1
+                v_row = {
+                    "basket_id": basket.basket_id,
+                    "slot": membership.slot,
                     "zone": _zone_label(visit.zone_id),
                     "zone_id": visit.zone_id,
                     "camera_id": visit.camera_id,
@@ -1406,8 +1434,12 @@ def batch_production_report(
                     "entry_at": visit.entry_at.isoformat(),
                     "exit_at": visit.exit_at.isoformat() if visit.exit_at else None,
                     "duration_s": dur,
-                    "visit_status": _visit_status(visit, now),
-                })
+                    "allowed_duration_s": limits.get(visit.zone_id),
+                    "visit_status": _visit_status(visit, now, limits),
+                    "duration_status": dur_status,
+                }
+                visit_rows.append(v_row)
+                movement_history.append(v_row)
             if basket.status == "COMPLETED":
                 completed_baskets += 1
             elif basket.status == "ACTIVE":
@@ -1423,56 +1455,82 @@ def batch_production_report(
                 "tracking_status": basket.tracking_status,
                 "current_camera": basket.current_camera_id,
                 "current_zone": _zone_label(basket.current_zone),
+                "required_process_zones": req_zones,
                 "completed_stages": completed_stages,
                 "pending_stages": pending_stages,
+                "total_duration_s": round(basket_dur_s, 2),
+                "overdue_visits": basket_overdue,
                 "visits": visit_rows,
             })
-        batch_alerts = [{
+        movement_history.sort(key=lambda r: (r["entry_at"], r["visit_no"]))
+
+        assignment_history = [{
+            "slot": b["slot"],
+            "basket_id": b["basket_id"],
+            "assigned_at": b["assigned_at"],
+            "assignment_status": b["assignment_status"],
+        } for b in baskets]
+
+        basket_pks = list(basket_pk_to_id.keys())
+        tracker_links = [{
+            "basket_id": basket_pk_to_id.get(link.global_basket_id, str(link.global_basket_id)),
+            "camera_id": link.camera_id,
+            "local_track_id": link.local_track_id,
+            "link_generation": link.link_generation,
+            "link_status": link.link_status,
+            "confidence": link.confidence,
+            "first_seen_at": link.first_seen_at.isoformat() if link.first_seen_at else None,
+            "last_seen_at": link.last_seen_at.isoformat() if link.last_seen_at else None,
+        } for link in (db.scalars(
+            select(GlobalBasketLink)
+            .where(GlobalBasketLink.global_basket_id.in_(basket_pks))
+            .order_by(GlobalBasketLink.first_seen_at, GlobalBasketLink.id)
+        ) if basket_pks else [])]
+
+        event_timeline = [{
+            "id": event.id,
+            "basket_id": basket_pk_to_id.get(event.global_basket_id, ""),
             "event_type": event.event_type,
             "camera_id": event.camera_id,
             "zone_id": event.zone_id,
             "occurred_at": event.occurred_at.isoformat(),
+            "detail": event.detail or {},
         } for event in db.scalars(
             select(GlobalBasketEvent)
             .join(GlobalBasket, GlobalBasket.id == GlobalBasketEvent.global_basket_id)
             .join(GlobalLiveBatchMembership,
                   GlobalLiveBatchMembership.global_basket_id == GlobalBasket.id)
-            .where(
-                GlobalLiveBatchMembership.batch_id == batch_id,
-                GlobalBasketEvent.event_type.in_([
-                    "Z1_LIFO_VIOLATION", "CAPACITY_REJECTED", "TRANSITION_REJECTED", "AMBIGUOUS_IDENTITY",
-                ]),
-            )
-            .order_by(GlobalBasketEvent.occurred_at)
+            .where(GlobalLiveBatchMembership.batch_id == batch_id)
+            .order_by(GlobalBasketEvent.occurred_at, GlobalBasketEvent.id)
         )]
+
+        batch_alerts = [ev for ev in event_timeline if ev["event_type"] in {
+            "Z1_LIFO_VIOLATION", "CAPACITY_REJECTED", "TRANSITION_REJECTED", "AMBIGUOUS_IDENTITY",
+        }]
+
+        basket_id_set = set(basket_pk_to_id.values())
+        recovery_diagnostics = [{
+            "id": rev.id,
+            "basket_id": ", ".join(str(x) for x in (rev.candidate_basket_ids or [])),
+            "camera_id": (rev.evidence or {}).get("camera_id", ""),
+            "zone_id": (rev.evidence or {}).get("zone_id", ""),
+            "status": rev.status,
+            "reason": rev.reason,
+            "created_at": rev.created_at.isoformat() if rev.created_at else None,
+            "resolved_at": rev.resolved_at.isoformat() if rev.resolved_at else None,
+        } for rev in (db.scalars(
+            select(GlobalIdentityReview).order_by(GlobalIdentityReview.created_at)
+        ) if basket_pks else []) if (
+            basket_id_set.intersection(set(rev.candidate_basket_ids or []))
+            or set(basket_pks).intersection(set(rev.candidate_basket_ids or []))
+        )]
+
         advanced = {}
         if include_advanced:
             advanced = {
-                "event_timeline": [{
-                    "id": event.id,
-                    "event_type": event.event_type,
-                    "camera_id": event.camera_id,
-                    "zone_id": event.zone_id,
-                    "occurred_at": event.occurred_at.isoformat(),
-                    "detail": event.detail or {},
-                } for event in db.scalars(
-                    select(GlobalBasketEvent)
-                    .join(GlobalBasket, GlobalBasket.id == GlobalBasketEvent.global_basket_id)
-                    .join(GlobalLiveBatchMembership,
-                          GlobalLiveBatchMembership.global_basket_id == GlobalBasket.id)
-                    .where(GlobalLiveBatchMembership.batch_id == batch_id)
-                    .order_by(GlobalBasketEvent.occurred_at)
-                )],
-                "assignment_history": [{
-                    "slot": membership.slot,
-                    "basket_id": basket.basket_id,
-                    "assigned_at": membership.joined_at.isoformat(),
-                } for membership, basket in db.execute(
-                    select(GlobalLiveBatchMembership, GlobalBasket)
-                    .join(GlobalBasket, GlobalBasket.id == GlobalLiveBatchMembership.global_basket_id)
-                    .where(GlobalLiveBatchMembership.batch_id == batch_id)
-                    .order_by(GlobalLiveBatchMembership.slot)
-                )],
+                "event_timeline": event_timeline,
+                "assignment_history": assignment_history,
+                "tracker_links": tracker_links,
             }
     report_id = _allocate_report_id("BT", batch_id, new_report=new_report)
     generated_at = _report_generated_at()
@@ -1493,6 +1551,11 @@ def batch_production_report(
             "completion_percent": completion_pct,
             "completed_at": batch.completed_at.isoformat() if batch.completed_at else None,
         },
+        "movement_history": movement_history,
+        "assignment_history": assignment_history,
+        "tracker_links": tracker_links,
+        "event_timeline": event_timeline,
+        "recovery_diagnostics": recovery_diagnostics,
         "summary": {
             "total_process_duration_s": round(total_duration_s, 2),
             "completed_baskets": completed_baskets,
@@ -1521,39 +1584,62 @@ def batch_production_report_pdf(
         user=user,
     )
     batch = data["batch"]
-    movement_rows = []
-    for basket in data["baskets"]:
-        for visit in basket["visits"]:
-            movement_rows.append([
-                basket["basket_id"], str(basket["slot"]), visit["zone"],
-                _visit_number_label(visit["visit_no"]), format_datetime(visit["entry_at"]),
-                format_datetime(visit["exit_at"]) if visit["exit_at"] else "In Progress",
-                str(round(visit["duration_s"], 2)),
-            ])
-    report_tables = [("TANK MOVEMENT SUMMARY", [
-        "Basket ID", "Slot", "Tank / Zone", "Visit", "Entry", "Exit", "Duration (s)",
-    ], movement_rows)]
-    assignment_rows = [[
+    basket_summary_rows = [[
         basket["basket_id"], str(basket["slot"]), basket["current_zone"],
+        ", ".join(basket["completed_stages"]) or "None",
+        ", ".join(basket["pending_stages"]) or "None",
+        str(basket.get("total_duration_s", 0)),
         basket["status"], basket["tracking_status"],
     ] for basket in data["baskets"]]
-    report_tables.insert(0, ("SLOT-WISE BASKET ASSIGNMENT", [
-        "Basket ID", "Slot", "Current Zone", "Process Status", "Tracking Status",
-    ], assignment_rows))
-    if include_advanced:
-        advanced = data.get("advanced") or {}
-        assignment_rows = [[
-            row["slot"], row["basket_id"], format_datetime(row["assigned_at"]),
-        ] for row in advanced.get("assignment_history", [])]
-        event_rows = [[
-            format_datetime(row["occurred_at"]), row["event_type"], row["camera_id"] or "",
-            row["zone_id"] or "", str(row["detail"]),
-        ] for row in advanced.get("event_timeline", [])]
-        report_tables.extend([
-            ("ASSIGNMENT HISTORY", ["Slot", "Basket ID", "Assigned At"], assignment_rows),
-            ("ADVANCED AUDIT / EVENT TIMELINE",
-             ["Occurred At", "Event", "Camera", "Zone", "Detail"], event_rows),
-        ])
+    detail_rows = [[
+        basket["basket_id"], str(basket["slot"]), format_datetime(basket["assigned_at"]),
+        basket["assignment_status"], basket.get("current_camera") or "—",
+        str(len(basket.get("visits") or [])), str(basket.get("overdue_visits", 0)),
+    ] for basket in data["baskets"]]
+    movement_rows = [[
+        visit["basket_id"], str(visit["slot"]), visit["zone"],
+        _visit_number_label(visit["visit_no"]), format_datetime(visit["entry_at"]),
+        format_datetime(visit["exit_at"]) if visit["exit_at"] else "In Progress",
+        str(round(visit["duration_s"], 2)), visit.get("visit_status", ""),
+    ] for visit in data.get("movement_history", [])]
+    assignment_rows = [[
+        str(row["slot"]), row["basket_id"], format_datetime(row["assigned_at"]), row["assignment_status"],
+    ] for row in data.get("assignment_history", [])]
+    link_rows = [[
+        row["basket_id"], row["camera_id"], row["local_track_id"], row["link_status"],
+        str(round(row["confidence"], 3)), format_datetime(row["first_seen_at"]) if row["first_seen_at"] else "—",
+    ] for row in data.get("tracker_links", [])]
+    event_rows = [[
+        format_datetime(row["occurred_at"]), row["basket_id"], row["event_type"],
+        row["camera_id"] or "", row["zone_id"] or "", str(row["detail"]),
+    ] for row in data.get("event_timeline", [])]
+    diag_rows = [[
+        row["basket_id"], row["camera_id"], row["zone_id"], row["status"],
+        row["reason"] or "", format_datetime(row["created_at"]) if row["created_at"] else "—",
+    ] for row in data.get("recovery_diagnostics", [])]
+    report_tables = [
+        ("3. BASKET-WISE PRODUCTION SUMMARY", [
+            "Basket ID", "Slot", "Current Zone", "Completed Stages", "Pending Stages", "Duration (s)", "Process Status", "Tracking Status",
+        ], basket_summary_rows),
+        ("4. INDIVIDUAL BASKET DETAILS", [
+            "Basket ID", "Slot", "Assigned At", "Assignment", "Camera", "Visits", "Overdue",
+        ], detail_rows),
+        ("5. COMPLETE TANK MOVEMENT HISTORY", [
+            "Basket ID", "Slot", "Tank / Zone", "Visit", "Entry", "Exit", "Duration (s)", "Status",
+        ], movement_rows),
+        ("6. BASKET ASSIGNMENT HISTORY", [
+            "Slot", "Basket ID", "Assigned At", "Status",
+        ], assignment_rows),
+        ("7. ADVANCED TRACKER & IDENTITY LINK HISTORY", [
+            "Basket ID", "Camera", "Local Track", "Link Status", "Confidence", "First Seen",
+        ], link_rows),
+        ("8. COMPLETE AUDIT / EVENT TIMELINE", [
+            "Occurred At", "Basket ID", "Event", "Camera", "Zone", "Detail",
+        ], event_rows),
+        ("9. PROCESS EXCEPTIONS & AUTOMATIC RECOVERY DIAGNOSTICS", [
+            "Basket ID", "Camera", "Zone", "Status", "Reason", "Created At",
+        ], diag_rows),
+    ]
     pdf = _global_report_pdf(
         "BATCH PRODUCTION REPORT",
         "Batch ID",
@@ -1601,6 +1687,7 @@ def basket_production_report(
     user=Depends(get_current_user),
 ):
     with session_scope() as db:
+        limits = get_duration_limits(db)
         basket = db.scalar(select(GlobalBasket).where(GlobalBasket.basket_id == basket_id))
         if basket is None:
             raise HTTPException(status_code=404, detail="Basket not found")
@@ -1618,16 +1705,22 @@ def basket_production_report(
             "entry_at": visit.entry_at.isoformat(),
             "exit_at": visit.exit_at.isoformat() if visit.exit_at else None,
             "duration_s": _visit_duration_s(visit, now),
-            "allowed_duration_s": 600,
-            "visit_status": _visit_status(visit, now),
-            "duration_status": _duration_status(visit, now),
+            "allowed_duration_s": limits.get(visit.zone_id),
+            "visit_status": _visit_status(visit, now, limits),
+            "duration_status": _duration_status(visit, now, limits),
         } for visit in visits]
         state = basket.process_state or {}
         req_zones = list(state.get("required_process_zones") or [])
         visited_zones = list(state.get("visited_zones") or [])
         completed_zones = list(dict.fromkeys(v["zone_id"] for v in movement if v["exit_at"] is not None))
-        pending_stages = [z for z in req_zones if z not in visited_zones]
-        overdue_durations = [max(0.0, v["duration_s"] - 600.0) for v in movement if v["duration_s"] > 600.0]
+        pending_stages = (
+            [z for z in req_zones if z not in visited_zones] if req_zones
+            else pending_water_stages(visited_zones)
+        )
+        overdue_durations = [
+            v["duration_s"] - v["allowed_duration_s"] for v in movement
+            if v["allowed_duration_s"] is not None and v["duration_s"] > v["allowed_duration_s"]
+        ]
         reentry_visits = [v for v in movement if v["visit_no"] > 1]
         basket_alerts = [{
             "event_type": event.event_type,
@@ -1729,7 +1822,7 @@ def basket_production_report_pdf(
         visit["zone"], _visit_number_label(visit["visit_no"]), visit["camera_id"],
         format_datetime(visit["entry_at"]),
         format_datetime(visit["exit_at"]) if visit["exit_at"] else "In Progress",
-        str(round(visit["duration_s"], 2)), str(visit["allowed_duration_s"]),
+        str(round(visit["duration_s"], 2)), str(visit["allowed_duration_s"] if visit["allowed_duration_s"] is not None else "Not configured"),
         visit["visit_status"],
     ] for visit in data["movement_history"]]
     report_tables = [("COMPLETE TANK MOVEMENT HISTORY", [
@@ -2040,29 +2133,51 @@ def batch_production_report_excel(
     data = batch_production_report(batch_id=batch_id, include_advanced=include_advanced, user=user)
     workbook = Workbook()
     info = workbook.active
-    info.title = "Batch Summary"
-    info.append(["Batch ID", "Report ID", "Generated At", "Report Type"])
-    info.append([batch_id, data["report_id"], format_datetime(data["generated_at"]), data["report_type"]])
-    movement = workbook.create_sheet("Basket Movement History")
-    movement.append(["Batch ID", "Basket ID", "Slot", "Tank / Zone", "Visit", "Entry", "Exit", "Duration (s)"])
+    info.title = "1 Report Information"
+    info.append(["Batch ID", "Report ID", "Generated At", "Report Type", "Status", "Completion %"])
+    info.append([
+        batch_id, data["report_id"], format_datetime(data["generated_at"]),
+        data["report_type"], data["batch"]["status"], data["batch"]["completion_percent"],
+    ])
+    b_ws = workbook.create_sheet("3 Basket Summary")
+    b_ws.append(["Basket ID", "Slot", "Current Zone", "Completed Stages", "Pending Stages", "Duration (s)", "Status", "Tracking"])
     for basket in data["baskets"]:
-        for visit in basket["visits"]:
-            movement.append([
-                batch_id, basket["basket_id"], basket["slot"], visit["zone"],
-                visit["visit_no"], format_datetime(visit["entry_at"]),
-                format_datetime(visit["exit_at"]) if visit["exit_at"] else "In Progress",
-                visit["duration_s"],
-            ])
+        b_ws.append([
+            basket["basket_id"], basket["slot"], basket["current_zone"],
+            ", ".join(basket["completed_stages"]) or "None",
+            ", ".join(basket["pending_stages"]) or "None",
+            basket.get("total_duration_s", 0), basket["status"], basket["tracking_status"],
+        ])
+    movement = workbook.create_sheet("5 Movement History")
+    movement.append(["Batch ID", "Basket ID", "Slot", "Tank / Zone", "Visit", "Entry", "Exit", "Duration (s)", "Status"])
+    for visit in data.get("movement_history", []):
+        movement.append([
+            batch_id, visit["basket_id"], visit["slot"], visit["zone"],
+            visit["visit_no"], format_datetime(visit["entry_at"]),
+            format_datetime(visit["exit_at"]) if visit["exit_at"] else "In Progress",
+            visit["duration_s"], visit.get("visit_status", ""),
+        ])
+    assign_ws = workbook.create_sheet("6 Assignment History")
+    assign_ws.append(["Slot", "Basket ID", "Assigned At", "Status"])
+    for row in data.get("assignment_history", []):
+        assign_ws.append([row["slot"], row["basket_id"], format_datetime(row["assigned_at"]), row["assignment_status"]])
+    link_ws = workbook.create_sheet("7 Tracker Links")
+    link_ws.append(["Basket ID", "Camera", "Local Track", "Link Status", "Confidence", "First Seen"])
+    for row in data.get("tracker_links", []):
+        link_ws.append([row["basket_id"], row["camera_id"], row["local_track_id"], row["link_status"], row["confidence"], format_datetime(row["first_seen_at"]) if row["first_seen_at"] else ""])
+    ev_ws = workbook.create_sheet("8 Event Timeline")
+    ev_ws.append(["Occurred At", "Basket ID", "Event", "Camera", "Zone", "Detail"])
+    for row in data.get("event_timeline", []):
+        ev_ws.append([format_datetime(row["occurred_at"]), row["basket_id"], row["event_type"], row["camera_id"] or "", row["zone_id"] or "", str(row["detail"])])
+    diag_ws = workbook.create_sheet("9 Recovery Diagnostics")
+    diag_ws.append(["Basket ID", "Camera", "Zone", "Status", "Reason", "Created At"])
+    for row in data.get("recovery_diagnostics", []):
+        diag_ws.append([row["basket_id"], row["camera_id"], row["zone_id"], row["status"], row["reason"] or "", format_datetime(row["created_at"]) if row["created_at"] else ""])
     if include_advanced:
-        adv = data.get("advanced") or {}
-        assign_ws = workbook.create_sheet("Assignment History")
-        assign_ws.append(["Slot", "Basket ID", "Assigned At"])
-        for row in adv.get("assignment_history", []):
-            assign_ws.append([row["slot"], row["basket_id"], format_datetime(row["assigned_at"])])
-        ev_ws = workbook.create_sheet("Advanced Event Timeline")
-        ev_ws.append(["Occurred At", "Event", "Camera", "Zone", "Detail"])
-        for row in adv.get("event_timeline", []):
-            ev_ws.append([format_datetime(row["occurred_at"]), row["event_type"], row["camera_id"] or "", row["zone_id"] or "", str(row["detail"])])
+        adv_ws = workbook.create_sheet("Advanced Event Timeline")
+        adv_ws.append(["Occurred At", "Basket ID", "Event", "Camera", "Zone", "Detail"])
+        for row in (data.get("advanced") or {}).get("event_timeline", []):
+            adv_ws.append([format_datetime(row["occurred_at"]), row["basket_id"], row["event_type"], row["camera_id"] or "", row["zone_id"] or "", str(row["detail"])])
     for sheet in workbook.worksheets:
         sheet.freeze_panes = "A2"
         sheet.auto_filter.ref = sheet.dimensions
@@ -2122,7 +2237,7 @@ def basket_production_report_excel(
             basket_id, visit["zone"], visit["visit_no"], visit["camera_id"],
             format_datetime(visit["entry_at"]),
             format_datetime(visit["exit_at"]) if visit["exit_at"] else "In Progress",
-            visit["duration_s"], visit["allowed_duration_s"], visit["visit_status"],
+            visit["duration_s"], visit["allowed_duration_s"] or "Not configured", visit["visit_status"],
         ])
     if include_advanced:
         adv = data.get("advanced") or {}
@@ -2160,7 +2275,7 @@ def basket_production_report_csv(basket_id: str, user=Depends(get_current_user))
             basket_id, visit["zone"], visit["visit_no"], visit["camera_id"],
             format_datetime(visit["entry_at"]),
             format_datetime(visit["exit_at"]) if visit["exit_at"] else "In Progress",
-            round(visit["duration_s"], 2), visit["allowed_duration_s"], visit["visit_status"],
+            round(visit["duration_s"], 2), visit["allowed_duration_s"] or "Not configured", visit["visit_status"],
         ])
     return Response(
         output.getvalue(),
