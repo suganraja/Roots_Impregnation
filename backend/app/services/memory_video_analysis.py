@@ -34,7 +34,6 @@ MAX_CONCURRENT_ANALYSES = 2
 DEFAULT_TIMEOUT_S: float | None = None  # Computed dynamically from video duration & device
 DEFAULT_SAMPLE_FPS = 2.0
 INFERENCE_BATCH_SIZE = 8
-CPU_INFERENCE_IMGSZ = 480
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 
 _CONCURRENCY_SEM = threading.Semaphore(MAX_CONCURRENT_ANALYSES)
@@ -255,6 +254,8 @@ def analyze_video_bytes(
     batch_size: int | None = None,
     manual_zones: list[dict] | None = None,
     session_id: str | None = None,
+    id_allocator: Callable | None = None,
+    on_records: Callable[[dict], None] | None = None,
 ) -> dict:
     """Decode and analyze video bytes strictly in memory via PyAV + MemoryViewStream."""
     if not raw_bytes:
@@ -346,7 +347,9 @@ def analyze_video_bytes(
             else:
                 runtime_device, using_cuda, predict_device = _resolve_runtime_device(model)
         except Exception as exc:
-            warnings.append(f"AI model unavailable during analysis: {exc}")
+            raise MemoryVideoError(f"AI model unavailable, no frame was analyzed: {exc}", status_code=503) from exc
+        if model is None:
+            raise MemoryVideoError("AI model unavailable, no frame was analyzed.", status_code=503)
 
         eff_sample_fps = float(
             sample_fps
@@ -366,7 +369,7 @@ def analyze_video_bytes(
         eff_imgsz = int(
             inference_imgsz
             if inference_imgsz is not None
-            else (settings.imgsz if using_cuda else min(int(settings.imgsz), CPU_INFERENCE_IMGSZ))
+            else settings.imgsz  # same input size as Live, on GPU and CPU
         )
         eff_batch_size = max(1, int(batch_size if batch_size is not None else INFERENCE_BATCH_SIZE))
 
@@ -392,6 +395,7 @@ def analyze_video_bytes(
                 entry_min_confidence=ENTRY_MIN_CONFIDENCE,
                 loaded_only_ids=True,
                 max_observation_gap_s=MAX_OBSERVATION_GAP,
+                id_allocator=id_allocator,
             )
 
         frames_decoded = 0
@@ -409,6 +413,45 @@ def analyze_video_bytes(
         zone_movements: list[dict] = []
         decode_s = 0.0
         inference_s = 0.0
+        saved_report_id: str | None = None
+        saved_events = 0
+        saved_at = 0.0
+
+        def _save_records(current_ts: float) -> None:
+            """Persist as soon as a Tank 1 entry exists, then on every movement and every 5 s."""
+            nonlocal saved_report_id, saved_events, saved_at
+            if on_records is None or manual_tracker is None or not manual_tracker.identity_registry:
+                return
+            events = len(manual_tracker.movement_events)
+            if events == saved_events and time.monotonic() - saved_at < 5.0:
+                return
+            on_records({
+                **manual_tracker.finalize(current_ts, partial=True),
+                "report_available": True,
+                "report_id": report_id,
+                "video_session_id": session_id,
+                "generated_at": ist_iso(aware_utc_now()),
+                "status": "RUNNING",
+                "camera_id": effective_camera_id,
+                "video_metadata": {
+                    "filename": os.path.basename((filename or "").strip()) or None,
+                    "duration_s": round(duration_s, 2), "width": width, "height": height,
+                    "fps": round(fps, 2), "codec": codec_name,
+                },
+                "detection_summary": {
+                    "total_detections": loaded_count + empty_count,
+                    "loaded_basket_count": loaded_count, "empty_basket_count": empty_count,
+                },
+                "ai_details": {
+                    "device": runtime_device, "frames_analyzed": frames_analyzed,
+                    "frames_decoded": frames_decoded, "frames_skipped": frames_skipped,
+                    "total_frames_estimated": est_total_frames, "sampling_interval_frames": sample_step,
+                    "last_processed_timestamp_s": round(current_ts, 2),
+                    "percent_processed": min(99, int(round(current_ts / duration_s * 100))) if duration_s > 0 else 0,
+                },
+                "review_flags": ["ANALYSIS_STILL_RUNNING"],
+            })
+            saved_report_id, saved_events, saved_at = report_id, events, time.monotonic()
 
         def _close_stale_zones(current_ts: float, seen_zones: set[str]) -> None:
             for zid in list(active_zone_visits.keys()):
@@ -553,6 +596,7 @@ def analyze_video_bytes(
             inference_s += time.monotonic() - ti0
             frames_analyzed += len(batch_frames)
             last_ts = batch_meta[-1][0] if batch_meta else 0.0
+            _save_records(last_ts)
             elapsed = time.monotonic() - started
             inf_fps = round(frames_analyzed / max(inference_s, 1e-6), 2)
             pct = min(99, int(round((last_ts / duration_s) * 100))) if duration_s > 0 else 50
@@ -564,6 +608,14 @@ def analyze_video_bytes(
                 "video_duration_s": round(duration_s, 2),
                 "processed_duration_s": round(last_ts, 2),
                 "processed_frames": frames_analyzed,
+                "saved_report_id": saved_report_id,
+                "frames_decoded": frames_decoded,
+                "frames_inferred": frames_inferred,
+                "frames_skipped": frames_skipped,
+                "frames_failed": frames_analyzed - frames_inferred,
+                "basket_detections": loaded_count + empty_count,
+                "confirmed_entries": sum(e["type"] == "zone_entry" for e in manual_tracker.movement_events) if manual_tracker else 0,
+                "confirmed_exits": sum(e["type"] == "zone_exit" for e in manual_tracker.movement_events) if manual_tracker else 0,
                 "total_frames": est_total_frames,
                 "total_sampled_frames": est_sampled_frames,
                 "effective_inference_fps": inf_fps,
@@ -706,6 +758,7 @@ def analyze_video_bytes(
             review_flags.append(f"UNREGISTERED_NON_FIRST_ZONE_DETECTIONS ({len(tracker_out['unregistered_review_events'])})")
 
         return {
+            "report_available": bool(tracker_out.get("tracking_rows")),
             "report_id": report_id,
             "video_session_id": session_id,
             "generated_at": generated_at,

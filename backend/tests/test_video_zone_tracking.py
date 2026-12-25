@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import json
+import re
 
 import av
 import numpy as np
@@ -138,7 +139,7 @@ def test_two_baskets_one_batch_transitions_reentry_and_occlusion():
     assert len(out["tracking_rows"]) == 2
     assert out["tracking_rows"][0]["Current Zone"] == "Tank 3 (Z3)"
     assert out["tracking_rows"][1]["Current Zone"] == "Tank 2 (Z2)"
-    assert all(r["Camera"] == "MANUAL VIDEO" for r in out["tracking_rows"])
+    assert [r["Camera"] for r in out["tracking_rows"]] == ["CAM-02", "CAM-01"]
     # Unknown basket in Z2 flagged for operator review without official ID
     assert len(out["unregistered_review_events"]) >= 1
     assert out["unregistered_review_events"][0]["zone_id"] == "Z2"
@@ -197,7 +198,10 @@ def test_end_to_end_manual_zones_upload_and_exports(monkeypatch):
     assert len(rep["batches"]) == 1
     assert len(rep["baskets"]) == 2
     assert len(rep["tracking_rows"]) == 2
-    assert rep["tracking_rows"][0]["Camera"] == "MANUAL VIDEO"
+    assert rep["tracking_rows"][0]["Camera"] == "CAM-01"
+    assert re.fullmatch(r"BATCH-\d{8}-\d{3}", rep["batches"][0]["batch_id"])
+    ids = [b["basket_id"] for b in rep["baskets"]]
+    assert len(set(ids)) == 2 and all(re.fullmatch(r"BASKET-\d{8}-\d{4}", i) for i in ids)
 
     rid = rep["report_id"]
     rec_res = client.get(f"/api/video-analysis/reports/{rid}/records?page=1&page_size=10&sort=Basket+ID&direction=asc")
@@ -223,7 +227,7 @@ def test_end_to_end_manual_zones_upload_and_exports(monkeypatch):
     csv_res = client.get(f"/api/video-analysis/reports/{rid}.csv")
     assert csv_res.status_code == 200
     assert csv_res.text.splitlines()[0].startswith("Batch ID,Basket ID,Camera,Current Zone")
-    assert "MANUAL VIDEO" in csv_res.text
+    assert "CAM-01" in csv_res.text
     assert "Video Time,Event Type" not in csv_res.text
 
     pdf_res = client.get(f"/api/video-analysis/reports/{rid}.pdf")
@@ -498,3 +502,29 @@ def test_video_tracking_uses_shared_process_rules_limits_and_routing():
     assert b["visited_zones"] == ["Z1", "Z6", "Z7"]
     assert b["pending_stages"] == []
     assert b["automatic_route_complete"] is True
+
+
+def test_records_are_saved_updated_and_counters_continue():
+    from datetime import date
+
+    from app.database.models import AnalysisSessionRecord
+    from app.database.session import init_db, session_scope
+    from app.services.video_records import allocate_id, close_unfinished, save_report
+
+    init_db()
+    day = date(2031, 1, 5)
+    batch, first, second = allocate_id("BATCH", day), allocate_id("BASKET", day), allocate_id("BASKET", day)
+    assert (batch, first, second) == ("BATCH-20310105-001", "BASKET-20310105-0001", "BASKET-20310105-0002")
+    report = {
+        "report_id": "RPT VA-20310105-001", "status": "RUNNING", "camera_id": "MANUAL_UPLOAD",
+        "batches": [{"batch_id": batch}], "baskets": [{"basket_id": first}], "ai_details": {},
+    }
+    save_report(report)
+    save_report({**report, "baskets": [{"basket_id": first}, {"basket_id": second}]})
+    close_unfinished(report["report_id"])
+    with session_scope() as db:
+        rec = db.get(AnalysisSessionRecord, report["report_id"])
+        assert rec.status == "PARTIAL" and len(rec.summary["baskets"]) == 2
+        db.delete(rec)
+    assert allocate_id("BATCH", day) == "BATCH-20310105-002"
+

@@ -1,0 +1,154 @@
+diff --git a/backend/app/services/memory_video_analysis.py b/backend/app/services/memory_video_analysis.py
+index 5cf249b..c71e96e 100644
+--- a/backend/app/services/memory_video_analysis.py
++++ b/backend/app/services/memory_video_analysis.py
+@@ -569,6 +569,9 @@ def analyze_video_bytes(
+                 "frames_inferred": frames_inferred,
+                 "frames_skipped": frames_skipped,
+                 "frames_failed": frames_analyzed - frames_inferred,
++                "basket_detections": loaded_count + empty_count,
++                "confirmed_entries": sum(e["type"] == "zone_entry" for e in manual_tracker.movement_events) if manual_tracker else 0,
++                "confirmed_exits": sum(e["type"] == "zone_exit" for e in manual_tracker.movement_events) if manual_tracker else 0,
+                 "total_frames": est_total_frames,
+                 "total_sampled_frames": est_sampled_frames,
+                 "effective_inference_fps": inf_fps,
+diff --git a/backend/app/services/video_zone_tracking.py b/backend/app/services/video_zone_tracking.py
+index e2062f8..8b788f0 100644
+--- a/backend/app/services/video_zone_tracking.py
++++ b/backend/app/services/video_zone_tracking.py
+@@ -275,11 +275,11 @@ class ManualVideoTracker:
+ 
+     def _next_basket_id(self) -> str:
+         self._basket_seq += 1
+-        return f"RPT BS-{self.unit_tag}-{self._basket_seq:02d}"
++        return f"BASKET-{self.unit_tag}-{self._basket_seq:02d}"
+ 
+     def _next_batch_id(self) -> str:
+         self._batch_seq += 1
+-        return f"RPT BT-{self.unit_tag}-{self._batch_seq:02d}"
++        return f"BATCH-{self.unit_tag}-{self._batch_seq:02d}"
+ 
+     def _best_zone(self, bbox: list[float]) -> tuple[ManualZone | None, float]:
+         best_z, best_f = None, 0.0
+diff --git a/backend/tests/test_video_identity_regression.py b/backend/tests/test_video_identity_regression.py
+index 1cdbbf3..6a1bb3a 100644
+--- a/backend/tests/test_video_identity_regression.py
++++ b/backend/tests/test_video_identity_regression.py
+@@ -96,3 +96,13 @@ def test_empty_basket_alone_gets_no_id():
+                            loaded_only_ids=True)
+     _feed(t, 0, 10, [_box(LEFT, "empty_basket")])
+     assert len(t.finalize(10)["baskets"]) == 0
++
++
++# ===== ID FORMAT: official Batch/Basket IDs =====
++def test_batch_and_basket_id_format():
++    t = ManualVideoTracker(ZONE, 1000, 500, report_id="RPT VA-20261225-006")
++    _feed(t, 0, 3, [_box(LEFT), _box(RIGHT)])
++    rows = t.finalize(3)["tracking_rows"]
++    assert {r["Batch ID"] for r in rows} == {"BATCH-20261225-006-01"}
++    assert sorted(r["Basket ID"] for r in rows) == ["BASKET-20261225-006-01", "BASKET-20261225-006-02"]
++    assert all(r["Exit Time"] == "In Progress" for r in rows)
+diff --git a/frontend/src/pages/VideoAnalysis.jsx b/frontend/src/pages/VideoAnalysis.jsx
+index 940bb97..8208259 100644
+--- a/frontend/src/pages/VideoAnalysis.jsx
++++ b/frontend/src/pages/VideoAnalysis.jsx
+@@ -168,29 +168,6 @@ export default function VideoAnalysis() {
+   const reqIdRef = useRef('')
+   const objectUrlRef = useRef(null)
+   const detectionsBufferRef = useRef([])
+-  const processedRef = useRef(0)        // video time the AI has finished, in seconds
+-  const analyzingRef = useRef(false)
+-  const gateHeldRef = useRef(false)     // true while playback waits for the AI
+-
+-  // Playback never runs ahead of inference, so the video cannot end before the AI does.
+-  const enforcePlaybackGate = useCallback(() => {
+-    const v = videoRef.current
+-    if (!v) return
+-    const limit = processedRef.current
+-    if (analyzingRef.current) {
+-      if (v.currentTime > limit + 0.5) v.currentTime = limit
+-      if (!v.paused && v.currentTime >= limit) {
+-        gateHeldRef.current = true
+-        v.pause()
+-        return
+-      }
+-    }
+-    // Resume with 1 s in hand to avoid rapid stop/start, or at once when analysis ends.
+-    if (gateHeldRef.current && (!analyzingRef.current || limit - v.currentTime >= 1)) {
+-      gateHeldRef.current = false
+-      Promise.resolve(v.play()).catch(() => {})
+-    }
+-  }, [])
+ 
+   const stopStreams = useCallback(() => {
+     if (reconnectTimerRef.current) {
+@@ -335,22 +312,14 @@ export default function VideoAnalysis() {
+     let rafId = 0
+     const tick = () => {
+       if (videoRef.current) {
+-        enforcePlaybackGate()
+         drawOverlayForTime(videoRef.current.currentTime)
+       }
+       rafId = requestAnimationFrame(tick)
+     }
+     rafId = requestAnimationFrame(tick)
+     return () => cancelAnimationFrame(rafId)
+-  }, [isPlaying, drawOverlayForTime, enforcePlaybackGate])
++  }, [isPlaying, drawOverlayForTime])
+ 
+-  useEffect(() => {
+-    analyzingRef.current = analyzing
+-    if (analyzing) {
+-      processedRef.current = Math.max(processedRef.current, stageProgress?.processed_duration_s || 0)
+-    }
+-    enforcePlaybackGate()
+-  }, [analyzing, stageProgress, enforcePlaybackGate])
+ 
+   const handleSelectFile = (files) => {
+     setMsg(null)
+@@ -493,9 +462,6 @@ export default function VideoAnalysis() {
+     reqIdRef.current = requestId
+     startLiveListeners(requestId)
+ 
+-    processedRef.current = 0
+-    analyzingRef.current = true
+-    gateHeldRef.current = false
+     if (videoRef.current && !playbackError) {
+       videoRef.current.currentTime = 0
+       Promise.resolve(videoRef.current.play()).catch(() => {})
+@@ -544,6 +510,9 @@ export default function VideoAnalysis() {
+             frames_inferred: parsed.ai_details?.frames_inferred,
+             frames_skipped: parsed.ai_details?.frames_skipped,
+             frames_failed: parsed.ai_details?.frames_without_inference,
++            basket_detections: parsed.detection_summary?.total_detections,
++            confirmed_entries: parsed.movement_events?.filter((e) => e.type === 'zone_entry').length,
++            confirmed_exits: parsed.movement_events?.filter((e) => e.type === 'zone_exit').length,
+           })
+           setReport(parsed)
+           setReportOpen(false)
+@@ -798,6 +767,11 @@ export default function VideoAnalysis() {
+                         Decoded: {stageProgress.frames_decoded} · YOLO: {stageProgress.frames_inferred} · Skipped: {stageProgress.frames_skipped} · Failed: {stageProgress.frames_failed}
+                       </span>
+                     )}
++                    {stageProgress.confirmed_entries != null && (
++                      <span>
++                        Detections: {stageProgress.basket_detections} · Entries: {stageProgress.confirmed_entries} · Exits: {stageProgress.confirmed_exits}
++                      </span>
++                    )}
+                     {stageProgress.effective_inference_fps != null && (
+                       <span>Speed: {Math.round(stageProgress.effective_inference_fps)} inf FPS</span>
+                     )}
+@@ -893,6 +867,13 @@ export default function VideoAnalysis() {
+                 {videoDims.width > 0 ? `${videoDims.width}×${videoDims.height} · ` : ''}
+                 {analyzing ? 'Analysis running — live detections streaming' : (report ? 'Analysis complete — detections synchronized for replay' : 'Draw tank zones over the video, then start analysis')}
+               </p>
++              <p data-testid="playback-and-ai-status">
++                Video: {duration > 0 ? Math.round((currentTime / duration) * 100) : 0}% ·{' '}
++                {isPlaying ? 'Playing' : (duration > 0 && currentTime >= duration - 0.1 ? 'Completed' : 'Paused')}
++                {analyzing && currentTime > (stageProgress?.processed_duration_s || 0) + 0.5
++                  ? ` · AI is ${Math.round(currentTime - (stageProgress?.processed_duration_s || 0))}s behind the video (boxes appear on replay)`
++                  : ''}
++              </p>
+             </div>
+           </div>
+ 

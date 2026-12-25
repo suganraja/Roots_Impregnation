@@ -1,0 +1,576 @@
+diff --git a/backend/app/api/memory_video.py b/backend/app/api/memory_video.py
+index 55770b9..b423e4c 100644
+--- a/backend/app/api/memory_video.py
++++ b/backend/app/api/memory_video.py
+@@ -20,10 +20,11 @@ from python_multipart.multipart import MultipartParser, parse_options_header
+ from sqlalchemy import select
+ 
+ from .auth import require_roles
+-from ..core.time_utils import IST, aware_utc_now, format_datetime, ist_iso, to_ist, utc_now
++from ..core.time_utils import IST, aware_utc_now, format_datetime, ist_iso, to_ist
+ from ..database.models import AnalysisSessionRecord
+ from ..database.session import session_scope
+ from ..reports.letterhead import build_rcpl_letterhead_flowables, draw_rcpl_footer
++from ..services.video_records import allocate_id, close_unfinished, save_report
+ from ..services.video_zone_tracking import TEN_COLUMNS, format_video_duration, format_video_ts
+ from ..services.memory_video_analysis import (
+     MAX_MEMORY_VIDEO_BYTES,
+@@ -50,6 +51,7 @@ router = APIRouter(
+ )
+ 
+ _REPORT_SEQ_LOCK = threading.Lock()
++_ISSUED_REPORT_IDS: set[str] = set()   # running analyses that have not saved anything yet
+ _MULTIPART_OVERHEAD_BYTES = 4 * 1024 * 1024
+ 
+ 
+@@ -61,13 +63,15 @@ def _allocate_va_report_id() -> str:
+             select(AnalysisSessionRecord.id).where(AnalysisSessionRecord.id.like(f"{prefix}%"))
+         ))
+         nums = []
+-        for rid in existing:
++        for rid in [*existing, *(r for r in _ISSUED_REPORT_IDS if r.startswith(prefix))]:
+             try:
+                 nums.append(int(rid.rsplit("-", 1)[1]))
+             except (IndexError, ValueError):
+                 pass
+         nxt = (max(nums) if nums else 0) + 1
+-        return f"{prefix}{nxt:03d}"
++        report_id = f"{prefix}{nxt:03d}"
++        _ISSUED_REPORT_IDS.add(report_id)
++        return report_id
+ 
+ 
+ async def _parse_multipart_in_memory(
+@@ -201,6 +205,7 @@ async def analyze_memory_video(
+     cancel_ev = register_cancel_token(req_id) if req_id else None
+     buf = bytearray()
+     disconnected = False
++    report_id = ""
+     upload_t0 = time.monotonic()
+ 
+     try:
+@@ -235,25 +240,11 @@ async def analyze_memory_video(
+             filename=orig_filename,
+             manual_zones=manual_zones,
+             session_id=video_session_id,
++            id_allocator=allocate_id,
++            on_records=save_report,
+         )
+ 
+-        now = utc_now()
+-        with session_scope() as db:
+-            db.add(AnalysisSessionRecord(
+-                id=report_id,
+-                kind="memory_video",
+-                camera_id=camera_id,
+-                upload_id=None,
+-                source_label=report_id,
+-                status=report["status"],
+-                progress=report["ai_details"]["percent_processed"],
+-                frames_analysed=report["ai_details"]["frames_analyzed"],
+-                total_frames=report["ai_details"].get("total_frames_estimated") or (report["ai_details"]["frames_analyzed"] + report["ai_details"]["frames_skipped"]),
+-                video_pos_s=report["ai_details"]["last_processed_timestamp_s"],
+-                started_at=now,
+-                ended_at=now,
+-                summary=report,
+-            ))
++        save_report(report)
+         if req_id:
+             pct_done = report["ai_details"]["percent_processed"]
+             update_progress(
+@@ -272,6 +263,8 @@ async def analyze_memory_video(
+             publish_stream_event(req_id, {"type": "error", "detail": str(exc), "status_code": exc.status_code})
+         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+     finally:
++        if report_id:
++            close_unfinished(report_id)   # no effect once the final report is saved
+         buf.clear()
+         if req_id:
+             clear_cancel_token(req_id)
+@@ -628,9 +621,9 @@ def export_video_report_xlsx(report_id: str):
+     ])
+     if rep.get("batches"):
+         b_ws = wb.create_sheet("Batches")
+-        b_ws.append(["Batch ID", "Created Time", "First Zone", "Basket IDs"])
++        b_ws.append(["Batch ID", "Created Time", "First Zone", "Basket IDs", "Occupancy"])
+         for b in rep["batches"]:
+-            b_ws.append([b.get("batch_id"), format_video_ts(b.get("created_at_s")), b.get("first_zone_id"), ", ".join(b.get("basket_ids") or [])])
++            b_ws.append([b.get("batch_id"), format_video_ts(b.get("created_at_s")), b.get("first_zone_id"), ", ".join(b.get("basket_ids") or []), f"{len(b.get('basket_ids') or [])}/2"])
+     out = BytesIO()
+     wb.save(out)
+     return Response(
+@@ -673,6 +666,7 @@ def export_video_report_pdf(report_id: str):
+         ["AI Device / Inference FPS", f"{ai.get('device', 'cpu')} · {ai.get('effective_inference_fps', 0)} FPS ({ai.get('real_time_factor', 0)}x real-time)"],
+         ["Upload / Processing Time", f"{format_video_duration(ai.get('upload_duration_s') or 0)} / {format_video_duration(ai.get('processing_duration_s') or 0)}"],
+         ["Review Flags", ", ".join(rep.get("review_flags") or []) or "None"],
++        ["Batch Occupancy", ", ".join(f"{b.get('batch_id')}: {len(b.get('basket_ids') or [])}/2" for b in rep.get("batches") or []) or "None"],
+     ]
+     tbl = Table(info, colWidths=[50 * mm, 130 * mm])
+     tbl.setStyle(TableStyle([
+diff --git a/backend/app/services/memory_video_analysis.py b/backend/app/services/memory_video_analysis.py
+index c71e96e..ff95e4d 100644
+--- a/backend/app/services/memory_video_analysis.py
++++ b/backend/app/services/memory_video_analysis.py
+@@ -254,6 +254,8 @@ def analyze_video_bytes(
+     batch_size: int | None = None,
+     manual_zones: list[dict] | None = None,
+     session_id: str | None = None,
++    id_allocator: Callable | None = None,
++    on_records: Callable[[dict], None] | None = None,
+ ) -> dict:
+     """Decode and analyze video bytes strictly in memory via PyAV + MemoryViewStream."""
+     if not raw_bytes:
+@@ -393,6 +395,7 @@ def analyze_video_bytes(
+                 entry_min_confidence=ENTRY_MIN_CONFIDENCE,
+                 loaded_only_ids=True,
+                 max_observation_gap_s=MAX_OBSERVATION_GAP,
++                id_allocator=id_allocator,
+             )
+ 
+         frames_decoded = 0
+@@ -410,6 +413,45 @@ def analyze_video_bytes(
+         zone_movements: list[dict] = []
+         decode_s = 0.0
+         inference_s = 0.0
++        saved_report_id: str | None = None
++        saved_events = 0
++        saved_at = 0.0
++
++        def _save_records(current_ts: float) -> None:
++            """Persist as soon as a Tank 1 entry exists, then on every movement and every 5 s."""
++            nonlocal saved_report_id, saved_events, saved_at
++            if on_records is None or manual_tracker is None or not manual_tracker.identity_registry:
++                return
++            events = len(manual_tracker.movement_events)
++            if events == saved_events and time.monotonic() - saved_at < 5.0:
++                return
++            on_records({
++                **manual_tracker.finalize(current_ts, partial=True),
++                "report_available": True,
++                "report_id": report_id,
++                "video_session_id": session_id,
++                "generated_at": ist_iso(aware_utc_now()),
++                "status": "RUNNING",
++                "camera_id": effective_camera_id,
++                "video_metadata": {
++                    "filename": os.path.basename((filename or "").strip()) or None,
++                    "duration_s": round(duration_s, 2), "width": width, "height": height,
++                    "fps": round(fps, 2), "codec": codec_name,
++                },
++                "detection_summary": {
++                    "total_detections": loaded_count + empty_count,
++                    "loaded_basket_count": loaded_count, "empty_basket_count": empty_count,
++                },
++                "ai_details": {
++                    "device": runtime_device, "frames_analyzed": frames_analyzed,
++                    "frames_decoded": frames_decoded, "frames_skipped": frames_skipped,
++                    "total_frames_estimated": est_total_frames, "sampling_interval_frames": sample_step,
++                    "last_processed_timestamp_s": round(current_ts, 2),
++                    "percent_processed": min(99, int(round(current_ts / duration_s * 100))) if duration_s > 0 else 0,
++                },
++                "review_flags": ["ANALYSIS_STILL_RUNNING"],
++            })
++            saved_report_id, saved_events, saved_at = report_id, events, time.monotonic()
+ 
+         def _close_stale_zones(current_ts: float, seen_zones: set[str]) -> None:
+             for zid in list(active_zone_visits.keys()):
+@@ -554,6 +596,7 @@ def analyze_video_bytes(
+             inference_s += time.monotonic() - ti0
+             frames_analyzed += len(batch_frames)
+             last_ts = batch_meta[-1][0] if batch_meta else 0.0
++            _save_records(last_ts)
+             elapsed = time.monotonic() - started
+             inf_fps = round(frames_analyzed / max(inference_s, 1e-6), 2)
+             pct = min(99, int(round((last_ts / duration_s) * 100))) if duration_s > 0 else 50
+@@ -565,6 +608,7 @@ def analyze_video_bytes(
+                 "video_duration_s": round(duration_s, 2),
+                 "processed_duration_s": round(last_ts, 2),
+                 "processed_frames": frames_analyzed,
++                "saved_report_id": saved_report_id,
+                 "frames_decoded": frames_decoded,
+                 "frames_inferred": frames_inferred,
+                 "frames_skipped": frames_skipped,
+diff --git a/backend/app/services/video_records.py b/backend/app/services/video_records.py
+new file mode 100644
+index 0000000..11b0429
+--- /dev/null
++++ b/backend/app/services/video_records.py
+@@ -0,0 +1,72 @@
++"""Recorded-video production records: daily BATCH/BASKET counters and incremental saving.
++
++Everything lives in `AnalysisSessionRecord` rows of kind `memory_video`. Global LIVE tables are
++neither read nor written, so recorded video has its own counters.
++"""
++from __future__ import annotations
++
++import threading
++from datetime import date
++
++from sqlalchemy import select
++
++from ..batch_manager.global_live_ids import daily_identifier, next_daily_number
++from ..core.time_utils import utc_now
++from ..database.models import AnalysisSessionRecord
++from ..database.session import session_scope
++
++_LOCK = threading.Lock()
++_ISSUED: dict[tuple[str, date], int] = {}   # IDs handed out but maybe not saved yet
++_WIDTH = {"BATCH": 3, "BASKET": 4}
++_KEYS = {"BATCH": ("batches", "batch_id"), "BASKET": ("baskets", "basket_id")}
++
++
++def allocate_id(prefix: str, when: date) -> str:
++    """Next unused BATCH-YYYYMMDD-NNN or BASKET-YYYYMMDD-NNNN (independent counters)."""
++    group, key = _KEYS[prefix]
++    with _LOCK:
++        with session_scope() as db:
++            saved = [
++                item.get(key)
++                for summary in db.scalars(
++                    select(AnalysisSessionRecord.summary).where(AnalysisSessionRecord.kind == "memory_video")
++                )
++                for item in (summary or {}).get(group) or []
++            ]
++        number = max(next_daily_number(prefix, when, saved), _ISSUED.get((prefix, when), 0) + 1)
++        _ISSUED[(prefix, when)] = number
++        return daily_identifier(prefix, when, number, _WIDTH[prefix])
++
++
++def save_report(report: dict) -> None:
++    """Insert the report record, or update it if this run already saved it."""
++    ai = report.get("ai_details") or {}
++    now = utc_now()
++    with session_scope() as db:
++        rec = db.get(AnalysisSessionRecord, report["report_id"])
++        if rec is None:
++            rec = AnalysisSessionRecord(
++                id=report["report_id"], kind="memory_video", upload_id=None,
++                source_label=report["report_id"], started_at=now,
++            )
++            db.add(rec)
++        rec.camera_id = report.get("camera_id")
++        rec.status = report["status"]
++        rec.progress = ai.get("percent_processed") or 0
++        rec.frames_analysed = ai.get("frames_analyzed") or 0
++        rec.total_frames = ai.get("total_frames_estimated") or (
++            (ai.get("frames_analyzed") or 0) + (ai.get("frames_skipped") or 0)
++        )
++        rec.video_pos_s = ai.get("last_processed_timestamp_s") or 0
++        rec.ended_at = None if report["status"] == "RUNNING" else now
++        rec.summary = report
++
++
++def close_unfinished(report_id: str) -> None:
++    """An analysis that failed after saving records must not stay RUNNING."""
++    with session_scope() as db:
++        rec = db.get(AnalysisSessionRecord, report_id)
++        if rec is not None and rec.status == "RUNNING":
++            rec.status = "PARTIAL"
++            rec.ended_at = utc_now()
++            rec.summary = {**rec.summary, "status": "PARTIAL"}
+diff --git a/backend/app/services/video_zone_tracking.py b/backend/app/services/video_zone_tracking.py
+index 8b788f0..464065e 100644
+--- a/backend/app/services/video_zone_tracking.py
++++ b/backend/app/services/video_zone_tracking.py
+@@ -10,13 +10,16 @@ from __future__ import annotations
+ 
+ from dataclasses import dataclass, field
+ import math
+-from typing import Any
++import re
++from datetime import date
++from typing import Any, Callable
+ 
+ import cv2
+ import numpy as np
+ 
++from ..batch_manager.global_live_ids import daily_identifier
+ from ..database.session import session_scope
+-from ..zones.store import ZONE_DEFINITIONS
++from ..zones.store import CAMERA_ZONE_MAP, ZONE_DEFINITIONS
+ from .process_rules import get_duration_limits, limit_state, pending_water_stages, route_done
+ 
+ ZONE_PALETTE = [
+@@ -29,6 +32,11 @@ DUPLICATE_BOX_IOU = 0.75   # two boxes overlapping this much are one physical ba
+ REATTACH_IOU = 0.30        # a lost basket must reappear over its last position
+ Z1_CAPACITY = int(ZONE_DEFINITIONS["Z1"]["capacity"])  # same value Live uses
+ 
++
++def camera_for_zone(zone_id: str) -> str:
++    """Camera that owns the zone in the plant mapping (Z1/Z2 = CAM-01, ...)."""
++    return next((cam for cam, zones in CAMERA_ZONE_MAP.items() if zone_id in zones), "MANUAL VIDEO")
++
+ TEN_COLUMNS = [
+     "Batch ID",
+     "Basket ID",
+@@ -226,6 +234,7 @@ class ManualVideoTracker:
+         entry_min_confidence: float = 0.0,
+         loaded_only_ids: bool = False,
+         max_observation_gap_s: float | None = None,
++        id_allocator: Callable[[str, date], str] | None = None,
+     ):
+         self.zones = sorted(
+             [ManualZone.from_dict(z, i) for i, z in enumerate(zones_raw) if len(z.get("polygon") or z.get("points") or []) >= 3],
+@@ -236,7 +245,10 @@ class ManualVideoTracker:
+         self.width = max(1, int(width))
+         self.height = max(1, int(height))
+         self.report_id = report_id
+-        self.unit_tag = report_id.replace("RPT VA-", "").replace("RPT ", "")
++        day = re.search(r"\d{8}", report_id)
++        self.id_day = date(int(day[0][:4]), int(day[0][4:6]), int(day[0][6:])) if day else date.today()
++        # The service passes the persistent allocator; the local counters serve isolated use.
++        self.id_allocator = id_allocator
+         self.min_confirm_frames = max(1, int(min_confirm_frames))
+         self.min_exit_frames = max(1, int(min_exit_frames))
+         self.max_occlusion_s = max(0.5, float(max_occlusion_s))
+@@ -274,12 +286,16 @@ class ManualVideoTracker:
+         return f"CAND-{self._cand_seq:04d}"
+ 
+     def _next_basket_id(self) -> str:
++        if self.id_allocator:
++            return self.id_allocator("BASKET", self.id_day)
+         self._basket_seq += 1
+-        return f"BASKET-{self.unit_tag}-{self._basket_seq:02d}"
++        return daily_identifier("BASKET", self.id_day, self._basket_seq, 4)
+ 
+     def _next_batch_id(self) -> str:
++        if self.id_allocator:
++            return self.id_allocator("BATCH", self.id_day)
+         self._batch_seq += 1
+-        return f"BATCH-{self.unit_tag}-{self._batch_seq:02d}"
++        return daily_identifier("BATCH", self.id_day, self._batch_seq, 3)
+ 
+     def _best_zone(self, bbox: list[float]) -> tuple[ManualZone | None, float]:
+         best_z, best_f = None, 0.0
+@@ -688,7 +704,7 @@ class ManualVideoTracker:
+             rows.append({
+                 "Batch ID": v["batch_id"],
+                 "Basket ID": v["basket_id"],
+-                "Camera": "MANUAL VIDEO",
++                "Camera": camera_for_zone(v["zone_id"]),
+                 "Current Zone": f"{v['tank_name']} ({v['zone_id']})",
+                 "Entry Time": format_video_ts(v["entry_timestamp_s"]),
+                 "Exit Time": "In Progress" if is_open else format_video_ts(v["exit_timestamp_s"]),
+@@ -731,7 +747,7 @@ class ManualVideoTracker:
+             tracking_rows.append({
+                 "Batch ID": latest["batch_id"],
+                 "Basket ID": latest["basket_id"],
+-                "Camera": "MANUAL VIDEO",
++                "Camera": camera_for_zone(latest["zone_id"]),
+                 "Current Zone": f"{latest['tank_name']} ({latest['zone_id']})",
+                 "Entry Time": format_video_ts(latest["entry_timestamp_s"]),
+                 "Exit Time": "In Progress" if is_open_last else format_video_ts(latest["exit_timestamp_s"]),
+diff --git a/backend/tests/test_video_identity_regression.py b/backend/tests/test_video_identity_regression.py
+index 6a1bb3a..d700d6e 100644
+--- a/backend/tests/test_video_identity_regression.py
++++ b/backend/tests/test_video_identity_regression.py
+@@ -103,6 +103,6 @@ def test_batch_and_basket_id_format():
+     t = ManualVideoTracker(ZONE, 1000, 500, report_id="RPT VA-20261225-006")
+     _feed(t, 0, 3, [_box(LEFT), _box(RIGHT)])
+     rows = t.finalize(3)["tracking_rows"]
+-    assert {r["Batch ID"] for r in rows} == {"BATCH-20261225-006-01"}
+-    assert sorted(r["Basket ID"] for r in rows) == ["BASKET-20261225-006-01", "BASKET-20261225-006-02"]
++    assert {r["Batch ID"] for r in rows} == {"BATCH-20261225-001"}
++    assert sorted(r["Basket ID"] for r in rows) == ["BASKET-20261225-0001", "BASKET-20261225-0002"]
+     assert all(r["Exit Time"] == "In Progress" for r in rows)
+diff --git a/backend/tests/test_video_zone_tracking.py b/backend/tests/test_video_zone_tracking.py
+index 606333c..e09c46e 100644
+--- a/backend/tests/test_video_zone_tracking.py
++++ b/backend/tests/test_video_zone_tracking.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ 
+ from io import BytesIO
+ import json
++import re
+ 
+ import av
+ import numpy as np
+@@ -138,7 +139,7 @@ def test_two_baskets_one_batch_transitions_reentry_and_occlusion():
+     assert len(out["tracking_rows"]) == 2
+     assert out["tracking_rows"][0]["Current Zone"] == "Tank 3 (Z3)"
+     assert out["tracking_rows"][1]["Current Zone"] == "Tank 2 (Z2)"
+-    assert all(r["Camera"] == "MANUAL VIDEO" for r in out["tracking_rows"])
++    assert [r["Camera"] for r in out["tracking_rows"]] == ["CAM-02", "CAM-01"]
+     # Unknown basket in Z2 flagged for operator review without official ID
+     assert len(out["unregistered_review_events"]) >= 1
+     assert out["unregistered_review_events"][0]["zone_id"] == "Z2"
+@@ -197,7 +198,10 @@ def test_end_to_end_manual_zones_upload_and_exports(monkeypatch):
+     assert len(rep["batches"]) == 1
+     assert len(rep["baskets"]) == 2
+     assert len(rep["tracking_rows"]) == 2
+-    assert rep["tracking_rows"][0]["Camera"] == "MANUAL VIDEO"
++    assert rep["tracking_rows"][0]["Camera"] == "CAM-01"
++    assert re.fullmatch(r"BATCH-\d{8}-\d{3}", rep["batches"][0]["batch_id"])
++    ids = [b["basket_id"] for b in rep["baskets"]]
++    assert len(set(ids)) == 2 and all(re.fullmatch(r"BASKET-\d{8}-\d{4}", i) for i in ids)
+ 
+     rid = rep["report_id"]
+     rec_res = client.get(f"/api/video-analysis/reports/{rid}/records?page=1&page_size=10&sort=Basket+ID&direction=asc")
+@@ -223,7 +227,7 @@ def test_end_to_end_manual_zones_upload_and_exports(monkeypatch):
+     csv_res = client.get(f"/api/video-analysis/reports/{rid}.csv")
+     assert csv_res.status_code == 200
+     assert csv_res.text.splitlines()[0].startswith("Batch ID,Basket ID,Camera,Current Zone")
+-    assert "MANUAL VIDEO" in csv_res.text
++    assert "CAM-01" in csv_res.text
+     assert "Video Time,Event Type" not in csv_res.text
+ 
+     pdf_res = client.get(f"/api/video-analysis/reports/{rid}.pdf")
+@@ -498,3 +502,29 @@ def test_video_tracking_uses_shared_process_rules_limits_and_routing():
+     assert b["visited_zones"] == ["Z1", "Z6", "Z7"]
+     assert b["pending_stages"] == []
+     assert b["automatic_route_complete"] is True
++
++
++def test_records_are_saved_updated_and_counters_continue():
++    from datetime import date
++
++    from app.database.models import AnalysisSessionRecord
++    from app.database.session import init_db, session_scope
++    from app.services.video_records import allocate_id, close_unfinished, save_report
++
++    init_db()
++    day = date(2031, 1, 5)
++    batch, first, second = allocate_id("BATCH", day), allocate_id("BASKET", day), allocate_id("BASKET", day)
++    assert (batch, first, second) == ("BATCH-20310105-001", "BASKET-20310105-0001", "BASKET-20310105-0002")
++    report = {
++        "report_id": "RPT VA-20310105-001", "status": "RUNNING", "camera_id": "MANUAL_UPLOAD",
++        "batches": [{"batch_id": batch}], "baskets": [{"basket_id": first}], "ai_details": {},
++    }
++    save_report(report)
++    save_report({**report, "baskets": [{"basket_id": first}, {"basket_id": second}]})
++    close_unfinished(report["report_id"])
++    with session_scope() as db:
++        rec = db.get(AnalysisSessionRecord, report["report_id"])
++        assert rec.status == "PARTIAL" and len(rec.summary["baskets"]) == 2
++        db.delete(rec)
++    assert allocate_id("BATCH", day) == "BATCH-20310105-002"
++
+diff --git a/frontend/src/pages/VideoAnalysis.jsx b/frontend/src/pages/VideoAnalysis.jsx
+index 8208259..fe19245 100644
+--- a/frontend/src/pages/VideoAnalysis.jsx
++++ b/frontend/src/pages/VideoAnalysis.jsx
+@@ -84,6 +84,23 @@ export function noReportReason(report) {
+   return 'No report available: no loaded basket was confirmed in Tank 1 (2 s at 80% confidence or more). Check the Tank 1 polygon.'
+ }
+ 
++const MIN_PLAYBACK_RATE = 0.0625   // slowest rate browsers play smoothly
++
++// Speed that makes the video and the AI finish together. Only the speed changes: never pause or seek.
++export function syncPlaybackRate(videoTime, aiTime, duration, aiSpeed) {
++  if (!aiSpeed || !duration || videoTime >= aiTime) return MIN_PLAYBACK_RATE
++  const aiSecondsLeft = (duration - aiTime) / aiSpeed
++  if (aiSecondsLeft <= 0) return 1
++  const rate = ((duration - videoTime) / aiSecondsLeft) * 0.97
++  return Math.min(1, Math.max(MIN_PLAYBACK_RATE, rate))
++}
++
++export function batchOccupancy(rows) {
++  const counts = new Map()
++  for (const r of rows || []) counts.set(r['Batch ID'], (counts.get(r['Batch ID']) || 0) + 1)
++  return Array.from(counts, ([id, n]) => `${id}: ${n}/2`)
++}
++
+ const DEFAULT_TRACKING_FILTERS = {
+   batchId: '',
+   basketId: '',
+@@ -168,6 +185,8 @@ export default function VideoAnalysis() {
+   const reqIdRef = useRef('')
+   const objectUrlRef = useRef(null)
+   const detectionsBufferRef = useRef([])
++  const aiStartRef = useRef(null)   // first AI progress sample, used to measure AI speed
++  const [syncWithAi, setSyncWithAi] = useState(true)
+ 
+   const stopStreams = useCallback(() => {
+     if (reconnectTimerRef.current) {
+@@ -321,6 +340,24 @@ export default function VideoAnalysis() {
+   }, [isPlaying, drawOverlayForTime])
+ 
+ 
++  useEffect(() => {
++    const v = videoRef.current
++    if (!v) return
++    if (!analyzing || !syncWithAi) {
++      v.playbackRate = 1
++      return
++    }
++    const done = stageProgress?.processed_duration_s || 0
++    let aiSpeed = null
++    if (done > 0) {
++      const now = Date.now()
++      if (!aiStartRef.current) aiStartRef.current = { at: now, done }
++      const seconds = (now - aiStartRef.current.at) / 1000
++      if (seconds >= 2) aiSpeed = (done - aiStartRef.current.done) / seconds
++    }
++    v.playbackRate = syncPlaybackRate(v.currentTime, done, v.duration || 0, aiSpeed)
++  }, [analyzing, syncWithAi, stageProgress])
++
+   const handleSelectFile = (files) => {
+     setMsg(null)
+     const file = files && files[0]
+@@ -453,6 +490,8 @@ export default function VideoAnalysis() {
+     setAnalyzing(true)
+     setUploadPct(0)
+     detectionsBufferRef.current = []
++    setReportOpen(false)
++    aiStartRef.current = null
+     setLiveTrackingRows([])
+     setLiveUnregisteredEvents([])
+     clearCanvas()
+@@ -515,7 +554,6 @@ export default function VideoAnalysis() {
+             confirmed_exits: parsed.movement_events?.filter((e) => e.type === 'zone_exit').length,
+           })
+           setReport(parsed)
+-          setReportOpen(false)
+           setMsg({
+             kind: 'ok',
+             text: isPartial
+@@ -867,6 +905,10 @@ export default function VideoAnalysis() {
+                 {videoDims.width > 0 ? `${videoDims.width}×${videoDims.height} · ` : ''}
+                 {analyzing ? 'Analysis running — live detections streaming' : (report ? 'Analysis complete — detections synchronized for replay' : 'Draw tank zones over the video, then start analysis')}
+               </p>
++              <label className="text-xs text-slate-600 flex items-center gap-2">
++                <input type="checkbox" checked={syncWithAi} onChange={(e) => setSyncWithAi(e.target.checked)} />
++                Match video speed to AI, so both finish together (slower playback, no pauses)
++              </label>
+               <p data-testid="playback-and-ai-status">
+                 Video: {duration > 0 ? Math.round((currentTime / duration) * 100) : 0}% ·{' '}
+                 {isPlaying ? 'Playing' : (duration > 0 && currentTime >= duration - 0.1 ? 'Completed' : 'Paused')}
+@@ -973,13 +1015,13 @@ export default function VideoAnalysis() {
+             <h2>Batch & Basket Tank Tracking</h2>
+             <p>Permanent Batch & Basket IDs are created in Tank 1 only and carried across all subsequent tanks. Click Batch ID or Basket ID for movement history.</p>
+           </div>
+-          {!analyzing && report?.tracking_rows?.length > 0 && (
++          {(analyzing ? Boolean(stageProgress?.saved_report_id) : report?.tracking_rows?.length > 0) && (
+             <div className="flex flex-wrap items-center gap-2">
+               <button
+                 type="button"
+                 className="btn btn-primary"
+                 data-testid="open-report-button"
+-                onClick={() => setReportOpen(true)}
++                onClick={() => (analyzing ? openReport(stageProgress.saved_report_id) : setReportOpen(true))}
+               >
+                 Report
+               </button>
+@@ -993,6 +1035,12 @@ export default function VideoAnalysis() {
+           </div>
+         )}
+ 
++        {batchOccupancy(analyzing ? liveTrackingRows : report?.tracking_rows).length > 0 && (
++          <div className="text-xs font-semibold text-slate-700" data-testid="batch-occupancy">
++            Batch occupancy · {batchOccupancy(analyzing ? liveTrackingRows : report?.tracking_rows).join(' · ')}
++          </div>
++        )}
++
+         {!analyzing && report && (
+           <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3" data-testid="analysis-status-summary">
+             <span className="font-semibold text-slate-900">
+@@ -1349,6 +1397,9 @@ export default function VideoAnalysis() {
+             </div>
+ 
+             <div className="overflow-x-auto">
++              <div className="text-xs font-semibold text-slate-700 pb-1">
++                Batch occupancy · {batchOccupancy(report.tracking_rows).join(' · ')}
++              </div>
+               <table className="w-full text-xs border-collapse" data-testid="report-tracking-table">
+                 <thead>
+                   <tr className="border-b border-orange-200 bg-orange-50 text-left text-orange-950">

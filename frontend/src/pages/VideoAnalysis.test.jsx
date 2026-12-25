@@ -2,10 +2,12 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import VideoAnalysis, {
+  batchOccupancy,
   filterAndSortTrackingRows,
   findSynchronizedDetections,
   formatAnalyzeError,
   formatReportsLoadError,
+  noReportReason,
 } from './VideoAnalysis.jsx'
 import VideoZoneEditor from '../components/VideoZoneEditor.jsx'
 import VideoTrackingReportModal from '../components/VideoTrackingReportModal.jsx'
@@ -169,5 +171,8 @@ describe('VideoAnalysis memory-only UI', () => {
 
     const sortedDesc = filterAndSortTrackingRows(rows, { visitStatus: 'all', sort: 'Basket ID', direction: 'desc' })
     expect(sortedDesc.map((r) => r['Basket ID'])).toEqual(['RPT BS-001-02', 'RPT BS-001-01'])
+
+    expect(batchOccupancy([{ 'Batch ID': 'BATCH-20261225-001' }])).toEqual(['BATCH-20261225-001: 1/2'])
+    expect(noReportReason(null)).toBe('No report available')
   })
 })

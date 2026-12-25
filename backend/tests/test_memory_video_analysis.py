@@ -9,7 +9,6 @@ import threading
 
 import av
 import numpy as np
-from openpyxl import load_workbook
 import pytest
 
 from conftest import login_client, make_user
@@ -186,25 +185,12 @@ def test_memory_video_upload_analyze_report_progress_and_exports(admin_client):
     assert list_res.status_code == 200
     assert any(item["report_id"] == report_id for item in list_res.json()["items"])
 
-    detail_res = admin_client.get(f"/api/video-analysis/reports/{report_id}")
-    assert detail_res.status_code == 200
-    assert detail_res.json()["report_id"] == report_id
-
-    csv_res = admin_client.get(f"/api/video-analysis/reports/{report_id}.csv")
-    assert csv_res.status_code == 200
-    assert "Effective Inference FPS" in csv_res.text
-    assert report_id in csv_res.text
-
-    xlsx_res = admin_client.get(f"/api/video-analysis/reports/{report_id}.xlsx")
-    assert xlsx_res.status_code == 200
-    wb = load_workbook(BytesIO(xlsx_res.content))
-    assert wb.sheetnames[0] == "Batch Basket Tracking"
-    assert "Report Summary" in wb.sheetnames
-    assert "Timeline" not in wb.sheetnames
-
-    pdf_res = admin_client.get(f"/api/video-analysis/reports/{report_id}.pdf")
-    assert pdf_res.status_code == 200
-    assert pdf_res.content.startswith(b"%PDF-")
+    # No zones drawn, so no Batch/Basket record exists: no report may be opened or exported.
+    assert report["report_available"] is False
+    for suffix in ("", "/records", ".csv", ".xlsx", ".pdf"):
+        blocked = admin_client.get(f"/api/video-analysis/reports/{report_id}{suffix}")
+        assert blocked.status_code == 404, suffix
+        assert "No report available" in blocked.json()["detail"]
 
 
 def test_memory_video_rejects_invalid_empty_and_unsupported(admin_client):

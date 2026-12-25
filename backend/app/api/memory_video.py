@@ -20,10 +20,11 @@ from python_multipart.multipart import MultipartParser, parse_options_header
 from sqlalchemy import select
 
 from .auth import require_roles
-from ..core.time_utils import IST, aware_utc_now, format_datetime, ist_iso, to_ist, utc_now
+from ..core.time_utils import IST, aware_utc_now, format_datetime, ist_iso, to_ist
 from ..database.models import AnalysisSessionRecord
 from ..database.session import session_scope
 from ..reports.letterhead import build_rcpl_letterhead_flowables, draw_rcpl_footer
+from ..services.video_records import allocate_id, close_unfinished, save_report
 from ..services.video_zone_tracking import TEN_COLUMNS, format_video_duration, format_video_ts
 from ..services.memory_video_analysis import (
     MAX_MEMORY_VIDEO_BYTES,
@@ -50,6 +51,7 @@ router = APIRouter(
 )
 
 _REPORT_SEQ_LOCK = threading.Lock()
+_ISSUED_REPORT_IDS: set[str] = set()   # running analyses that have not saved anything yet
 _MULTIPART_OVERHEAD_BYTES = 4 * 1024 * 1024
 
 
@@ -61,13 +63,15 @@ def _allocate_va_report_id() -> str:
             select(AnalysisSessionRecord.id).where(AnalysisSessionRecord.id.like(f"{prefix}%"))
         ))
         nums = []
-        for rid in existing:
+        for rid in [*existing, *(r for r in _ISSUED_REPORT_IDS if r.startswith(prefix))]:
             try:
                 nums.append(int(rid.rsplit("-", 1)[1]))
             except (IndexError, ValueError):
                 pass
         nxt = (max(nums) if nums else 0) + 1
-        return f"{prefix}{nxt:03d}"
+        report_id = f"{prefix}{nxt:03d}"
+        _ISSUED_REPORT_IDS.add(report_id)
+        return report_id
 
 
 async def _parse_multipart_in_memory(
@@ -201,6 +205,7 @@ async def analyze_memory_video(
     cancel_ev = register_cancel_token(req_id) if req_id else None
     buf = bytearray()
     disconnected = False
+    report_id = ""
     upload_t0 = time.monotonic()
 
     try:
@@ -235,25 +240,11 @@ async def analyze_memory_video(
             filename=orig_filename,
             manual_zones=manual_zones,
             session_id=video_session_id,
+            id_allocator=allocate_id,
+            on_records=save_report,
         )
 
-        now = utc_now()
-        with session_scope() as db:
-            db.add(AnalysisSessionRecord(
-                id=report_id,
-                kind="memory_video",
-                camera_id=camera_id,
-                upload_id=None,
-                source_label=report_id,
-                status=report["status"],
-                progress=report["ai_details"]["percent_processed"],
-                frames_analysed=report["ai_details"]["frames_analyzed"],
-                total_frames=report["ai_details"].get("total_frames_estimated") or (report["ai_details"]["frames_analyzed"] + report["ai_details"]["frames_skipped"]),
-                video_pos_s=report["ai_details"]["last_processed_timestamp_s"],
-                started_at=now,
-                ended_at=now,
-                summary=report,
-            ))
+        save_report(report)
         if req_id:
             pct_done = report["ai_details"]["percent_processed"]
             update_progress(
@@ -272,6 +263,8 @@ async def analyze_memory_video(
             publish_stream_event(req_id, {"type": "error", "detail": str(exc), "status_code": exc.status_code})
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     finally:
+        if report_id:
+            close_unfinished(report_id)   # no effect once the final report is saved
         buf.clear()
         if req_id:
             clear_cancel_token(req_id)
@@ -367,6 +360,7 @@ def list_video_reports(
             "status": r.status,
             "duration_s": (rep.get("video_metadata") or {}).get("duration_s"),
             "total_detections": (rep.get("detection_summary") or {}).get("total_detections", 0),
+            "report_available": bool(rep.get("tracking_rows")),
         })
     total = len(items)
     pages = max(1, (total + page_size - 1) // page_size)
@@ -428,6 +422,11 @@ def _load_report(report_id: str) -> dict:
         )
         if rec is None or not rec.summary:
             raise HTTPException(status_code=404, detail="Video analysis report not found")
+        if not rec.summary.get("tracking_rows"):
+            raise HTTPException(
+                status_code=404,
+                detail="No report available: this analysis confirmed no Tank 1 Batch/Basket entry.",
+            )
         return dict(rec.summary)
 
 
@@ -622,9 +621,9 @@ def export_video_report_xlsx(report_id: str):
     ])
     if rep.get("batches"):
         b_ws = wb.create_sheet("Batches")
-        b_ws.append(["Batch ID", "Created Time", "First Zone", "Basket IDs"])
+        b_ws.append(["Batch ID", "Created Time", "First Zone", "Basket IDs", "Occupancy"])
         for b in rep["batches"]:
-            b_ws.append([b.get("batch_id"), format_video_ts(b.get("created_at_s")), b.get("first_zone_id"), ", ".join(b.get("basket_ids") or [])])
+            b_ws.append([b.get("batch_id"), format_video_ts(b.get("created_at_s")), b.get("first_zone_id"), ", ".join(b.get("basket_ids") or []), f"{len(b.get('basket_ids') or [])}/2"])
     out = BytesIO()
     wb.save(out)
     return Response(
@@ -667,6 +666,7 @@ def export_video_report_pdf(report_id: str):
         ["AI Device / Inference FPS", f"{ai.get('device', 'cpu')} · {ai.get('effective_inference_fps', 0)} FPS ({ai.get('real_time_factor', 0)}x real-time)"],
         ["Upload / Processing Time", f"{format_video_duration(ai.get('upload_duration_s') or 0)} / {format_video_duration(ai.get('processing_duration_s') or 0)}"],
         ["Review Flags", ", ".join(rep.get("review_flags") or []) or "None"],
+        ["Batch Occupancy", ", ".join(f"{b.get('batch_id')}: {len(b.get('basket_ids') or [])}/2" for b in rep.get("batches") or []) or "None"],
     ]
     tbl = Table(info, colWidths=[50 * mm, 130 * mm])
     tbl.setStyle(TableStyle([

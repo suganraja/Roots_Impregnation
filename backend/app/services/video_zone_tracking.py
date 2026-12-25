@@ -10,13 +10,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import Any
+import re
+from datetime import date
+from typing import Any, Callable
 
 import cv2
 import numpy as np
 
+from ..batch_manager.global_live_ids import daily_identifier
 from ..database.session import session_scope
-from ..zones.store import ZONE_DEFINITIONS
+from ..zones.store import CAMERA_ZONE_MAP, ZONE_DEFINITIONS
 from .process_rules import get_duration_limits, limit_state, pending_water_stages, route_done
 
 ZONE_PALETTE = [
@@ -28,6 +31,11 @@ ZONE_PALETTE = [
 DUPLICATE_BOX_IOU = 0.75   # two boxes overlapping this much are one physical basket
 REATTACH_IOU = 0.30        # a lost basket must reappear over its last position
 Z1_CAPACITY = int(ZONE_DEFINITIONS["Z1"]["capacity"])  # same value Live uses
+
+
+def camera_for_zone(zone_id: str) -> str:
+    """Camera that owns the zone in the plant mapping (Z1/Z2 = CAM-01, ...)."""
+    return next((cam for cam, zones in CAMERA_ZONE_MAP.items() if zone_id in zones), "MANUAL VIDEO")
 
 TEN_COLUMNS = [
     "Batch ID",
@@ -226,6 +234,7 @@ class ManualVideoTracker:
         entry_min_confidence: float = 0.0,
         loaded_only_ids: bool = False,
         max_observation_gap_s: float | None = None,
+        id_allocator: Callable[[str, date], str] | None = None,
     ):
         self.zones = sorted(
             [ManualZone.from_dict(z, i) for i, z in enumerate(zones_raw) if len(z.get("polygon") or z.get("points") or []) >= 3],
@@ -236,7 +245,10 @@ class ManualVideoTracker:
         self.width = max(1, int(width))
         self.height = max(1, int(height))
         self.report_id = report_id
-        self.unit_tag = report_id.replace("RPT VA-", "").replace("RPT ", "")
+        day = re.search(r"\d{8}", report_id)
+        self.id_day = date(int(day[0][:4]), int(day[0][4:6]), int(day[0][6:])) if day else date.today()
+        # The service passes the persistent allocator; the local counters serve isolated use.
+        self.id_allocator = id_allocator
         self.min_confirm_frames = max(1, int(min_confirm_frames))
         self.min_exit_frames = max(1, int(min_exit_frames))
         self.max_occlusion_s = max(0.5, float(max_occlusion_s))
@@ -274,12 +286,16 @@ class ManualVideoTracker:
         return f"CAND-{self._cand_seq:04d}"
 
     def _next_basket_id(self) -> str:
+        if self.id_allocator:
+            return self.id_allocator("BASKET", self.id_day)
         self._basket_seq += 1
-        return f"RPT BS-{self.unit_tag}-{self._basket_seq:02d}"
+        return daily_identifier("BASKET", self.id_day, self._basket_seq, 4)
 
     def _next_batch_id(self) -> str:
+        if self.id_allocator:
+            return self.id_allocator("BATCH", self.id_day)
         self._batch_seq += 1
-        return f"RPT BT-{self.unit_tag}-{self._batch_seq:02d}"
+        return daily_identifier("BATCH", self.id_day, self._batch_seq, 3)
 
     def _best_zone(self, bbox: list[float]) -> tuple[ManualZone | None, float]:
         best_z, best_f = None, 0.0
@@ -612,7 +628,9 @@ class ManualVideoTracker:
                         }
                         self.movement_events.append(ev)
                         frame_events.append(ev)
-                else:
+                elif may_count or z.zone_id != tr.pending_zone_id:
+                    # As in Live, one frame classed empty_basket inside Z1 does not restart the
+                    # timer. A run longer than max_observation_gap_s still does (see `broken`).
                     tr.pending_zone_id = None
                     tr.pending_zone_hits = 0
             else:
@@ -686,7 +704,7 @@ class ManualVideoTracker:
             rows.append({
                 "Batch ID": v["batch_id"],
                 "Basket ID": v["basket_id"],
-                "Camera": "MANUAL VIDEO",
+                "Camera": camera_for_zone(v["zone_id"]),
                 "Current Zone": f"{v['tank_name']} ({v['zone_id']})",
                 "Entry Time": format_video_ts(v["entry_timestamp_s"]),
                 "Exit Time": "In Progress" if is_open else format_video_ts(v["exit_timestamp_s"]),
@@ -729,7 +747,7 @@ class ManualVideoTracker:
             tracking_rows.append({
                 "Batch ID": latest["batch_id"],
                 "Basket ID": latest["basket_id"],
-                "Camera": "MANUAL VIDEO",
+                "Camera": camera_for_zone(latest["zone_id"]),
                 "Current Zone": f"{latest['tank_name']} ({latest['zone_id']})",
                 "Entry Time": format_video_ts(latest["entry_timestamp_s"]),
                 "Exit Time": "In Progress" if is_open_last else format_video_ts(latest["exit_timestamp_s"]),

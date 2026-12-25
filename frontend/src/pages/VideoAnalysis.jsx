@@ -73,6 +73,34 @@ export function findSynchronizedDetections(buffer, currentTimeSec, toleranceSec 
   return bestDiff <= toleranceSec ? best : null
 }
 
+export function noReportReason(report) {
+  if (!report) return 'No report available'
+  if (report.unregistered_review_events?.length) {
+    return 'No report available: baskets were seen only in later tanks, never confirmed in Tank 1.'
+  }
+  if (!report.detection_summary?.loaded_basket_count) {
+    return 'No report available: no loaded basket was detected.'
+  }
+  return 'No report available: no loaded basket was confirmed in Tank 1 (2 s at 80% confidence or more). Check the Tank 1 polygon.'
+}
+
+const MIN_PLAYBACK_RATE = 0.0625   // slowest rate browsers play smoothly
+
+// Speed that makes the video and the AI finish together. Only the speed changes: never pause or seek.
+export function syncPlaybackRate(videoTime, aiTime, duration, aiSpeed) {
+  if (!aiSpeed || !duration || videoTime >= aiTime) return MIN_PLAYBACK_RATE
+  const aiSecondsLeft = (duration - aiTime) / aiSpeed
+  if (aiSecondsLeft <= 0) return 1
+  const rate = ((duration - videoTime) / aiSecondsLeft) * 0.97
+  return Math.min(1, Math.max(MIN_PLAYBACK_RATE, rate))
+}
+
+export function batchOccupancy(rows) {
+  const counts = new Map()
+  for (const r of rows || []) counts.set(r['Batch ID'], (counts.get(r['Batch ID']) || 0) + 1)
+  return Array.from(counts, ([id, n]) => `${id}: ${n}/2`)
+}
+
 const DEFAULT_TRACKING_FILTERS = {
   batchId: '',
   basketId: '',
@@ -157,6 +185,8 @@ export default function VideoAnalysis() {
   const reqIdRef = useRef('')
   const objectUrlRef = useRef(null)
   const detectionsBufferRef = useRef([])
+  const aiStartRef = useRef(null)   // first AI progress sample, used to measure AI speed
+  const [syncWithAi, setSyncWithAi] = useState(false)
 
   const stopStreams = useCallback(() => {
     if (reconnectTimerRef.current) {
@@ -309,6 +339,25 @@ export default function VideoAnalysis() {
     return () => cancelAnimationFrame(rafId)
   }, [isPlaying, drawOverlayForTime])
 
+
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    if (!analyzing || !syncWithAi) {
+      v.playbackRate = 1
+      return
+    }
+    const done = stageProgress?.processed_duration_s || 0
+    let aiSpeed = null
+    if (done > 0) {
+      const now = Date.now()
+      if (!aiStartRef.current) aiStartRef.current = { at: now, done }
+      const seconds = (now - aiStartRef.current.at) / 1000
+      if (seconds >= 2) aiSpeed = (done - aiStartRef.current.done) / seconds
+    }
+    v.playbackRate = syncPlaybackRate(v.currentTime, done, v.duration || 0, aiSpeed)
+  }, [analyzing, syncWithAi, stageProgress])
+
   const handleSelectFile = (files) => {
     setMsg(null)
     const file = files && files[0]
@@ -441,6 +490,8 @@ export default function VideoAnalysis() {
     setAnalyzing(true)
     setUploadPct(0)
     detectionsBufferRef.current = []
+    setReportOpen(false)
+    aiStartRef.current = null
     setLiveTrackingRows([])
     setLiveUnregisteredEvents([])
     clearCanvas()
@@ -450,9 +501,9 @@ export default function VideoAnalysis() {
     reqIdRef.current = requestId
     startLiveListeners(requestId)
 
-    if (videoRef.current && videoRef.current.paused && !playbackError) {
+    if (videoRef.current && !playbackError) {
       videoRef.current.currentTime = 0
-      videoRef.current.play().catch(() => {})
+      Promise.resolve(videoRef.current.play()).catch(() => {})
     }
 
     const form = new FormData()
@@ -494,14 +545,21 @@ export default function VideoAnalysis() {
             total_frames: parsed.ai_details?.total_frames_estimated ?? ((parsed.ai_details?.frames_analyzed ?? 0) + (parsed.ai_details?.frames_skipped ?? 0)),
             effective_inference_fps: parsed.ai_details?.effective_inference_fps,
             elapsed_s: parsed.ai_details?.processing_duration_s,
+            frames_decoded: parsed.ai_details?.frames_decoded,
+            frames_inferred: parsed.ai_details?.frames_inferred,
+            frames_skipped: parsed.ai_details?.frames_skipped,
+            frames_failed: parsed.ai_details?.frames_without_inference,
+            basket_detections: parsed.detection_summary?.total_detections,
+            confirmed_entries: parsed.movement_events?.filter((e) => e.type === 'zone_entry').length,
+            confirmed_exits: parsed.movement_events?.filter((e) => e.type === 'zone_exit').length,
           })
           setReport(parsed)
-          setReportOpen(false)
           setMsg({
             kind: 'ok',
             text: isPartial
               ? `Analysis Stopped (${parsed.report_id}, ${pctDone}% processed). Click Report to view.`
               : `Analysis Completed (${parsed.report_id}). Click Report to view.`,
+            ...(parsed.tracking_rows?.length ? {} : { text: `Analysis finished. ${noReportReason(parsed)}` }),
           })
           loadReports().catch(() => {})
         } catch {
@@ -733,13 +791,31 @@ export default function VideoAnalysis() {
                     <div className="va-progress-fill" style={{ width: `${stageProgress.inference_pct ?? 0}%` }} />
                   </div>
                   <div className="flex flex-wrap gap-3 text-slate-600">
+                    <span data-testid="video-playback-metrics">
+                      Video: {formatVideoClock(currentTime)} / {formatVideoClock(duration || stageProgress.video_duration_s || 0)}
+                      {' '}({(duration || stageProgress.video_duration_s) ? Math.min(100, Math.round((currentTime / (duration || stageProgress.video_duration_s)) * 100)) : 0}%)
+                      {' · '}{isPlaying ? 'Playing' : 'Paused'}
+                    </span>
                     <span>
-                      Processed: {formatVideoClock(stageProgress.processed_duration_s ?? 0)} / {formatVideoClock(stageProgress.video_duration_s ?? duration ?? 0)}
+                      AI Processed: {formatVideoClock(stageProgress.processed_duration_s ?? 0)} / {formatVideoClock(stageProgress.video_duration_s ?? duration ?? 0)}
+                    </span>
+                    <span>
+                      Sync Lag: {formatVideoClock(Math.abs(currentTime - (stageProgress.processed_duration_s ?? 0)))}
                     </span>
                     {stageProgress.processed_frames != null && (
                       <span>
                         Frames: {stageProgress.processed_frames}
                         {stageProgress.total_frames ? ` / ${stageProgress.total_frames}` : ''}
+                      </span>
+                    )}
+                    {stageProgress.frames_decoded != null && (
+                      <span>
+                        Decoded: {stageProgress.frames_decoded} · YOLO: {stageProgress.frames_inferred} · Skipped: {stageProgress.frames_skipped} · Failed: {stageProgress.frames_failed}
+                      </span>
+                    )}
+                    {stageProgress.confirmed_entries != null && (
+                      <span>
+                        Detections: {stageProgress.basket_detections} · Entries: {stageProgress.confirmed_entries} · Exits: {stageProgress.confirmed_exits}
                       </span>
                     )}
                     {stageProgress.effective_inference_fps != null && (
@@ -837,6 +913,17 @@ export default function VideoAnalysis() {
                 {videoDims.width > 0 ? `${videoDims.width}×${videoDims.height} · ` : ''}
                 {analyzing ? 'Analysis running — live detections streaming' : (report ? 'Analysis complete — detections synchronized for replay' : 'Draw tank zones over the video, then start analysis')}
               </p>
+              <label className="text-xs text-slate-600 flex items-center gap-2">
+                <input type="checkbox" checked={syncWithAi} onChange={(e) => setSyncWithAi(e.target.checked)} />
+                Match video speed to AI, so both finish together (slower playback, no pauses)
+              </label>
+              <p data-testid="playback-and-ai-status">
+                Video: {duration > 0 ? Math.round((currentTime / duration) * 100) : 0}% ·{' '}
+                {isPlaying ? 'Playing' : (duration > 0 && currentTime >= duration - 0.1 ? 'Completed' : 'Paused')}
+                {analyzing && currentTime > (stageProgress?.processed_duration_s || 0) + 0.5
+                  ? ` · AI is ${Math.round(currentTime - (stageProgress?.processed_duration_s || 0))}s behind the video (boxes appear on replay)`
+                  : ''}
+              </p>
             </div>
           </div>
 
@@ -857,13 +944,20 @@ export default function VideoAnalysis() {
             <Banner kind="info">{playbackError}</Banner>
           ) : (
             <div className="space-y-2">
-              <div className="relative w-full bg-black rounded-lg overflow-hidden">
+              {/* Box has the video's own shape (no black bars), so zone points and AI boxes map 1:1 to frame pixels. */}
+              <div
+                className="relative w-full mx-auto bg-black rounded-lg overflow-hidden"
+                style={videoDims.width > 0 ? {
+                  aspectRatio: `${videoDims.width} / ${videoDims.height}`,
+                  maxWidth: `${Math.round((420 * videoDims.width) / videoDims.height)}px`,
+                } : undefined}
+              >
                 <video
                   ref={videoRef}
                   src={objectUrl}
                   controls={!drawingMode}
                   playsInline
-                  className="w-full max-h-[420px] block"
+                  className="w-full h-full block"
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
                   onEnded={() => setIsPlaying(false)}
@@ -929,19 +1023,31 @@ export default function VideoAnalysis() {
             <h2>Batch & Basket Tank Tracking</h2>
             <p>Permanent Batch & Basket IDs are created in Tank 1 only and carried across all subsequent tanks. Click Batch ID or Basket ID for movement history.</p>
           </div>
-          {!analyzing && report && (
+          {(analyzing ? Boolean(stageProgress?.saved_report_id) : report?.tracking_rows?.length > 0) && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 className="btn btn-primary"
                 data-testid="open-report-button"
-                onClick={() => setReportOpen(true)}
+                onClick={() => (analyzing ? openReport(stageProgress.saved_report_id) : setReportOpen(true))}
               >
                 Report
               </button>
             </div>
           )}
         </div>
+
+        {!(report?.tracking_rows?.length > 0) && !(analyzing && liveTrackingRows.length > 0) && (
+          <div className="text-xs text-amber-700" data-testid="no-report-available">
+            {analyzing ? 'No report available' : noReportReason(report)}
+          </div>
+        )}
+
+        {batchOccupancy(analyzing ? liveTrackingRows : report?.tracking_rows).length > 0 && (
+          <div className="text-xs font-semibold text-slate-700" data-testid="batch-occupancy">
+            Batch occupancy · {batchOccupancy(analyzing ? liveTrackingRows : report?.tracking_rows).join(' · ')}
+          </div>
+        )}
 
         {!analyzing && report && (
           <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3" data-testid="analysis-status-summary">
@@ -1225,6 +1331,9 @@ export default function VideoAnalysis() {
                     </small>
                   </div>
                 </div>
+                {item.report_available === false ? (
+                  <div className="va-history-meta"><small>No report available</small></div>
+                ) : (<>
                 <div className="va-history-meta">
                   <span className="va-state-pill completed">
                     Report
@@ -1235,6 +1344,7 @@ export default function VideoAnalysis() {
                     View report <span>→</span>
                   </button>
                 </div>
+                </>)}
               </div>
             ))}
           </div>
@@ -1295,6 +1405,9 @@ export default function VideoAnalysis() {
             </div>
 
             <div className="overflow-x-auto">
+              <div className="text-xs font-semibold text-slate-700 pb-1">
+                Batch occupancy · {batchOccupancy(report.tracking_rows).join(' · ')}
+              </div>
               <table className="w-full text-xs border-collapse" data-testid="report-tracking-table">
                 <thead>
                   <tr className="border-b border-orange-200 bg-orange-50 text-left text-orange-950">

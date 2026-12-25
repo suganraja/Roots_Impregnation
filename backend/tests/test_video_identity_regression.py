@@ -77,3 +77,32 @@ def test_weak_box_alone_gets_no_id():
                            entry_min_confidence=0.8, max_observation_gap_s=1.25)
     _feed(t, 0, 10, [_box(LEFT, conf=0.5)])
     assert len(t.finalize(10)["baskets"]) == 0
+
+
+# ===== CLASS FLICKER: single empty_basket frames must not restart the Z1 timer =====
+def test_class_flicker_inside_z1_still_creates_the_id():
+    t = ManualVideoTracker(ZONE, 1000, 500, report_id="RPT VA-TEST-4", confirm_seconds=2.0,
+                           entry_min_confidence=0.8, max_observation_gap_s=1.25,
+                           min_confirm_frames=3, loaded_only_ids=True)
+    for i in range(150):  # 5 s at 30 FPS, one misclassified frame every second
+        cls = "empty_basket" if i % 30 == 29 else "loaded_basket"
+        t.process_frame([_box(LEFT, cls)], i / 30, i)
+    assert len(t.finalize(5)["baskets"]) == 1
+
+
+def test_empty_basket_alone_gets_no_id():
+    t = ManualVideoTracker(ZONE, 1000, 500, report_id="RPT VA-TEST-5", confirm_seconds=2.0,
+                           entry_min_confidence=0.8, max_observation_gap_s=1.25,
+                           loaded_only_ids=True)
+    _feed(t, 0, 10, [_box(LEFT, "empty_basket")])
+    assert len(t.finalize(10)["baskets"]) == 0
+
+
+# ===== ID FORMAT: official Batch/Basket IDs =====
+def test_batch_and_basket_id_format():
+    t = ManualVideoTracker(ZONE, 1000, 500, report_id="RPT VA-20261225-006")
+    _feed(t, 0, 3, [_box(LEFT), _box(RIGHT)])
+    rows = t.finalize(3)["tracking_rows"]
+    assert {r["Batch ID"] for r in rows} == {"BATCH-20261225-001"}
+    assert sorted(r["Basket ID"] for r in rows) == ["BASKET-20261225-0001", "BASKET-20261225-0002"]
+    assert all(r["Exit Time"] == "In Progress" for r in rows)

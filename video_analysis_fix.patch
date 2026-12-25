@@ -1,0 +1,346 @@
+diff --git a/backend/app/api/memory_video.py b/backend/app/api/memory_video.py
+index 7cf2dfa..55770b9 100644
+--- a/backend/app/api/memory_video.py
++++ b/backend/app/api/memory_video.py
+@@ -367,6 +367,7 @@ def list_video_reports(
+             "status": r.status,
+             "duration_s": (rep.get("video_metadata") or {}).get("duration_s"),
+             "total_detections": (rep.get("detection_summary") or {}).get("total_detections", 0),
++            "report_available": bool(rep.get("tracking_rows")),
+         })
+     total = len(items)
+     pages = max(1, (total + page_size - 1) // page_size)
+@@ -428,6 +429,11 @@ def _load_report(report_id: str) -> dict:
+         )
+         if rec is None or not rec.summary:
+             raise HTTPException(status_code=404, detail="Video analysis report not found")
++        if not rec.summary.get("tracking_rows"):
++            raise HTTPException(
++                status_code=404,
++                detail="No report available: this analysis confirmed no Tank 1 Batch/Basket entry.",
++            )
+         return dict(rec.summary)
+ 
+ 
+diff --git a/backend/app/services/memory_video_analysis.py b/backend/app/services/memory_video_analysis.py
+index 16718d7..5cf249b 100644
+--- a/backend/app/services/memory_video_analysis.py
++++ b/backend/app/services/memory_video_analysis.py
+@@ -34,7 +34,6 @@ MAX_CONCURRENT_ANALYSES = 2
+ DEFAULT_TIMEOUT_S: float | None = None  # Computed dynamically from video duration & device
+ DEFAULT_SAMPLE_FPS = 2.0
+ INFERENCE_BATCH_SIZE = 8
+-CPU_INFERENCE_IMGSZ = 480
+ ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
+ 
+ _CONCURRENCY_SEM = threading.Semaphore(MAX_CONCURRENT_ANALYSES)
+@@ -346,7 +345,9 @@ def analyze_video_bytes(
+             else:
+                 runtime_device, using_cuda, predict_device = _resolve_runtime_device(model)
+         except Exception as exc:
+-            warnings.append(f"AI model unavailable during analysis: {exc}")
++            raise MemoryVideoError(f"AI model unavailable, no frame was analyzed: {exc}", status_code=503) from exc
++        if model is None:
++            raise MemoryVideoError("AI model unavailable, no frame was analyzed.", status_code=503)
+ 
+         eff_sample_fps = float(
+             sample_fps
+@@ -366,7 +367,7 @@ def analyze_video_bytes(
+         eff_imgsz = int(
+             inference_imgsz
+             if inference_imgsz is not None
+-            else (settings.imgsz if using_cuda else min(int(settings.imgsz), CPU_INFERENCE_IMGSZ))
++            else settings.imgsz  # same input size as Live, on GPU and CPU
+         )
+         eff_batch_size = max(1, int(batch_size if batch_size is not None else INFERENCE_BATCH_SIZE))
+ 
+@@ -564,6 +565,10 @@ def analyze_video_bytes(
+                 "video_duration_s": round(duration_s, 2),
+                 "processed_duration_s": round(last_ts, 2),
+                 "processed_frames": frames_analyzed,
++                "frames_decoded": frames_decoded,
++                "frames_inferred": frames_inferred,
++                "frames_skipped": frames_skipped,
++                "frames_failed": frames_analyzed - frames_inferred,
+                 "total_frames": est_total_frames,
+                 "total_sampled_frames": est_sampled_frames,
+                 "effective_inference_fps": inf_fps,
+@@ -706,6 +711,7 @@ def analyze_video_bytes(
+             review_flags.append(f"UNREGISTERED_NON_FIRST_ZONE_DETECTIONS ({len(tracker_out['unregistered_review_events'])})")
+ 
+         return {
++            "report_available": bool(tracker_out.get("tracking_rows")),
+             "report_id": report_id,
+             "video_session_id": session_id,
+             "generated_at": generated_at,
+diff --git a/backend/app/services/video_zone_tracking.py b/backend/app/services/video_zone_tracking.py
+index efac8f7..e2062f8 100644
+--- a/backend/app/services/video_zone_tracking.py
++++ b/backend/app/services/video_zone_tracking.py
+@@ -612,7 +612,9 @@ class ManualVideoTracker:
+                         }
+                         self.movement_events.append(ev)
+                         frame_events.append(ev)
+-                else:
++                elif may_count or z.zone_id != tr.pending_zone_id:
++                    # As in Live, one frame classed empty_basket inside Z1 does not restart the
++                    # timer. A run longer than max_observation_gap_s still does (see `broken`).
+                     tr.pending_zone_id = None
+                     tr.pending_zone_hits = 0
+             else:
+diff --git a/backend/tests/test_memory_video_analysis.py b/backend/tests/test_memory_video_analysis.py
+index 8a6eb5d..7541112 100644
+--- a/backend/tests/test_memory_video_analysis.py
++++ b/backend/tests/test_memory_video_analysis.py
+@@ -9,7 +9,6 @@ import threading
+ 
+ import av
+ import numpy as np
+-from openpyxl import load_workbook
+ import pytest
+ 
+ from conftest import login_client, make_user
+@@ -186,25 +185,12 @@ def test_memory_video_upload_analyze_report_progress_and_exports(admin_client):
+     assert list_res.status_code == 200
+     assert any(item["report_id"] == report_id for item in list_res.json()["items"])
+ 
+-    detail_res = admin_client.get(f"/api/video-analysis/reports/{report_id}")
+-    assert detail_res.status_code == 200
+-    assert detail_res.json()["report_id"] == report_id
+-
+-    csv_res = admin_client.get(f"/api/video-analysis/reports/{report_id}.csv")
+-    assert csv_res.status_code == 200
+-    assert "Effective Inference FPS" in csv_res.text
+-    assert report_id in csv_res.text
+-
+-    xlsx_res = admin_client.get(f"/api/video-analysis/reports/{report_id}.xlsx")
+-    assert xlsx_res.status_code == 200
+-    wb = load_workbook(BytesIO(xlsx_res.content))
+-    assert wb.sheetnames[0] == "Batch Basket Tracking"
+-    assert "Report Summary" in wb.sheetnames
+-    assert "Timeline" not in wb.sheetnames
+-
+-    pdf_res = admin_client.get(f"/api/video-analysis/reports/{report_id}.pdf")
+-    assert pdf_res.status_code == 200
+-    assert pdf_res.content.startswith(b"%PDF-")
++    # No zones drawn, so no Batch/Basket record exists: no report may be opened or exported.
++    assert report["report_available"] is False
++    for suffix in ("", "/records", ".csv", ".xlsx", ".pdf"):
++        blocked = admin_client.get(f"/api/video-analysis/reports/{report_id}{suffix}")
++        assert blocked.status_code == 404, suffix
++        assert "No report available" in blocked.json()["detail"]
+ 
+ 
+ def test_memory_video_rejects_invalid_empty_and_unsupported(admin_client):
+diff --git a/backend/tests/test_video_identity_regression.py b/backend/tests/test_video_identity_regression.py
+index 5385f07..1cdbbf3 100644
+--- a/backend/tests/test_video_identity_regression.py
++++ b/backend/tests/test_video_identity_regression.py
+@@ -77,3 +77,22 @@ def test_weak_box_alone_gets_no_id():
+                            entry_min_confidence=0.8, max_observation_gap_s=1.25)
+     _feed(t, 0, 10, [_box(LEFT, conf=0.5)])
+     assert len(t.finalize(10)["baskets"]) == 0
++
++
++# ===== CLASS FLICKER: single empty_basket frames must not restart the Z1 timer =====
++def test_class_flicker_inside_z1_still_creates_the_id():
++    t = ManualVideoTracker(ZONE, 1000, 500, report_id="RPT VA-TEST-4", confirm_seconds=2.0,
++                           entry_min_confidence=0.8, max_observation_gap_s=1.25,
++                           min_confirm_frames=3, loaded_only_ids=True)
++    for i in range(150):  # 5 s at 30 FPS, one misclassified frame every second
++        cls = "empty_basket" if i % 30 == 29 else "loaded_basket"
++        t.process_frame([_box(LEFT, cls)], i / 30, i)
++    assert len(t.finalize(5)["baskets"]) == 1
++
++
++def test_empty_basket_alone_gets_no_id():
++    t = ManualVideoTracker(ZONE, 1000, 500, report_id="RPT VA-TEST-5", confirm_seconds=2.0,
++                           entry_min_confidence=0.8, max_observation_gap_s=1.25,
++                           loaded_only_ids=True)
++    _feed(t, 0, 10, [_box(LEFT, "empty_basket")])
++    assert len(t.finalize(10)["baskets"]) == 0
+diff --git a/frontend/src/pages/VideoAnalysis.jsx b/frontend/src/pages/VideoAnalysis.jsx
+index d23dc15..940bb97 100644
+--- a/frontend/src/pages/VideoAnalysis.jsx
++++ b/frontend/src/pages/VideoAnalysis.jsx
+@@ -73,6 +73,17 @@ export function findSynchronizedDetections(buffer, currentTimeSec, toleranceSec
+   return bestDiff <= toleranceSec ? best : null
+ }
+ 
++export function noReportReason(report) {
++  if (!report) return 'No report available'
++  if (report.unregistered_review_events?.length) {
++    return 'No report available: baskets were seen only in later tanks, never confirmed in Tank 1.'
++  }
++  if (!report.detection_summary?.loaded_basket_count) {
++    return 'No report available: no loaded basket was detected.'
++  }
++  return 'No report available: no loaded basket was confirmed in Tank 1 (2 s at 80% confidence or more). Check the Tank 1 polygon.'
++}
++
+ const DEFAULT_TRACKING_FILTERS = {
+   batchId: '',
+   basketId: '',
+@@ -157,6 +168,29 @@ export default function VideoAnalysis() {
+   const reqIdRef = useRef('')
+   const objectUrlRef = useRef(null)
+   const detectionsBufferRef = useRef([])
++  const processedRef = useRef(0)        // video time the AI has finished, in seconds
++  const analyzingRef = useRef(false)
++  const gateHeldRef = useRef(false)     // true while playback waits for the AI
++
++  // Playback never runs ahead of inference, so the video cannot end before the AI does.
++  const enforcePlaybackGate = useCallback(() => {
++    const v = videoRef.current
++    if (!v) return
++    const limit = processedRef.current
++    if (analyzingRef.current) {
++      if (v.currentTime > limit + 0.5) v.currentTime = limit
++      if (!v.paused && v.currentTime >= limit) {
++        gateHeldRef.current = true
++        v.pause()
++        return
++      }
++    }
++    // Resume with 1 s in hand to avoid rapid stop/start, or at once when analysis ends.
++    if (gateHeldRef.current && (!analyzingRef.current || limit - v.currentTime >= 1)) {
++      gateHeldRef.current = false
++      Promise.resolve(v.play()).catch(() => {})
++    }
++  }, [])
+ 
+   const stopStreams = useCallback(() => {
+     if (reconnectTimerRef.current) {
+@@ -301,13 +335,22 @@ export default function VideoAnalysis() {
+     let rafId = 0
+     const tick = () => {
+       if (videoRef.current) {
++        enforcePlaybackGate()
+         drawOverlayForTime(videoRef.current.currentTime)
+       }
+       rafId = requestAnimationFrame(tick)
+     }
+     rafId = requestAnimationFrame(tick)
+     return () => cancelAnimationFrame(rafId)
+-  }, [isPlaying, drawOverlayForTime])
++  }, [isPlaying, drawOverlayForTime, enforcePlaybackGate])
++
++  useEffect(() => {
++    analyzingRef.current = analyzing
++    if (analyzing) {
++      processedRef.current = Math.max(processedRef.current, stageProgress?.processed_duration_s || 0)
++    }
++    enforcePlaybackGate()
++  }, [analyzing, stageProgress, enforcePlaybackGate])
+ 
+   const handleSelectFile = (files) => {
+     setMsg(null)
+@@ -450,9 +493,12 @@ export default function VideoAnalysis() {
+     reqIdRef.current = requestId
+     startLiveListeners(requestId)
+ 
+-    if (videoRef.current && videoRef.current.paused && !playbackError) {
++    processedRef.current = 0
++    analyzingRef.current = true
++    gateHeldRef.current = false
++    if (videoRef.current && !playbackError) {
+       videoRef.current.currentTime = 0
+-      videoRef.current.play().catch(() => {})
++      Promise.resolve(videoRef.current.play()).catch(() => {})
+     }
+ 
+     const form = new FormData()
+@@ -494,6 +540,10 @@ export default function VideoAnalysis() {
+             total_frames: parsed.ai_details?.total_frames_estimated ?? ((parsed.ai_details?.frames_analyzed ?? 0) + (parsed.ai_details?.frames_skipped ?? 0)),
+             effective_inference_fps: parsed.ai_details?.effective_inference_fps,
+             elapsed_s: parsed.ai_details?.processing_duration_s,
++            frames_decoded: parsed.ai_details?.frames_decoded,
++            frames_inferred: parsed.ai_details?.frames_inferred,
++            frames_skipped: parsed.ai_details?.frames_skipped,
++            frames_failed: parsed.ai_details?.frames_without_inference,
+           })
+           setReport(parsed)
+           setReportOpen(false)
+@@ -502,6 +552,7 @@ export default function VideoAnalysis() {
+             text: isPartial
+               ? `Analysis Stopped (${parsed.report_id}, ${pctDone}% processed). Click Report to view.`
+               : `Analysis Completed (${parsed.report_id}). Click Report to view.`,
++            ...(parsed.tracking_rows?.length ? {} : { text: `Analysis finished. ${noReportReason(parsed)}` }),
+           })
+           loadReports().catch(() => {})
+         } catch {
+@@ -742,6 +793,11 @@ export default function VideoAnalysis() {
+                         {stageProgress.total_frames ? ` / ${stageProgress.total_frames}` : ''}
+                       </span>
+                     )}
++                    {stageProgress.frames_decoded != null && (
++                      <span>
++                        Decoded: {stageProgress.frames_decoded} · YOLO: {stageProgress.frames_inferred} · Skipped: {stageProgress.frames_skipped} · Failed: {stageProgress.frames_failed}
++                      </span>
++                    )}
+                     {stageProgress.effective_inference_fps != null && (
+                       <span>Speed: {Math.round(stageProgress.effective_inference_fps)} inf FPS</span>
+                     )}
+@@ -857,13 +913,20 @@ export default function VideoAnalysis() {
+             <Banner kind="info">{playbackError}</Banner>
+           ) : (
+             <div className="space-y-2">
+-              <div className="relative w-full bg-black rounded-lg overflow-hidden">
++              {/* Box has the video's own shape (no black bars), so zone points and AI boxes map 1:1 to frame pixels. */}
++              <div
++                className="relative w-full mx-auto bg-black rounded-lg overflow-hidden"
++                style={videoDims.width > 0 ? {
++                  aspectRatio: `${videoDims.width} / ${videoDims.height}`,
++                  maxWidth: `${Math.round((420 * videoDims.width) / videoDims.height)}px`,
++                } : undefined}
++              >
+                 <video
+                   ref={videoRef}
+                   src={objectUrl}
+                   controls={!drawingMode}
+                   playsInline
+-                  className="w-full max-h-[420px] block"
++                  className="w-full h-full block"
+                   onPlay={() => setIsPlaying(true)}
+                   onPause={() => setIsPlaying(false)}
+                   onEnded={() => setIsPlaying(false)}
+@@ -929,7 +992,7 @@ export default function VideoAnalysis() {
+             <h2>Batch & Basket Tank Tracking</h2>
+             <p>Permanent Batch & Basket IDs are created in Tank 1 only and carried across all subsequent tanks. Click Batch ID or Basket ID for movement history.</p>
+           </div>
+-          {!analyzing && report && (
++          {!analyzing && report?.tracking_rows?.length > 0 && (
+             <div className="flex flex-wrap items-center gap-2">
+               <button
+                 type="button"
+@@ -943,6 +1006,12 @@ export default function VideoAnalysis() {
+           )}
+         </div>
+ 
++        {!(report?.tracking_rows?.length > 0) && !(analyzing && liveTrackingRows.length > 0) && (
++          <div className="text-xs text-amber-700" data-testid="no-report-available">
++            {analyzing ? 'No report available' : noReportReason(report)}
++          </div>
++        )}
++
+         {!analyzing && report && (
+           <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3" data-testid="analysis-status-summary">
+             <span className="font-semibold text-slate-900">
+@@ -1225,6 +1294,9 @@ export default function VideoAnalysis() {
+                     </small>
+                   </div>
+                 </div>
++                {item.report_available === false ? (
++                  <div className="va-history-meta"><small>No report available</small></div>
++                ) : (<>
+                 <div className="va-history-meta">
+                   <span className="va-state-pill completed">
+                     Report
+@@ -1235,6 +1307,7 @@ export default function VideoAnalysis() {
+                     View report <span>→</span>
+                   </button>
+                 </div>
++                </>)}
+               </div>
+             ))}
+           </div>
