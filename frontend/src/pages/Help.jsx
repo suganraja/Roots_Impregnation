@@ -4,6 +4,7 @@ import { api, useAuth } from '../api.jsx'
 import { formatDateTime } from '../time.js'
 import { Banner } from '../components/ui.jsx'
 import { Empty, Loading, PageHeader, Pill, useToast } from '../components/common.jsx'
+import UserManual from './UserManual.jsx'
 
 const STATUS_CLS = { OPEN: 'bg-blue-100 text-blue-800', IN_PROGRESS: 'bg-amber-100 text-amber-900', RESOLVED: 'bg-green-100 text-green-800', CLOSED: 'bg-slate-200 text-slate-600' }
 
@@ -19,6 +20,7 @@ export default function Help() {
   const [form, setForm] = useState({ category: 'GENERAL', subject: '', message: '' })
   const [reply, setReply] = useState({})          // ticket id -> { status, response }
   const [busy, setBusy] = useState(false)
+  const [activeTab, setActiveTab] = useState('support')
   const canAnswer = user?.role !== 'USER'
 
   const loadTickets = useCallback(() => api('/api/help/tickets').then((data) => {
@@ -49,7 +51,39 @@ export default function Help() {
   return (
     <div className="space-y-5">
       {toast}
-      <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / SUPPORT" title="Help & Support" subtitle="Operating guidance, frequently asked questions and issue tracking." />
+      <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / SUPPORT" title="Help & Support" subtitle="Operating guidance, user manual, frequently asked questions and issue tracking." />
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist" aria-label="Help sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'support'}
+          onClick={() => setActiveTab('support')}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
+            activeTab === 'support'
+              ? 'bg-[#FC5C02] text-white'
+              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          Help & Support Tickets
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'manual'}
+          onClick={() => setActiveTab('manual')}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
+            activeTab === 'manual'
+              ? 'bg-[#FC5C02] text-white'
+              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          User Manual
+        </button>
+      </div>
+      {activeTab === 'manual' ? (
+        <UserManual embedded />
+      ) : (
+        <>
       {contentError && <Banner kind="error">Could not load help articles: {contentError} <button type="button" className="btn btn-ghost !py-1" onClick={() => setContentReload(value => value + 1)}>Retry</button></Banner>}
       {ticketsError && <Banner kind="error">Could not load support history: {ticketsError} <button type="button" className="btn btn-ghost !py-1" onClick={() => setTicketsReload(value => value + 1)}>Retry</button></Banner>}
       <div className="grid gap-5 lg:grid-cols-2">
@@ -93,6 +127,8 @@ export default function Help() {
                 </div>)}
             </li>))}</ul>)}
       </section>
+        </>
+      )}
     </div>
   )
 }

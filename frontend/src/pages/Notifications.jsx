@@ -1,16 +1,26 @@
 /* Notification Center: All / Unread / Read, severity + category filters, mark read, preferences. Real events only. */
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { api, usePoll } from '../api.jsx'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { api, useLive, usePoll } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
 import { Empty, Loading, PageHeader, Pill, SEVERITY_CLASS, qs, useToast } from '../components/common.jsx'
 import { formatIST } from '../time.js'
 
 export default function Notifications() {
   const [toast, show] = useToast()
+  const [searchParams] = useSearchParams()
+  const location = useLocation()
+  const liveCtx = useLive()
+  const initialSeverity = searchParams.get('severity') || location.state?.severity || ''
+  const selectedAlertId = searchParams.get('alertId') || location.state?.selectedAlertKey || ''
   const [tab, setTab] = useState('all')
-  const [severity, setSeverity] = useState('')
+  const [severity, setSeverity] = useState(initialSeverity)
   const [category, setCategory] = useState('')
+
+  useEffect(() => {
+    const nextSev = searchParams.get('severity') || location.state?.severity || ''
+    setSeverity(nextSev)
+  }, [searchParams, location.state])
   const [pref, setPref] = useState(null)
   const [prefError, setPrefError] = useState(null)
   const [prefReload, setPrefReload] = useState(0)
@@ -21,6 +31,15 @@ export default function Notifications() {
     [notificationQuery],
     `notifications:list:${notificationQuery}`,
   )
+  useEffect(() => {
+    if (!liveCtx?.subscribe) return undefined
+    const unsubs = [
+      liveCtx.subscribe('global_live_event', () => refreshNotifications()),
+      liveCtx.subscribe('anomaly', () => refreshNotifications()),
+    ]
+    return () => unsubs.forEach((fn) => typeof fn === 'function' && fn())
+  }, [liveCtx, refreshNotifications])
+
   useEffect(() => {
     let alive = true
     api('/api/notifications/preferences')
@@ -60,14 +79,16 @@ export default function Notifications() {
 
       <section className="card overflow-hidden">
         {!data ? error ? <Empty text="Notifications could not be loaded." /> : <Loading /> : data.items.length === 0 ? <Empty text="No notifications." /> : (
-          <ul className="divide-y">{data.items.map((n) => (
-            <li key={n.id} className={`flex items-start gap-3 p-4 ${n.read ? 'opacity-60' : 'bg-blue-50/40'}`}>
+          <ul className="divide-y">{data.items.map((n) => {
+            const isSelected = Boolean(selectedAlertId) && (String(n.id) === String(selectedAlertId) || String(n.title || '').includes(selectedAlertId) || String(n.message || '').includes(selectedAlertId))
+            return (
+            <li key={n.id} className={`flex items-start gap-3 p-4 ${isSelected ? 'bg-[#FFF1E5] ring-2 ring-inset ring-[#F47700]' : n.read ? 'opacity-60' : 'bg-blue-50/40'}`}>
               <Pill cls={SEVERITY_CLASS[n.severity]}>{n.severity}</Pill>
               <div className="min-w-0 flex-1"><div className="font-medium">{n.title}</div>
                 {n.message && <div className="text-sm text-slate-600">{n.message}</div>}
                 <div className="mt-1 text-xs text-slate-400">{n.category} - {formatIST(n.created_at)}{n.link && <> - <Link className="text-blue-600 underline" to={n.link}>Open</Link></>}</div></div>
               {!n.read && <button type="button" className="btn btn-ghost !py-1" onClick={() => markRead(n.id)}>Acknowledge</button>}
-            </li>))}</ul>)}
+            </li>)})}</ul>)}
       </section>
 
       {pref && (

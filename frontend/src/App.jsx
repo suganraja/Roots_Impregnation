@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Radio, Video, Camera as CameraIcon, Layers, Package,
   Activity, Bell, FileSpreadsheet, BarChart3,
   Clock3, Users, Settings, ShieldCheck, Database, BellRing,
-  CircleHelp, UserCircle, LogOut, Cpu, BookOpen, ChevronLeft, ChevronRight, Menu
+  CircleHelp, UserCircle, LogOut, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Menu, Image as ImageIcon, FolderCog
 } from 'lucide-react'
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, LiveProvider, useLive, useAuth, usePoll, api } from './api.jsx'
@@ -22,6 +22,7 @@ import GlobalIdentityReviews from './pages/GlobalIdentityReviews.jsx'
 import CameraManagement from './pages/CameraManagement.jsx'
 import MachineConnection from './pages/MachineConnection.jsx'
 import UserManual from './pages/UserManual.jsx'
+import UserAdminLogs from './pages/UserAdminLogs.jsx'
 import Reports from './pages/Reports.jsx'
 import Shifts from './pages/Shifts.jsx'
 import SystemSettings from './pages/SystemSettings.jsx'
@@ -31,51 +32,57 @@ import Notifications from './pages/Notifications.jsx'
 import Help from './pages/Help.jsx'
 import Profile from './pages/Profile.jsx'
 import LiveConnection from './pages/LiveConnection.jsx'
+import BasketImageCapture from './pages/BasketImageCapture.jsx'
 import { LiveMonitoringStateProvider } from './liveMonitoringState.jsx'
 
-const navigation = [
+export const navigation = [
   {
     title: 'MAIN MENU',
     items: [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
       { to: '/live', label: 'AI Process Dashboard', icon: Radio },
-      { to: '/video', label: 'Video Analysis', icon: Video },
-      { to: '/camera', label: 'Camera Management', icon: CameraIcon },
-      { to: '/machines', label: 'Machine Connection', icon: Cpu },
+      { to: '/video', label: 'Video Analysis', icon: Video, roles: ['ADMIN', 'SUPER_ADMIN'] },
+      { to: '/camera', label: 'Camera Management', icon: CameraIcon, roles: ['ADMIN', 'SUPER_ADMIN'] },
       { to: '/zones', label: 'Zone & Tank Setup', icon: Layers },
       { to: '/batches', label: 'Batch Management', icon: Package },
+      { to: '/basket-evidence', label: 'Basket Image Capture', icon: ImageIcon },
       { to: '/process', label: 'Process Monitoring', icon: Activity },
       { to: '/alerts', label: 'Alerts & Anomalies', icon: Bell },
       { to: '/digital-dashboard', label: 'Digital Log Sheet', icon: FileSpreadsheet },
     ],
   },
   {
-    title: 'ANALYTICS & MANAGEMENT',
+    title: 'MANAGEMENT',
     items: [
       { to: '/reports', label: 'Reports & Analytics', icon: BarChart3 },
-      { to: '/shifts', label: 'Shift Management', icon: Clock3 },
-      { to: '/users', label: 'User Management', icon: Users },
-      { to: '/user-log', label: 'User Log', icon: Clock3 },
-      { to: '/global-identity-reviews', label: 'Global Identity Reviews', icon: ShieldCheck },
-      { to: '/admins', label: 'Admin Management', icon: Users },
-      { to: '/admin-log', label: 'Admin Log', icon: ShieldCheck },
-      { to: '/recovery-requests', label: 'Password Recovery Requests', icon: ShieldCheck },
-      { to: '/settings', label: 'System Settings', icon: Settings },
-      { to: '/audit', label: 'Audit Logs', icon: ShieldCheck },
-      { to: '/backup', label: 'Data Backup & Recovery', icon: Database },
-      { to: '/notifications', label: 'Notification Center', icon: BellRing },
-      { to: '/manual', label: 'User Manual', icon: BookOpen },
-      { to: '/help', label: 'Help & Support', icon: CircleHelp },
-      { to: '/connection', label: 'Live Connection', icon: Radio },
+      { to: '/users', label: 'User Management', icon: Users, roles: ['ADMIN', 'SUPER_ADMIN'] },
+      { to: '/settings', label: 'System Settings', icon: Settings, roles: ['SUPER_ADMIN'] },
     ],
   },
 ]
 
-const pageTitles = Object.fromEntries(
-  navigation.flatMap((group) => group.items.map(({ to, label }) => [to, label])),
-)
-pageTitles['/profile'] = 'Profile'
-pageTitles['/global-identity-reviews'] = 'Global Identity Reviews'
+export const administrationItems = [
+  { to: '/admins', label: 'Admin Management', icon: Users, roles: ['SUPER_ADMIN'] },
+  { to: '/logs', label: 'User & Admin Logs', icon: Clock3, roles: ['ADMIN', 'SUPER_ADMIN'] },
+  { to: '/audit', label: 'Audit Logs', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
+  { to: '/recovery-requests', label: 'Password Recovery Requests', icon: ShieldCheck, roles: ['ADMIN', 'SUPER_ADMIN'] },
+  { to: '/backup', label: 'Data Backup & Recovery', icon: Database, roles: ['SUPER_ADMIN'] },
+  { to: '/notifications', label: 'Notification Center', icon: BellRing, roles: ['ADMIN', 'SUPER_ADMIN'] },
+]
+
+const pageTitles = {
+  ...Object.fromEntries(navigation.flatMap((group) => group.items.map(({ to, label }) => [to, label]))),
+  ...Object.fromEntries(administrationItems.map(({ to, label }) => [to, label])),
+  '/machines': 'Machine Connection',
+  '/shifts': 'Shift Management',
+  '/user-log': 'User Log',
+  '/admin-log': 'Admin Log',
+  '/manual': 'User Manual',
+  '/help': 'Help & Support',
+  '/connection': 'Live Connection',
+  '/profile': 'Profile',
+  '/global-identity-reviews': 'Global Identity Reviews',
+}
 
 function LoginPage() {
   const { login } = useAuth()
@@ -275,9 +282,10 @@ function RoleGuard({ allowedRoles, children }) {
   return children
 }
 
-function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand }) {
+export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand }) {
   const { connected } = useLive()
   const { user, logout } = useAuth()
+  const location = useLocation()
   const [unread] = usePoll(
     signal => api('/api/notifications/unread-count', { signal }),
     30000,
@@ -285,145 +293,145 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
     'notifications:unread-count',
   )   // real unread count for the badge
 
+  const hasRole = (item) => !item.roles || item.roles.includes(user?.role)
+
   const visibleNavigation = navigation.map((group) => ({
     ...group,
-    items: group.items.filter((item) => {
-      if (item.to === '/video') {
-        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
-      }
-      if (item.to === '/machines') {
-        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
-      }
-      if (item.to === '/camera') {
-        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
-      }
-      if (item.to === '/recovery-requests') {
-        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
-      }
-      if (item.to === '/global-identity-reviews') {
-        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
-      }
-      if (item.to === '/users' || item.to === '/user-log') {
-        return ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
-      }
-      if (item.to === '/admins' || item.to === '/admin-log' || item.to === '/settings' || item.to === '/audit' || item.to === '/backup') {
-        return user?.role === 'SUPER_ADMIN'
-      }
-      return true
-    }),
+    items: group.items.filter(hasRole),
   })).filter((group) => group.items.length > 0)
 
+  const visibleAdminItems = administrationItems.filter(hasRole)
+  const isAdminRouteActive = visibleAdminItems.some((item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`))
+  const [adminOpen, setAdminOpen] = useState(isAdminRouteActive)
+
+  useEffect(() => {
+    if (isAdminRouteActive) setAdminOpen(true)
+  }, [isAdminRouteActive])
+
+  const handleAdminToggle = () => {
+    if (!mobile && !expanded && onToggleExpand) {
+      onToggleExpand()
+      setAdminOpen(true)
+      return
+    }
+    setAdminOpen((prev) => !prev)
+  }
+
+  const showLabels = mobile || expanded
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col bg-white text-[#171717]">
       <style>{`
-        /* RCPL V11 COMPLETE SIDEBAR PROFESSIONAL DESIGN */
+        /* RCPL INDUSTRIAL ENTERPRISE SIDEBAR (WHITE / BLACK / #FC5C02 ORANGE) */
 
         .rcpl-app .rcpl-sidebar {
           font-family: Arial, sans-serif !important;
-          background: #000000 !important;
-          color: #FFFFFF !important;
+          background: #FFFFFF !important;
+          color: #171717 !important;
+          border-right: 1px solid #E2E8F0 !important;
         }
 
         .rcpl-app .rcpl-sidebar nav {
-          padding: 18px 12px !important;
-          gap: 22px !important;
+          padding: 14px 10px !important;
+          gap: 16px !important;
           scrollbar-width: thin;
-          scrollbar-color: #7C6B51 #171717;
+          scrollbar-color: #CBD5E1 #FFFFFF;
         }
 
         .rcpl-app .rcpl-sidebar nav section {
-          margin-bottom: 5px;
+          margin-bottom: 4px;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-group-title {
-          color: #E2CEAE !important;
+          color: #64748B !important;
           font-family: Arial, sans-serif !important;
           font-size: 11px !important;
           font-weight: 700 !important;
           line-height: 1.4 !important;
-          letter-spacing: .10em !important;
-          padding: 0 12px !important;
-          margin-bottom: 10px !important;
+          letter-spacing: .08em !important;
+          padding: 0 10px !important;
+          margin-bottom: 6px !important;
         }
 
         .rcpl-app .rcpl-sidebar nav section > div {
           display: flex !important;
           flex-direction: column !important;
-          gap: 5px !important;
+          gap: 3px !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-link {
           box-sizing: border-box !important;
           display: flex !important;
           align-items: center !important;
-          gap: 11px !important;
+          gap: 10px !important;
           width: 100% !important;
-          min-height: 46px !important;
+          min-height: 40px !important;
           height: auto !important;
-          padding: 10px 12px !important;
+          padding: 8px 10px !important;
           border: 1px solid transparent !important;
-          border-radius: 10px !important;
+          border-left: 3px solid transparent !important;
+          border-radius: 8px !important;
           background: transparent !important;
-          color: #F5F5F5 !important;
+          color: #1E293B !important;
           font-family: Arial, sans-serif !important;
-          font-size: 14px !important;
+          font-size: 13.5px !important;
           font-weight: 600 !important;
-          line-height: 1.35 !important;
+          line-height: 1.3 !important;
           text-align: left !important;
           white-space: normal !important;
           overflow-wrap: anywhere !important;
-          transition: background .18s ease, border-color .18s ease,
-                      color .18s ease, transform .18s ease !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-link:hover {
-          background: rgba(252, 92, 2, .14) !important;
-          border-color: rgba(252, 92, 2, .45) !important;
-          color: #FFFFFF !important;
-          transform: translateX(2px);
+          background: #F8FAFC !important;
+          border-color: #E2E8F0 !important;
+          border-left-color: #FC5C02 !important;
+          color: #171717 !important;
+          transform: none !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-link-active,
         .rcpl-app .rcpl-sidebar .sidebar-link-active:hover {
-          background: #FC5C02 !important;
-          border-color: #FC5C02 !important;
-          color: #FFFFFF !important;
-          box-shadow: 0 4px 13px rgba(252, 92, 2, .24) !important;
+          background: #FFF3EB !important;
+          border-color: rgba(252, 92, 2, 0.35) !important;
+          border-left: 3px solid #FC5C02 !important;
+          color: #171717 !important;
+          box-shadow: none !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-icon {
           display: inline-flex !important;
           align-items: center !important;
           justify-content: center !important;
-          width: 22px !important;
-          min-width: 22px !important;
-          flex: 0 0 22px !important;
-          color: #E2CEAE !important;
+          width: 20px !important;
+          min-width: 20px !important;
+          flex: 0 0 20px !important;
+          color: #475569 !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-icon svg {
-          width: 19px !important;
-          height: 19px !important;
+          width: 18px !important;
+          height: 18px !important;
           stroke-width: 1.9 !important;
           color: inherit !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-link-active .sidebar-icon {
-          color: #FFFFFF !important;
+          color: #FC5C02 !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-label {
           min-width: 0 !important;
           font-family: Arial, sans-serif !important;
-          font-size: 14px !important;
+          font-size: 13.5px !important;
           font-weight: 600 !important;
-          line-height: 1.35 !important;
+          line-height: 1.3 !important;
         }
 
-        .rcpl-app .rcpl-sidebar .sidebar-link > span[aria-label] {
+        .rcpl-app .rcpl-sidebar .rcpl-sidebar-badge {
           flex: 0 0 auto !important;
-          min-width: 23px !important;
-          padding: 3px 7px !important;
+          min-width: 22px !important;
+          padding: 2px 7px !important;
           border-radius: 20px !important;
           background: #FC5C02 !important;
           color: #FFFFFF !important;
@@ -432,64 +440,53 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
           text-align: center !important;
         }
 
-        .rcpl-app .rcpl-sidebar .rcpl-sidebar-footer {
-          padding: 14px 12px 18px !important;
-          border-top: 1px solid rgba(226, 206, 174, .22) !important;
-          background: #080808 !important;
+        .rcpl-app .rcpl-sidebar .rcpl-sidebar-sublink {
+          padding-left: 14px !important;
+          min-height: 36px !important;
+          font-size: 13px !important;
         }
 
-        .rcpl-app .rcpl-sidebar .rcpl-sidebar-footer > div {
-          min-height: 32px !important;
-          gap: 10px !important;
-          padding: 4px 10px !important;
-          color: #E2CEAE !important;
-          font-family: Arial, sans-serif !important;
-          font-size: 12px !important;
-          font-weight: 600 !important;
+        .rcpl-app .rcpl-sidebar .rcpl-sidebar-footer {
+          padding: 12px 10px 14px !important;
+          border-top: 1px solid #E2E8F0 !important;
+          background: #F8FAFC !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-footer .sidebar-link {
-          margin-top: 7px !important;
-          min-height: 44px !important;
+          margin-top: 4px !important;
+          min-height: 38px !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-brand {
-          border-bottom: 1px solid rgba(226, 206, 174, .22) !important;
+          border-bottom: 1px solid #E2E8F0 !important;
+          background: #FFFFFF !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-tagline {
           font-family: Arial, sans-serif !important;
-          color: #FFFFFF !important;
+          text-align: center !important;
+          color: #475569 !important;
+          font-size: 12px !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-tagline > div:first-child {
-          color: #FC5C02 !important;
+          color: #171717 !important;
           font-size: 19px !important;
           font-weight: 800 !important;
-          letter-spacing: .12em !important;
+          letter-spacing: .10em !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-toggle {
-          border: 1px solid rgba(252, 92, 2, .55) !important;
-          border-radius: 9px !important;
-          background: #171717 !important;
-          color: #FFFFFF !important;
+          border: 1px solid #E2E8F0 !important;
+          border-radius: 8px !important;
+          background: #F8FAFC !important;
+          color: #171717 !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-toggle:hover {
           background: #FC5C02 !important;
+          border-color: #FC5C02 !important;
           color: #FFFFFF !important;
-        }
-
-        @media (max-width: 767px) {
-          .rcpl-app .rcpl-sidebar nav {
-            padding: 18px 12px !important;
-          }
-
-          .rcpl-app .rcpl-sidebar .sidebar-link {
-            min-height: 46px !important;
-            font-size: 14px !important;
-          }
         }
 
         @media (min-width: 768px) {
@@ -502,59 +499,63 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
             padding-left: 0 !important;
           }
 
+          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .rcpl-sidebar-group-title {
+            display: none !important;
+          }
+
           .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .sidebar-link {
             justify-content: center !important;
             gap: 0 !important;
             width: auto !important;
-            margin: 3px 8px !important;
-            padding: 9px 0 !important;
+            margin: 2px 8px !important;
+            padding: 8px 0 !important;
+            border-left-width: 1px !important;
             overflow: hidden !important;
           }
 
-          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .rcpl-sidebar-footer > div {
-            justify-content: center !important;
-            gap: 0 !important;
-            padding: 8px 0 !important;
+          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .sidebar-label,
+          .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .rcpl-sidebar-badge {
+            display: none !important;
           }
         }
-
-        @media (prefers-reduced-motion: reduce) {
-          .rcpl-app .rcpl-sidebar .sidebar-link {
-            transition: none !important;
-          }
-        }
-
-        /* END RCPL V11 COMPLETE SIDEBAR PROFESSIONAL DESIGN */
       `}</style>
-      <div className="rcpl-sidebar-brand border-b border-white/10 px-5 pb-5 pt-6">
+      <div className="rcpl-sidebar-brand px-4 pb-4 pt-5">
         {!mobile && (
           <button
             type="button"
             className="rcpl-sidebar-toggle"
             onClick={onToggleExpand}
-            aria-label={expanded ? "Collapse sidebar" : "Expand sidebar"}
+            aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
             aria-expanded={expanded}
-            title={expanded ? "Collapse sidebar" : "Expand sidebar"}
+            title={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
           >
             {expanded ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
           </button>
         )}
-        <div className="rcpl-sidebar-logo-wrap mb-4 flex w-full items-center justify-center">
+        <div className="rcpl-sidebar-logo-wrap mb-3 flex w-full items-center justify-center">
           <img
             src="/roots-company-logo-removebg-preview.png"
             alt="Roots Industries"
-            className="rcpl-sidebar-logo h-auto w-[50%] max-w-none object-contain mx-auto"
+            className="rcpl-sidebar-logo mx-auto h-auto w-[46%] max-w-none object-contain"
           />
         </div>
-        
-        {(mobile || expanded) && (
-          <div className="rcpl-sidebar-tagline"><div>RCPL</div><div>Impregnation Control System</div></div>
+
+        {showLabels && (
+          <div className="rcpl-sidebar-tagline">
+            <div>RCPL</div>
+            <div>Impregnation Control System</div>
+          </div>
         )}
       </div>
-      <nav className="sidebar-scroll flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Main navigation">
+
+      <nav className="sidebar-scroll flex-1 space-y-5 overflow-y-auto px-2.5 py-4" aria-label="Main navigation">
         {visibleNavigation.map((group) => (
           <section key={group.title}>
-            <h2 className="rcpl-sidebar-group-title mb-2 px-3 text-[10px] font-bold tracking-[0.16em] text-slate-500">{group.title}</h2>
+            {showLabels && (
+              <h2 className="rcpl-sidebar-group-title mb-1.5 px-2.5 text-[11px] font-bold tracking-[0.08em] text-slate-500">
+                {group.title}
+              </h2>
+            )}
             <div className="space-y-1">
               {group.items.map((item) => {
                 const Icon = item.icon
@@ -562,35 +563,112 @@ function Sidebar({ mobile = false, onNavigate, expanded = false, onToggleExpand 
                   <NavLink
                     key={item.to}
                     to={item.to}
+                    end={item.end}
                     onClick={onNavigate}
-                    title={!mobile && !expanded ? item.label : undefined}
+                    title={!showLabels ? item.label : undefined}
                     className={({ isActive }) => `sidebar-link${isActive ? ' sidebar-link-active' : ''}`}
                   >
                     <span className="sidebar-icon" aria-hidden="true">
-                      <Icon size={18} strokeWidth={2} className="h-[18px] w-[18px] shrink-0 text-slate-300" />
+                      <Icon size={18} strokeWidth={1.9} />
                     </span>
                     <span className="sidebar-label flex-1">{item.label}</span>
-                    {item.to === '/notifications' && unread?.unread_count > 0 && (
-                      <span className="sidebar-label rounded-full bg-rose-500 px-1.5 text-[10px] font-bold text-white" aria-label={`${unread.unread_count} unread`}>{unread.unread_count > 99 ? '99+' : unread.unread_count}</span>
-                    )}
                   </NavLink>
                 )
               })}
+
+              {group.title === 'MANAGEMENT' && visibleAdminItems.length > 0 && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={handleAdminToggle}
+                    aria-expanded={adminOpen}
+                    title={!showLabels ? 'Administration' : undefined}
+                    className={`sidebar-link${isAdminRouteActive && !adminOpen ? ' sidebar-link-active' : ''}`}
+                  >
+                    <span className="sidebar-icon" aria-hidden="true">
+                      <FolderCog size={18} strokeWidth={1.9} />
+                    </span>
+                    <span className="sidebar-label flex-1">Administration</span>
+                    {showLabels && (
+                      <span className="sidebar-label text-slate-500" aria-hidden="true">
+                        {adminOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      </span>
+                    )}
+                  </button>
+
+                  {adminOpen && showLabels && (
+                    <div className="mt-1 space-y-1 border-l border-slate-200 pl-2 ml-3" role="group" aria-label="Administration">
+                      {visibleAdminItems.map((item) => {
+                        const Icon = item.icon
+                        return (
+                          <NavLink
+                            key={item.to}
+                            to={item.to}
+                            onClick={onNavigate}
+                            className={({ isActive }) => `sidebar-link rcp-sub rcpl-sidebar-sublink${isActive ? ' sidebar-link-active' : ''}`}
+                          >
+                            <span className="sidebar-icon" aria-hidden="true">
+                              <Icon size={16} strokeWidth={1.9} />
+                            </span>
+                            <span className="sidebar-label flex-1">{item.label}</span>
+                            {item.to === '/notifications' && unread?.unread_count > 0 && (
+                              <span className="rcpl-sidebar-badge" aria-label={`${unread.unread_count} unread`}>
+                                {unread.unread_count > 99 ? '99+' : unread.unread_count}
+                              </span>
+                            )}
+                          </NavLink>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
         ))}
       </nav>
 
-      <div className="rcpl-sidebar-footer border-t border-white/10 p-4">
-        <div className="flex items-center gap-2 px-2 text-xs text-slate-300" aria-live="polite">
-          <span className={`connection-dot ${connected ? 'connection-online' : 'connection-offline'}`} />
-          <span className="sidebar-label">{connected ? 'Live connection' : 'Reconnecting...'}</span>
-        </div>
-        <NavLink to="/profile" onClick={onNavigate} title={!mobile && !expanded ? 'Profile' : undefined} className="sidebar-link mt-3">
-          <span className="sidebar-icon flex items-center justify-center" aria-hidden="true"><UserCircle size={18} strokeWidth={1.8} /></span><span className="sidebar-label">Profile</span>
+      <div className="rcpl-sidebar-footer border-t border-slate-200 p-3">
+        <NavLink
+          to="/connection"
+          onClick={onNavigate}
+          title={!showLabels ? `Live Connection (${connected ? 'Online' : 'Reconnecting'})` : undefined}
+          className={({ isActive }) => `sidebar-link${isActive ? ' sidebar-link-active' : ''}`}
+        >
+          <span className="sidebar-icon" aria-hidden="true">
+            <span className={`connection-dot ${connected ? 'connection-online' : 'connection-offline'}`} />
+          </span>
+          <span className="sidebar-label flex-1">{connected ? 'Live Connection' : 'Reconnecting...'}</span>
         </NavLink>
-        <button type="button" onClick={logout} title={!mobile && !expanded ? 'Logout' : undefined} className="sidebar-link w-full text-left">
-          <span className="sidebar-icon flex items-center justify-center" aria-hidden="true"><LogOut size={18} strokeWidth={1.8} /></span><span className="sidebar-label">Logout</span>
+
+        <NavLink
+          to="/profile"
+          onClick={onNavigate}
+          title={!showLabels ? 'Profile' : undefined}
+          className={({ isActive }) => `sidebar-link${isActive ? ' sidebar-link-active' : ''}`}
+        >
+          <span className="sidebar-icon" aria-hidden="true"><UserCircle size={18} strokeWidth={1.9} /></span>
+          <span className="sidebar-label">Profile</span>
+        </NavLink>
+
+        <NavLink
+          to="/help"
+          onClick={onNavigate}
+          title={!showLabels ? 'Help & Support' : undefined}
+          className={({ isActive }) => `sidebar-link${isActive ? ' sidebar-link-active' : ''}`}
+        >
+          <span className="sidebar-icon" aria-hidden="true"><CircleHelp size={18} strokeWidth={1.9} /></span>
+          <span className="sidebar-label">Help & Support</span>
+        </NavLink>
+
+        <button
+          type="button"
+          onClick={logout}
+          title={!showLabels ? 'Logout' : undefined}
+          className="sidebar-link w-full text-left"
+        >
+          <span className="sidebar-icon" aria-hidden="true"><LogOut size={18} strokeWidth={1.9} /></span>
+          <span className="sidebar-label">Logout</span>
         </button>
       </div>
     </div>
@@ -602,6 +680,8 @@ function Shell() {
   const { user, loading, authError, retrySession } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
   const location = useLocation()
+  const [health] = usePoll(signal => api('/api/health', { signal }), 15000, [], 'topbar:health')
+  const [unread] = usePoll(signal => api('/api/notifications/unread-count', { signal }), 15000, [], 'topbar:unread')
 
   const [sidebarExpanded, setSidebarExpanded] = useState(false)
 
@@ -661,7 +741,7 @@ function Shell() {
       )}
 
       <div className="min-w-0 flex-1">
-        <header className="rcpl-topbar sticky top-0 z-30 flex h-[56px] items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur md:px-7 print:hidden">
+        <header className="rcpl-topbar sticky top-0 z-30 flex h-[58px] items-center justify-between border-b border-[#E5E7EB] bg-white px-4 md:px-7 print:hidden">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -672,17 +752,36 @@ function Shell() {
             >
               <Menu size={18} aria-hidden="true" />
             </button>
+            <img
+              src="/roots-company-logo-removebg-preview.png"
+              alt="RCPL"
+              className="hidden h-7 w-auto object-contain sm:block"
+            />
             <div className="min-w-0">
-              <div className="truncate text-[10px] font-semibold tracking-[0.14em] text-slate-400">RCPL INDUSTRIAL MONITOR</div>
-              <div className="truncate text-sm font-semibold text-slate-800 md:text-base">{currentTitle}</div>
+              <div className="truncate text-[10px] font-bold tracking-[0.14em] text-[#667085]">RCPL IMPREGNATION MONITOR</div>
+              <div className="truncate text-sm font-bold text-[#202124] md:text-base">{currentTitle}</div>
             </div>
           </div>
-          <div className="ml-3 flex shrink-0 items-center gap-3 text-xs text-slate-500">
-            <span className="hidden items-center gap-2 sm:flex">
+          <div className="ml-3 flex shrink-0 items-center gap-2.5 text-xs text-[#667085]">
+            <span className="hidden items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#F5F6F8] px-2.5 py-1 font-medium text-[#202124] lg:inline-flex">
               <span className={`connection-dot ${connected ? 'connection-online' : 'connection-offline'}`} />
-              {connected ? 'System connected' : 'Reconnecting'}
+              {connected ? 'Live WS' : 'Reconnecting'}
             </span>
-            <span className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-600">Plant Monitoring</span>
+            <span className="hidden items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#F5F6F8] px-2.5 py-1 font-medium text-[#202124] xl:inline-flex">
+              <span className={`connection-dot ${health?.status === 'ok' ? 'connection-online' : 'connection-offline'}`} />
+              Backend {health?.status === 'ok' ? 'OK' : 'Checking'}
+            </span>
+            <span className="hidden items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#F5F6F8] px-2.5 py-1 font-medium text-[#202124] xl:inline-flex">
+              AI {health?.model_loaded ? 'Ready' : 'Standby'}
+            </span>
+            <NavLink to="/notifications" className="relative inline-flex items-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 font-semibold text-[#202124] hover:bg-[#F5F6F8]">
+              <BellRing size={14} className="text-[#F47700]" />
+              <span>{unread?.unread_count ?? 0}</span>
+            </NavLink>
+            <NavLink to="/profile" className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#202124] px-2.5 py-1 font-semibold text-white hover:bg-[#181818]">
+              <UserCircle size={14} />
+              <span className="hidden sm:inline">{user?.username || 'User'}</span>
+            </NavLink>
           </div>
         </header>
 
@@ -698,11 +797,13 @@ function Shell() {
               <Route path="/video" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><VideoAnalysis /></RoleGuard>} />
               <Route path="/zones" element={<ZoneSetup />} />
               <Route path="/batches" element={<Batches />} />
+              <Route path="/basket-evidence" element={<BasketImageCapture />} />
               <Route path="/process" element={<ProcessMonitoring />} />
               <Route path="/alerts" element={<Alerts />} />
               <Route path="/reports" element={<Reports />} />
               <Route path="/shifts" element={<Shifts />} />
               <Route path="/users" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><AccountManagement endpoint="/api/users/" accountRole="USER" title="User Management" description="Manage user accounts according to your account role and permissions." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
+              <Route path="/logs" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><UserAdminLogs /></RoleGuard>} />
               <Route path="/user-log" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/users" title="User Log" description="Monitor recorded activities performed by user accounts." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
               <Route path="/admins" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AccountManagement endpoint="/api/admins/" accountRole="ADMIN" title="Admin Management" description="Create and manage Admin accounts across the system." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />
               <Route path="/admin-log" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/admins" title="Admin Log" description="Monitor recorded activities performed by Admin accounts." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />

@@ -12,7 +12,8 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import (admins, auth, batches, cameras, digital_log, evidence, global_live, global_live_runtime, logs,
                   memory_video, recovery, sessions, uploads, users, machines, shifts, analytics, audit,
-                  system_settings, backup, notifications, help_support, profile, connection, water_monitoring)
+                  system_settings, backup, notifications, help_support, profile, connection, water_monitoring,
+                  master_dashboard)
 from .core.config import BACKEND_DIR, get_settings
 from .database.models import User
 from .database.models_ext import RevokedToken
@@ -92,7 +93,8 @@ app.include_router(recovery.router)
 for r in (uploads.router, cameras.router, sessions.router, batches.router, digital_log.router, machines.router,   # digital_log = Digital Log Sheet
           shifts.router, analytics.router, audit.router, system_settings.router, backup.router,
           notifications.router, help_support.router, profile.router, connection.router, global_live.router,
-          global_live_runtime.router, memory_video.router, evidence.router, water_monitoring.router):
+          global_live_runtime.router, memory_video.router, evidence.router, water_monitoring.router,
+          master_dashboard.router):
     app.include_router(r)
 
 

@@ -98,3 +98,61 @@ class RevokedToken(Base):
     user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     revoked_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+# ---------- CLEANING VERIFICATION ----------
+class CleaningVerification(Base):
+    """Tank cleaning verification workflow (Drain -> Wash -> Wash Evidence -> Rinse -> Refill -> Operator -> Supervisor)."""
+    __tablename__ = "cleaning_verifications"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    tank_name: Mapped[str] = mapped_column(String(80))
+    cycle_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    drain_done: Mapped[bool] = mapped_column(Boolean, default=False)
+    wash_done: Mapped[bool] = mapped_column(Boolean, default=False)
+    wash_evidence_note: Mapped[str] = mapped_column(Text, default="")
+    rinse_done: Mapped[bool] = mapped_column(Boolean, default=False)
+    refill_done: Mapped[bool] = mapped_column(Boolean, default=False)
+    operator_verified_by: Mapped[str] = mapped_column(String(80), default="")
+    operator_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    supervisor_approved_by: Mapped[str] = mapped_column(String(80), default="")
+    supervisor_approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", index=True)  # PENDING | IN_PROGRESS | AWAITING_APPROVAL | APPROVED
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+# ---------- ALERT LIFECYCLE ----------
+class AlertLifecycle(Base):
+    """Tracks acknowledge / resolve / assign / escalate lifecycle for operational alerts."""
+    __tablename__ = "alert_lifecycles"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    alert_key: Mapped[str] = mapped_column(String(160), unique=True, index=True)
+    alert_type: Mapped[str] = mapped_column(String(60), index=True)
+    severity: Mapped[str] = mapped_column(String(20), default="warning")
+    zone_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    basket_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVE", index=True)  # ACTIVE | ACKNOWLEDGED | RESOLVED | ESCALATED
+    assigned_owner: Mapped[str] = mapped_column(String(80), default="")
+    acknowledged_by: Mapped[str] = mapped_column(String(80), default="")
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolved_by: Mapped[str] = mapped_column(String(80), default="")
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    escalated_by: Mapped[str] = mapped_column(String(80), default="")
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    escalation_reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+# ---------- PRODUCTION TARGETS ----------
+class ProductionTarget(Base):
+    """Configurable production and cycle-time targets per period."""
+    __tablename__ = "production_targets"
+    period_key: Mapped[str] = mapped_column(String(24), primary_key=True)  # today | 7d | month
+    target_baskets: Mapped[int] = mapped_column(Integer, default=40)
+    target_cycle_time_s: Mapped[float] = mapped_column(Integer, default=900)
+    updated_by: Mapped[str] = mapped_column(String(80), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

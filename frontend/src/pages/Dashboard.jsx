@@ -1,1360 +1,978 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, fmtDur, usePoll, useAuth, useLive } from '../api.jsx'
-import ReportTable from '../components/ReportTable.jsx'
+import { api, fmtDur, useAuth, useLive, usePoll } from '../api.jsx'
 import { Banner } from '../components/ui.jsx'
-import { PageHeader } from '../components/common.jsx'
+import StreamImg from '../StreamImg.jsx'
+import LiveZoneOverlay from '../components/LiveZoneOverlay.jsx'
 import {
-  Activity, Boxes, CheckCircle2, Clock3, Droplets, Package,
-  Radio, Video, Camera, Cpu, BarChart3, Layers3, FileSpreadsheet,
-  Gauge, TrendingUp, ArrowUpRight, ShieldCheck, Wifi,
-  Database, Factory, CalendarDays, CircleDot, ChevronRight
-} from 'lucide-react'
+  Activity,
+  BarChart3,
+  BellRing,
+  BrainCircuit,
+  CalendarDays,
+  Camera,
+  ChartNoAxesCombined,
+  Droplets,
+  Factory,
+  FileSpreadsheet,
+  Gauge,
+  ImagePlus,
+  Layers,
+  Package,
+  Radio,
+  RcplTankIcon,
+  ScanEye,
+  Timer,
+  Video,
+  X,
+} from '../assets/icons/index.js'
+import { CAMERA_SLOTS } from '../assets/camera/index.js'
+import { ZONE_DEFINITIONS } from '../assets/zones/index.js'
 
-const zones = [
-  { id: 'Z1', name: 'VIP Tank', color: '#e85d04' },
-  { id: 'Z2', name: 'Drain Tank 1', color: '#f48c06' },
-  { id: 'Z3', name: 'Drain Tank 2', color: '#ffba08' },
-  { id: 'Z4', name: 'Cold Water 1', color: '#22c55e' },
-  { id: 'Z5', name: 'Hot Water 1', color: '#3b82f6' },
-  { id: 'Z6', name: 'Cold Water 2', color: '#a855f7' },
-  { id: 'Z7', name: 'Hot Water 2', color: '#ec4899' },
+const DATE_PRESETS = [
+  { id: 'today', label: 'Today' },
+  { id: '7d', label: '7 Days' },
+  { id: '30d', label: '30 Days' },
+  { id: 'custom', label: 'Custom' },
 ]
 
-const navigationCards = [
-  { label: 'AI Process Dashboard', path: '/live', icon: Radio, description: 'Global LIVE production dashboard', accent: '#e85d04', soft: '#fff0e5' },
-  { label: 'Video Analysis', path: '/video', icon: Video, description: 'Video processing and detection', roles: ['ADMIN', 'SUPER_ADMIN'], accent: '#e85d04', soft: '#fff0e5' },
-  { label: 'Camera Management', path: '/camera', icon: Camera, description: 'Camera setup and configuration', accent: '#e85d04', soft: '#fff0e5' },
-  { label: 'Machine Connection', path: '/machines', icon: Cpu, description: 'Machine connectivity', roles: ['ADMIN', 'SUPER_ADMIN'], accent: '#e85d04', soft: '#fff0e5' },
-  { label: 'Batch Management', path: '/batches', icon: Package, description: 'Production batches and basket records', accent: '#e85d04', soft: '#fff0e5' },
-  { label: 'Process Monitoring', path: '/process', icon: Activity, description: 'Production process status', accent: '#e85d04', soft: '#fff0e5' },
-  { label: 'Reports & Analytics', path: '/reports', icon: BarChart3, description: 'Production reports and analytics', accent: '#e85d04', soft: '#fff0e5' },
-  { label: 'Digital Log Sheet', path: '/digital-dashboard', icon: FileSpreadsheet, description: 'Digital production records', accent: '#e85d04', soft: '#fff0e5' },
-]
+const ALL_MONITORING_ZONES = ZONE_DEFINITIONS
+const WATER_MONITORED_ZONE_IDS = ['Z1', 'Z4', 'Z5', 'Z6', 'Z7']
 
-const statusColors = {
-  completed: '#6a994e',
-  active: '#e85d04',
-  incomplete: '#ffba08',
-}
-
-function SectionHeading({ title, note, icon: Icon, action, compact = false }) {
+function SectionHeaderBlock({ title, subtitle, right, icon: Icon = Layers, compact = false }) {
   return (
-    <div className={`rd-section-heading ${compact ? "rd-production-summary-heading" : ""}`}>
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="rd-heading-icon"><Icon size={19} /></span>
+    <div
+      className="rcpl-section-header-box flex w-full flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-[#D6DEE8] px-4 py-3.5"
+      style={{
+        backgroundColor: '#E8EDF4',
+        boxSizing: 'border-box',
+      }}
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white text-[#F47700] shadow-sm">
+          <Icon size={compact ? 13 : 14} />
+        </span>
         <div className="min-w-0">
-          <h2>{title}</h2>
-          {note && <p className="rd-section-note">{note}</p>}
+          <h2
+            className="rcpl-section-header-title truncate text-xs tracking-tight"
+            style={{ color: '#171717', fontWeight: 600 }}
+          >
+            {title}
+          </h2>
+          {subtitle && (
+            <p
+              className="rcpl-section-header-subtitle truncate text-[11px]"
+              style={{ color: '#171717', fontWeight: 400 }}
+            >
+              {subtitle}
+            </p>
+          )}
         </div>
       </div>
-      {action}
+      {right && <div className="shrink-0 text-[11px]">{right}</div>}
     </div>
   )
 }
 
-function MetricCard({ label, value, note, icon: Icon, tone, index }) {
+function SectionCard({ title, subtitle, right, icon: Icon = Layers, children, className = '' }) {
   return (
-    <article className={`rd-metric rd-tone-${tone}`}>
-      <div className="flex items-start justify-between gap-3">
-        <span className="rd-metric-icon"><Icon size={20} strokeWidth={1.9} /></span>
-        <span className="rd-metric-index">{String(index).padStart(2, '0')}</span>
+    <section className={`overflow-hidden rounded-lg border border-[#D6DEE8] bg-white shadow-sm ${className}`}>
+      <SectionHeaderBlock title={title} subtitle={subtitle} right={right} icon={Icon} />
+      <div className="bg-white">
+        {children}
       </div>
-      <div className="mt-5">
-        <p className="rd-metric-label">{label}</p>
-        <p className="rd-metric-value">{value ?? '—'}</p>
-        <p className="rd-metric-note">{note}</p>
-      </div>
-    </article>
+    </section>
   )
 }
 
-function Panel({ title, subtitle, children, className = '' }) {
+function ProductionMetricTile({ icon: Icon, title, value, sub, delta, to, bg, iconBg, iconColor, progressPct }) {
   return (
-    <article className={`rd-panel ${className}`}>
-      <div className="rd-panel-heading">
-        <div>
-          <h3>{title}</h3>
-          {subtitle && <p>{subtitle}</p>}
-        </div>
+    <Link
+      to={to || '/'}
+      className="group flex h-full flex-col justify-between rounded-lg border border-[#E5E7EB] p-2.5 shadow-sm transition hover:border-[#F47700]"
+      style={{ backgroundColor: bg }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-[11px] font-bold text-[#202124]">{title}</span>
+        <span
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md shadow-sm"
+          style={{ backgroundColor: iconBg, color: iconColor }}
+        >
+          <Icon size={14} />
+        </span>
       </div>
-      {children}
-    </article>
-  )
-}
-
-function EmptyChart({ message = 'No recorded data available for this period.' }) {
-  return (
-    <div className="rd-empty">
-      <BarChart3 size={24} strokeWidth={1.5} />
-      <span>{message}</span>
-    </div>
-  )
-}
-
-function StatusChart({ totals }) {
-  const items = [
-    { key: 'completed', label: 'Completed', value: Number(totals?.completed || 0), color: statusColors.completed },
-    { key: 'active', label: 'Active', value: Number(totals?.active || 0), color: statusColors.active },
-    { key: 'incomplete', label: 'Incomplete', value: Number(totals?.incomplete || 0), color: statusColors.incomplete },
-  ]
-  const total = items.reduce((sum, item) => sum + item.value, 0)
-
-  if (!total) return <EmptyChart />
-
-  return (
-    <div className="rd-status-content">
-      <div className="rd-status-total">
-        <div>
-          <span>Recorded baskets</span>
-          <strong>{total}</strong>
-        </div>
-        <span className="rd-data-indicator"><CircleDot size={12} /> Period data</span>
-      </div>
-      <div className="rd-stacked-bar">
-        {items.map(item => item.value > 0 && (
-          <span key={item.key} style={{ width: `${item.value / total * 100}%`, background: item.color }} />
-        ))}
-      </div>
-      <div className="rd-status-list">
-        {items.map(item => (
-          <div className="rd-status-row" key={item.key}>
-            <span className="rd-status-name">
-              <i style={{ background: item.color }} />
-              {item.label}
+      <div className="mt-1.5">
+        <div className="text-lg font-extrabold leading-tight tracking-tight text-[#171717]">{value}</div>
+        {progressPct != null && (
+          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/80">
+            <div className="h-full rounded-full bg-[#F47700]" style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }} />
+          </div>
+        )}
+        <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-[#6B7280]">
+          <span className="truncate">{sub}</span>
+          {delta != null && (
+            <span className={`shrink-0 rounded bg-white px-1.5 py-0.5 font-bold ${delta >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+              {delta >= 0 ? `+${delta}%` : `${delta}%`}
             </span>
-            <strong>{item.value}</strong>
-            <span>{(item.value / total * 100).toFixed(1)}%</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function TrendChart({ rows }) {
-  if (!rows?.length) return <EmptyChart />
-
-  const max = Math.max(1, ...rows.map(row => Number(row.baskets || 0)))
-
-  return (
-    <div className="rd-trend">
-      <div className="rd-chart-grid">
-        {[100, 75, 50, 25, 0].map(value => (
-          <div className="rd-grid-line" key={value}>
-            <span>{Math.round(max * value / 100)}</span>
-            <i />
-          </div>
-        ))}
-      </div>
-      <div className="rd-bars">
-        {rows.map((row, index) => {
-          const baskets = Number(row.baskets || 0)
-          const completed = Number(row.completed || 0)
-          const height = baskets ? Math.max(4, baskets / max * 100) : 2
-          const completedHeight = baskets ? completed / baskets * height : 0
-          return (
-            <div className="rd-bar-column" key={`${row.period}-${index}`}>
-              <strong>{baskets}</strong>
-              <div className="rd-bar-track">
-                <div className="rd-bar-total" style={{ height: `${height}%` }}>
-                  <span className="rd-bar-completed" style={{ height: `${completedHeight}%` }} />
-                </div>
-              </div>
-              <span className="rd-bar-label">{row.period}</span>
-            </div>
-          )
-        })}
-      </div>
-      <div className="rd-chart-legend">
-        <span><i className="rd-legend-total" /> Total baskets</span>
-        <span><i className="rd-legend-completed" /> Completed</span>
-      </div>
-    </div>
-  )
-}
-
-function TankHistoryChart({ rows }) {
-  const values = zones.map(zone => {
-    const found = rows?.find(item => item.zone_id === zone.id)
-    return { ...zone, visits: Number(found?.visits || 0), dwell: found?.avg_dwell_s }
-  })
-  const max = Math.max(1, ...values.map(item => item.visits))
-
-  if (!values.some(item => item.visits > 0)) return <EmptyChart />
-
-  return (
-    <div className="rd-tank-history">
-      {values.map(zone => (
-        <div className="rd-tank-history-row" key={zone.id}>
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="rd-zone-dot" style={{ background: zone.color }} />
-              <div>
-                <strong>{zone.id}</strong>
-                <span>{zone.name}</span>
-              </div>
-            </div>
-            <b>{zone.visits}</b>
-          </div>
-          <div className="rd-progress-track">
-            <span style={{ width: `${zone.visits / max * 100}%`, background: zone.color }} />
-          </div>
-          <p>Average dwell: {zone.dwell == null ? 'Not available' : fmtDur(zone.dwell)}</p>
+          )}
         </div>
-      ))}
-    </div>
+      </div>
+    </Link>
   )
 }
 
-function ShiftChart({ rows }) {
-  if (!rows?.length || !rows.some(row => Number(row.baskets || 0) > 0)) return <EmptyChart />
+function normalizeCameraStatus(rawStatus, hasFrame) {
+  const s = String(rawStatus || '').toUpperCase()
+  if (['CONNECTED', 'ONLINE', 'STREAMING'].includes(s)) return hasFrame ? 'ONLINE' : 'CONNECTING'
+  if (s === 'STALE') return 'STALE'
+  if (s === 'CONNECTING') return 'CONNECTING'
+  if (s === 'NOT_CONFIGURED' || s === 'NOT CONFIGURED') return 'NOT CONFIGURED'
+  if (s === 'DISCONNECTED' || s === 'OFFLINE' || s === 'ERROR') return 'OFFLINE'
+  return s || 'NOT CONFIGURED'
+}
 
-  const max = Math.max(1, ...rows.map(row => Number(row.baskets || 0)))
-  const colors = ['#e85d04', '#f48c06', '#ffba08', '#c94b00', '#f48c06']
+function DashboardCameraTile({ cam, runtimeCam, zones, onFullscreen }) {
+  const imgRef = useRef(null)
+  const status = normalizeCameraStatus(runtimeCam?.status, Boolean(runtimeCam?.last_frame_at))
+  const online = status === 'ONLINE'
+  const streamUrl = `/api/global-live/cameras/${encodeURIComponent(cam.camera_id)}/stream`
+  const detections = Array.isArray(runtimeCam?.detections) ? runtimeCam.detections : []
+  const topDet = detections[0] || null
 
   return (
-    <div className="rd-shift-list">
-      {rows.map((row, index) => (
-        <div className="rd-shift-row" key={`${row.shift}-${index}`}>
-          <div className="flex items-center justify-between gap-3">
-            <strong>{row.shift}</strong>
-            <span>{row.baskets} baskets · {row.completed} completed</span>
-          </div>
-          <div className="rd-progress-track">
-            <span style={{ width: `${Number(row.baskets || 0) / max * 100}%`, background: colors[index % colors.length] }} />
-          </div>
+    <div className="flex flex-col overflow-hidden rounded-lg border border-[#E5E7EB] bg-white">
+      <div className="flex h-10 items-center justify-between border-b border-[#242424] bg-[#171717] px-2.5 text-white">
+        <div className="min-w-0">
+          <div className="truncate text-xs font-bold">{cam.camera_id}</div>
+          <div className="truncate text-[10px] text-slate-300">{cam.zones.join(' / ')}</div>
         </div>
-      ))}
+        <span
+          className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+            online ? 'text-[#16A34A]' : status === 'CONNECTING' ? 'text-[#F47700]' : 'text-[#DC2626]'
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              online ? 'bg-[#16A34A]' : status === 'CONNECTING' ? 'bg-[#F47700]' : 'bg-[#DC2626]'
+            }`}
+          />
+          {status}
+        </span>
+      </div>
+
+      <div className="relative aspect-video w-full bg-[#171717]">
+        {online ? (
+          <>
+            <StreamImg ref={imgRef} src={streamUrl} alt={cam.camera_id} className="h-full w-full object-cover" />
+            <LiveZoneOverlay imageRef={imgRef} zones={zones} />
+          </>
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-1 p-2 text-center text-[11px] text-slate-400">
+            <Camera size={16} />
+            <span>{status}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="space-y-0.5 border-t border-[#E5E7EB] bg-[#F3F4F6] px-2 py-1.5 text-[10px] text-[#6B7280]">
+        <div className="flex items-center justify-between">
+          <span className="truncate font-semibold text-[#202124]">
+            {topDet ? `${topDet.class_name || 'Basket'} (${Math.round((topDet.confidence || 0) * 100)}%)` : 'NO DETECTION'}
+          </span>
+          <span>FPS: <strong className="text-[#202124]">{runtimeCam?.camera_fps ?? 'N/A'}</strong></span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="truncate">{runtimeCam?.last_frame_at ? String(runtimeCam.last_frame_at) : 'No Frame'}</span>
+          <button
+            type="button"
+            onClick={() => onFullscreen({ ...cam, status, online, streamUrl, runtimeCam })}
+            className="font-bold text-[#F47700] hover:text-[#D96500]"
+          >
+            Fullscreen
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
 
 export default function Dashboard() {
   const { user } = useAuth()
-  const { connected } = useLive()
+  const liveCtx = useLive()
+  const connected = Boolean(liveCtx?.connected)
+  const [range, setRange] = useState('today')
+  const [customFrom, setCustomFrom] = useState('')
+  const [customTo, setCustomTo] = useState('')
+  const [liveSearch, setLiveSearch] = useState('')
+  const [eventSearch, setEventSearch] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [actionSuccess, setActionSuccess] = useState('')
+  const [selectedEvidence, setSelectedEvidence] = useState(null)
+  const [fullscreenCam, setFullscreenCam] = useState(null)
+  const [alertHistoryOpen, setAlertHistoryOpen] = useState(false)
+  const [alertHistory, setAlertHistory] = useState([])
 
-  const [st, err] = usePoll(signal => api('/api/stats', { signal }), 2000, [], 'dashboard:stats')
-  const [rep, repErr] = usePoll(signal => api('/api/report?limit=8', { signal }), 5000, [], 'dashboard:report')
-  const [connection, connectionErr] = usePoll(signal => api('/api/connection', { signal }), 5000, [], 'dashboard:connection')
-  // Production analytics date filter (kaali-na backend kadaisi 7 naal edukkum)
-  const [anFrom, setAnFrom] = useState('')   // From date
-  const [anTo, setAnTo] = useState('')       // To date
-  // select panna date-a mattum query-la serkkum
-  const anQuery = new URLSearchParams({
-    ...(anFrom && { date_from: anFrom }),
-    ...(anTo && { date_to: anTo }),
-  }).toString()
-  // date maarina udane pudhu data edukkum
-  const [analytics, analyticsErr] = usePoll(signal => api(`/api/reports/summary?${anQuery}`, { signal }), 15000, [anQuery], `dashboard:summary:${anQuery}`)
-  const [globalProcess, globalProcessErr] = usePoll(
-    signal => api('/api/global-live/runtime/process/status', { signal }),
+  const query = useMemo(() => {
+    const params = new URLSearchParams({ range })
+    if (range === 'custom') {
+      if (customFrom) params.set('date_from', customFrom)
+      if (customTo) params.set('date_to', customTo)
+    }
+    return params.toString()
+  }, [range, customFrom, customTo])
+
+  const [overview, overviewErr, refreshOverview] = usePoll(
+    (signal) => api(`/api/master-dashboard/overview?${query}`, { signal }),
     5000,
+    [query],
+    `master-dashboard:${query}`,
+  )
+
+  const [processStatus] = usePoll(
+    (signal) => api('/api/global-live/runtime/process/status', { signal }),
+    4000,
     [],
-    'dashboard:global-process',
+    'master-dashboard:process-status',
   )
 
-  const role = user?.role
-  const visibleCards = navigationCards.filter(
-    item => !item.roles || item.roles.includes(role)
+  const [liveRecords] = usePoll(
+    (signal) => api('/api/global-live/runtime/records?page=1&page_size=15', { signal }),
+    4000,
+    [],
+    'master-dashboard:live-records',
   )
 
-  const byZone = st?.by_zone || {}
-  const globalOccupancy = Array.isArray(globalProcess?.occupancy)
-    ? globalProcess.occupancy
-    : []
-  const zoneValues = zones.map(zone => {
-    const liveZone = globalOccupancy.find(item => item.zone_id === zone.id)
+  const [runtimeCams] = usePoll(
+    (signal) => api('/api/global-live/runtime/cameras', { signal }),
+    4000,
+    [],
+    'master-dashboard:runtime-cams',
+  )
+
+  const [zoneOverlays] = usePoll(
+    (signal) => api('/api/global-live/overlays', { signal }),
+    15000,
+    [],
+    'master-dashboard:overlays',
+  )
+
+  useEffect(() => {
+    if (!liveCtx?.subscribe) return undefined
+    const unsubs = [
+      liveCtx.subscribe('global_live_event', () => {
+        refreshOverview()
+      }),
+      liveCtx.subscribe('anomaly', () => {
+        refreshOverview()
+      }),
+    ]
+    return () => unsubs.forEach((fn) => typeof fn === 'function' && fn())
+  }, [liveCtx, refreshOverview])
+
+  const kpis = overview?.kpis || {}
+  const cameraHealthList = overview?.camera_health || []
+  const runtimeCamList = Array.isArray(runtimeCams?.cameras) ? runtimeCams.cameras : (Array.isArray(runtimeCams) ? runtimeCams : [])
+  const runtimeCamMap = Object.fromEntries(runtimeCamList.map((c) => [c.camera_id, c]))
+  const camHealthMap = Object.fromEntries(cameraHealthList.map((c) => [c.camera_id, c]))
+  const overlayMap = zoneOverlays?.cameras || zoneOverlays || {}
+
+  const activeBaskets = Array.isArray(processStatus?.active_baskets) ? processStatus.active_baskets : []
+  const currentLive = activeBaskets[0] || null
+  const recordRows = Array.isArray(liveRecords?.items) ? liveRecords.items : (Array.isArray(liveRecords?.rows) ? liveRecords.rows : [])
+  const overdueRows = recordRows.filter((r) => String(r.process_status || '').toUpperCase() === 'OVERDUE' || r.overdue)
+
+  const filteredLiveRecords = useMemo(() => {
+    const term = liveSearch.trim().toLowerCase()
+    if (!term) return recordRows
+    return recordRows.filter((r) =>
+      [r.basket_id, r.batch_id, r.camera_id, r.current_zone, r.process_status, r.tracking_status]
+        .some((v) => String(v || '').toLowerCase().includes(term)),
+    )
+  }, [recordRows, liveSearch])
+
+  const filteredEvents = useMemo(() => {
+    const list = overview?.recent_events || []
+    const term = eventSearch.trim().toLowerCase()
+    if (!term) return list
+    return list.filter((ev) =>
+      [ev.basket_id, ev.batch_id, ev.zone_id, ev.camera_id, ev.event].some((v) => String(v || '').toLowerCase().includes(term)),
+    )
+  }, [overview?.recent_events, eventSearch])
+
+  const waterCareTanks = WATER_MONITORED_ZONE_IDS.map((zid) => {
+    const occ = (overview?.tank_occupancy || []).find((t) => t.zone_id === zid)
+    const water = (overview?.tank_water_care || []).find((w) => w.zone_id === zid)
     return {
-      ...zone,
-      count: liveZone ? Number(liveZone.occupancy || 0) : Number(byZone[zone.id] || 0),
+      zone_id: zid,
+      name: water?.tank_name || occ?.name || zid,
+      occupancy: occ?.occupancy ?? null,
+      capacity: occ?.capacity ?? null,
+      pct: occ?.pct ?? 0,
+      cleaning_status: occ?.cleaning_status || 'Not Configured',
+      sensor_configured: Boolean(water?.sensor_configured),
+      water_state: water?.state || 'Not Configured',
     }
   })
-  const zoneTotal = zoneValues.reduce((sum, zone) => sum + zone.count, 0)
-  const maxZone = Math.max(1, ...zoneValues.map(zone => zone.count))
 
-  const cameras = connection?.cameras || []
-  const machines = connection?.machines || []
-  const onlineCameras = cameras.filter(c =>
-    ['ONLINE', 'STREAMING'].includes(String(c.status).toUpperCase())
-  ).length
-  const onlineMachines = machines.filter(m =>
-    String(m.status).toUpperCase() === 'ONLINE'
-  ).length
+  const activeSession = overview?.active_session
+  const visitedCoreSet = new Set(currentLive?.visited_zones || activeSession?.visited_zones || [])
+  const currentCoreZone = currentLive?.current_zone || activeSession?.current_zone || null
+  const movementZones = ALL_MONITORING_ZONES.map((z) => {
+    const occ = (overview?.tank_occupancy || []).find((t) => t.zone_id === z.id)
+    return { id: z.id, name: occ?.name || z.name }
+  })
 
-  const totals = analytics?.totals
-  const periodLabel = analytics?.date_from && analytics?.date_to
-    ? `${analytics.date_from} to ${analytics.date_to}`
-    : 'Last 7 days'
+  async function handleAlertAction(alertItem, action) {
+    setActionError('')
+    setActionSuccess('')
+    try {
+      await api('/api/master-dashboard/alerts/action', {
+        method: 'POST',
+        body: {
+          alert_key: alertItem.alert_key,
+          alert_type: alertItem.alert_type,
+          severity: alertItem.severity,
+          zone_id: alertItem.zone_id,
+          basket_id: alertItem.basket_id,
+          message: alertItem.message,
+          action,
+          assigned_owner: user?.username || 'Operator',
+        },
+      })
+      setActionSuccess(`Alert ${action}d successfully.`)
+      refreshOverview()
+    } catch (err) {
+      setActionError(err.message || 'Failed to update alert lifecycle.')
+    }
+  }
+
+  async function openAlertHistory() {
+    setAlertHistoryOpen(true)
+    try {
+      const res = await api('/api/master-dashboard/alerts/history?limit=50')
+      setAlertHistory(res?.items || [])
+    } catch (err) {
+      setActionError(err.message || 'Unable to load alert history.')
+    }
+  }
 
   return (
-    <div id="rcpl-dashboard-typography" className="rd-dashboard">
-      <style>{`
-        .rcpl-app .rd-dashboard .rd-production-summary-heading {
-          gap: 10px;
-          margin-bottom: 14px;
-        }
-        .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-heading-icon {
-          width: 36px !important;
-          height: 36px !important;
-          flex: 0 0 36px !important;
-          border-radius: 11px !important;
-        }
-        .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-heading-icon svg {
-          width: 17px;
-          height: 17px;
-        }
-        .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-eyebrow {
-          font-size: 11px !important;
-          line-height: 1.3 !important;
-        }
-        .rcpl-app .rd-dashboard .rd-production-summary-heading h2 {
-          font-size: 20px !important;
-          line-height: 1.25 !important;
-        }
-        .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-section-note {
-          font-size: 13px !important;
-          line-height: 1.4 !important;
-        }
-        @media (max-width: 640px) {
-          .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-heading-icon {
-            width: 32px !important;
-            height: 32px !important;
-            flex-basis: 32px !important;
-          }
-          .rcpl-app .rd-dashboard .rd-production-summary-heading h2 {
-            font-size: 18px !important;
-          }
-          .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-section-note {
-            font-size: 12px !important;
-          }
-        }
-
-      /* RCPL V11 - Production Summary heading alignment only */
-      .rcpl-app .rd-dashboard .rd-production-summary-heading {
-        display: flex !important;
-        align-items: flex-start !important;
-        justify-content: flex-start !important;
-        width: 100%;
-        gap: 10px !important;
-        margin-bottom: 14px;
-      }
-
-      .rcpl-app .rd-dashboard .rd-production-summary-heading > div:first-child {
-        display: flex !important;
-        align-items: flex-start !important;
-        justify-content: flex-start !important;
-        gap: 11px !important;
-        width: 100%;
-        min-width: 0;
-        text-align: left !important;
-      }
-
-      .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-heading-icon {
-        flex: 0 0 34px !important;
-        width: 34px !important;
-        height: 34px !important;
-        margin-top: 2px;
-      }
-
-      .rcpl-app .rd-dashboard .rd-production-summary-heading > div:first-child > div {
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: flex-start !important;
-        justify-content: flex-start !important;
-        flex: 1 1 auto;
-        min-width: 0;
-        text-align: left !important;
-      }
-
-      .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-eyebrow {
-        width: 100%;
-        margin: 0 0 2px 0 !important;
-        font-size: 10px !important;
-        line-height: 1.3 !important;
-        text-align: left !important;
-      }
-
-      .rcpl-app .rd-dashboard .rd-production-summary-heading h2 {
-        width: 100%;
-        margin: 0 !important;
-        font-size: 19px !important;
-        line-height: 1.25 !important;
-        text-align: left !important;
-      }
-
-      .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-section-note {
-        width: 100%;
-        margin: 3px 0 0 0 !important;
-        font-size: 13px !important;
-        line-height: 1.4 !important;
-        text-align: left !important;
-      }
-
-      @media (max-width: 640px) {
-        .rcpl-app .rd-dashboard .rd-production-summary-heading > div:first-child {
-          gap: 9px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-heading-icon {
-          flex-basis: 32px !important;
-          width: 32px !important;
-          height: 32px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-production-summary-heading h2 {
-          font-size: 18px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-production-summary-heading .rd-section-note {
-          font-size: 12px !important;
-        }
-      }
-
-        /* RCPL V11 - COMPLETE DASHBOARD TYPOGRAPHY REDESIGN */
-
-        .rcpl-app .rd-dashboard,
-        .rcpl-app .rd-dashboard * {
-          font-family: Arial, sans-serif !important;
-        }
-
-        .rcpl-app .rd-dashboard {
-          color: #312B1E;
-          line-height: 1.5;
-          -webkit-font-smoothing: antialiased;
-          text-rendering: optimizeLegibility;
-        }
-
-        /* Main page header */
-        .rcpl-app .rd-dashboard > header {
-          padding: 20px 24px !important;
-          margin-bottom: 22px !important;
-          border-radius: 14px !important;
-        }
-
-        .rcpl-app .rd-dashboard > header h1 {
-          font-size: 26px !important;
-          font-weight: 700 !important;
-          line-height: 1.25 !important;
-          letter-spacing: -0.35px !important;
-        }
-
-        .rcpl-app .rd-dashboard > header p {
-          font-size: 14px !important;
-          line-height: 1.55 !important;
-          margin-top: 6px !important;
-        }
-
-        .rcpl-app .rd-dashboard > header span {
-          font-size: 12px !important;
-          font-weight: 600 !important;
-          line-height: 1.4 !important;
-        }
-
-        /* Section headings */
-        .rcpl-app .rd-dashboard .rd-section-heading {
-          display: flex;
-          align-items: center !important;
-          justify-content: space-between;
-          gap: 14px !important;
-          margin-bottom: 16px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-section-heading > div:first-child {
-          align-items: center !important;
-          gap: 12px !important;
-          min-width: 0;
-        }
-
-        .rcpl-app .rd-dashboard .rd-heading-icon {
-          width: 38px !important;
-          height: 38px !important;
-          min-width: 38px !important;
-          border-radius: 11px !important;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-        }
-
-        .rcpl-app .rd-dashboard .rd-heading-icon svg {
-          width: 19px;
-          height: 19px;
-        }
-
-        .rcpl-app .rd-dashboard .rd-eyebrow {
-          font-size: 11px !important;
-          font-weight: 700 !important;
-          line-height: 1.35 !important;
-          letter-spacing: 0.055em !important;
-          margin: 0 0 3px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-section-heading h2 {
-          font-size: 20px !important;
-          font-weight: 700 !important;
-          line-height: 1.3 !important;
-          letter-spacing: -0.2px !important;
-          margin: 0 !important;
-          color: #312B1E !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-section-heading .rd-section-note,
-        .rcpl-app .rd-dashboard .rd-section-heading p:not(.rd-eyebrow) {
-          font-size: 13px !important;
-          font-weight: 400 !important;
-          line-height: 1.5 !important;
-          margin-top: 4px !important;
-          color: #6b6256 !important;
-        }
-
-        /* Metric cards */
-        .rcpl-app .rd-dashboard .rd-metric {
-          padding: 17px !important;
-          border-radius: 14px !important;
-          min-width: 0;
-        }
-
-        .rcpl-app .rd-dashboard .rd-metric-icon {
-          width: 38px !important;
-          height: 38px !important;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-        }
-
-        .rcpl-app .rd-dashboard .rd-metric-index {
-          font-size: 11px !important;
-          font-weight: 700 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-metric-label {
-          font-size: 12px !important;
-          font-weight: 700 !important;
-          line-height: 1.4 !important;
-          color: #62594d !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-metric-value {
-          font-size: 29px !important;
-          font-weight: 700 !important;
-          line-height: 1.2 !important;
-          letter-spacing: -0.4px !important;
-          margin-top: 5px !important;
-          color: #312B1E !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-metric-note {
-          font-size: 12px !important;
-          font-weight: 400 !important;
-          line-height: 1.45 !important;
-          margin-top: 5px !important;
-          color: #7c7164 !important;
-        }
-
-        /* Panels and analytics */
-        .rcpl-app .rd-dashboard .rd-panel {
-          padding: 18px !important;
-          border-radius: 14px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-panel-heading {
-          margin-bottom: 15px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-panel-heading h3 {
-          font-size: 17px !important;
-          font-weight: 700 !important;
-          line-height: 1.35 !important;
-          color: #312B1E !important;
-          letter-spacing: -0.1px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-panel-heading p {
-          font-size: 12px !important;
-          font-weight: 400 !important;
-          line-height: 1.5 !important;
-          margin-top: 4px !important;
-          color: #7c7164 !important;
-        }
-
-        /* Status, charts and tank information */
-        .rcpl-app .rd-dashboard .rd-status-content,
-        .rcpl-app .rd-dashboard .rd-status-list,
-        .rcpl-app .rd-dashboard .rd-status-row,
-        .rcpl-app .rd-dashboard .rd-tank-history-row,
-        .rcpl-app .rd-dashboard .rd-shift-list,
-        .rcpl-app .rd-dashboard .rd-shift-row {
-          font-size: 13px !important;
-          line-height: 1.5 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-status-total {
-          font-size: 25px !important;
-          font-weight: 700 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-status-name {
-          font-size: 13px !important;
-          font-weight: 600 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-data-indicator {
-          font-size: 11px !important;
-          font-weight: 600 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-grid-line > span,
-        .rcpl-app .rd-dashboard .rd-bar-label,
-        .rcpl-app .rd-dashboard .rd-chart-legend {
-          font-size: 11px !important;
-          line-height: 1.4 !important;
-          font-weight: 600 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-bar-column > strong {
-          font-size: 12px !important;
-          font-weight: 700 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-tank-history-row {
-          padding-top: 10px !important;
-          padding-bottom: 10px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-shift-row {
-          padding-top: 8px !important;
-          padding-bottom: 8px !important;
-        }
-
-        /* Period summary */
-        .rcpl-app .rd-dashboard .rd-period-strip {
-          gap: 12px !important;
-          margin-top: 16px !important;
-          padding: 16px !important;
-          border-radius: 13px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-period-strip span {
-          font-size: 12px !important;
-          line-height: 1.4 !important;
-          font-weight: 600 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-period-strip strong {
-          font-size: 21px !important;
-          line-height: 1.3 !important;
-          font-weight: 700 !important;
-        }
-
-        /* Operational modules and connectivity */
-        .rcpl-app .rd-dashboard .rd-module-card,
-        .rcpl-app .rd-dashboard .rd-connect-card {
-          padding: 15px !important;
-          border-radius: 13px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-module-content strong {
-          font-size: 14px !important;
-          font-weight: 700 !important;
-          line-height: 1.4 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-module-content small {
-          font-size: 12px !important;
-          font-weight: 400 !important;
-          line-height: 1.5 !important;
-          margin-top: 3px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-connect-card small {
-          font-size: 12px !important;
-          font-weight: 600 !important;
-          line-height: 1.4 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-connect-card strong {
-          font-size: 16px !important;
-          font-weight: 700 !important;
-          line-height: 1.35 !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-connect-caption {
-          font-size: 11px !important;
-          line-height: 1.4 !important;
-        }
-
-        /* Recent activity ReportTable */
-        .rcpl-app .rd-dashboard table {
-          font-family: Arial, sans-serif !important;
-          min-width: 900px;
-        }
-
-        .rcpl-app .rd-dashboard table th {
-          font-size: 12px !important;
-          font-weight: 700 !important;
-          line-height: 1.4 !important;
-          padding: 12px 11px !important;
-          white-space: nowrap;
-        }
-
-        .rcpl-app .rd-dashboard table td {
-          font-size: 12px !important;
-          font-weight: 500 !important;
-          line-height: 1.45 !important;
-          padding: 11px !important;
-          vertical-align: middle;
-        }
-
-        .rcpl-app .rd-dashboard table td button {
-          font-size: 12px !important;
-        }
-
-        /* Dashboard footer and controls */
-        .rcpl-app .rd-dashboard button,
-        .rcpl-app .rd-dashboard a {
-          font-family: Arial, sans-serif !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-footer {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px 18px;
-          padding: 14px 2px 4px !important;
-        }
-
-        .rcpl-app .rd-dashboard .rd-footer span {
-          font-size: 12px !important;
-          line-height: 1.45 !important;
-          font-weight: 500 !important;
-        }
-
-        /* Tablet */
-        @media (max-width: 900px) {
-          .rcpl-app .rd-dashboard > header {
-            padding: 18px !important;
-          }
-
-          .rcpl-app .rd-dashboard > header h1 {
-            font-size: 23px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-metric {
-            padding: 15px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-metric-value {
-            font-size: 27px !important;
-          }
-        }
-
-        /* Mobile */
-        @media (max-width: 640px) {
-          .rcpl-app .rd-dashboard > header {
-            padding: 16px !important;
-            margin-bottom: 18px !important;
-          }
-
-          .rcpl-app .rd-dashboard > header h1 {
-            font-size: 21px !important;
-          }
-
-          .rcpl-app .rd-dashboard > header p {
-            font-size: 13px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-section-heading {
-            align-items: flex-start !important;
-            gap: 10px !important;
-            margin-bottom: 13px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-heading-icon {
-            width: 34px !important;
-            height: 34px !important;
-            min-width: 34px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-section-heading h2 {
-            font-size: 18px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-section-heading .rd-section-note,
-          .rcpl-app .rd-dashboard .rd-section-heading p:not(.rd-eyebrow) {
-            font-size: 12px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-metric {
-            padding: 13px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-metric-value {
-            font-size: 25px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-metric-note {
-            font-size: 11px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-panel {
-            padding: 14px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-panel-heading h3 {
-            font-size: 16px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-panel-heading p {
-            font-size: 11px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-period-strip {
-            padding: 13px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-period-strip strong {
-            font-size: 18px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-module-card,
-          .rcpl-app .rd-dashboard .rd-connect-card {
-            padding: 12px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-module-content strong {
-            font-size: 13px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-module-content small {
-            font-size: 11px !important;
-          }
-
-          .rcpl-app .rd-dashboard .rd-footer {
-            align-items: flex-start;
-            flex-direction: column;
-          }
-        }
-
-        /* END RCPL V11 COMPLETE DASHBOARD TYPOGRAPHY REDESIGN */
-
-        /* RCPL V11 - DASHBOARD FINAL SPECIFICITY TYPOGRAPHY */
-        #rcpl-dashboard-typography,
-        #rcpl-dashboard-typography *,
-        #rcpl-dashboard-typography *::before,
-        #rcpl-dashboard-typography *::after {
-          font-family: Arial, sans-serif !important;
-          box-sizing: border-box;
-        }
-
-        #rcpl-dashboard-typography {
-          width: 100%;
-          color: #312B1E;
-          font-size: 14px !important;
-          line-height: 1.5 !important;
-          -webkit-font-smoothing: antialiased;
-          text-rendering: optimizeLegibility;
-        }
-
-        #rcpl-dashboard-typography > header {
-          margin-bottom: 24px !important;
-          border-radius: 16px !important;
-          padding: 20px 24px !important;
-        }
-
-        #rcpl-dashboard-typography > header h1 {
-          font-size: 25px !important;
-          font-weight: 700 !important;
-          line-height: 1.25 !important;
-          letter-spacing: -0.35px !important;
-        }
-
-        #rcpl-dashboard-typography > header p {
-          margin-top: 7px !important;
-          font-size: 14px !important;
-          line-height: 1.55 !important;
-        }
-
-        #rcpl-dashboard-typography > .rd-section {
-          margin-bottom: 28px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-section-heading {
-          display: flex !important;
-          align-items: center !important;
-          justify-content: space-between !important;
-          gap: 16px !important;
-          margin-bottom: 16px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-section-heading h2 {
-          color: #312B1E !important;
-          font-size: 20px !important;
-          font-weight: 700 !important;
-          line-height: 1.3 !important;
-          letter-spacing: -0.2px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-eyebrow {
-          color: #7C6B51 !important;
-          font-size: 11px !important;
-          font-weight: 700 !important;
-          line-height: 1.4 !important;
-          letter-spacing: 0.08em !important;
-        }
-
-        #rcpl-dashboard-typography .rd-section-note {
-          margin-top: 4px !important;
-          color: #7C6B51 !important;
-          font-size: 13px !important;
-          line-height: 1.5 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-heading-icon {
-          display: inline-flex !important;
-          width: 38px !important;
-          height: 38px !important;
-          flex: 0 0 38px !important;
-          align-items: center !important;
-          justify-content: center !important;
-          border-radius: 11px !important;
-          background: #FFF0E8 !important;
-          color: #FC5C02 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-metrics-grid {
-          gap: 14px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-metric,
-        #rcpl-dashboard-typography .rd-panel,
-        #rcpl-dashboard-typography .rd-tank-overview,
-        #rcpl-dashboard-typography .rd-module-card,
-        #rcpl-dashboard-typography .rd-connect-card,
-        #rcpl-dashboard-typography .rd-table-panel {
-          border-radius: 15px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-metric {
-          padding: 17px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-metric-label {
-          font-size: 12px !important;
-          font-weight: 600 !important;
-          line-height: 1.45 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-metric-value {
-          font-size: 29px !important;
-          font-weight: 700 !important;
-          line-height: 1.2 !important;
-          letter-spacing: -0.5px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-metric-note {
-          font-size: 11px !important;
-          line-height: 1.45 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-tank-overview,
-        #rcpl-dashboard-typography .rd-panel,
-        #rcpl-dashboard-typography .rd-table-panel {
-          padding: 18px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-tank-total {
-          font-size: 30px !important;
-          font-weight: 700 !important;
-          line-height: 1.2 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-tank-zone,
-        #rcpl-dashboard-typography .rd-process-step,
-        #rcpl-dashboard-typography .rd-status-row,
-        #rcpl-dashboard-typography .rd-shift-row {
-          font-size: 13px !important;
-          line-height: 1.5 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-panel-heading {
-          gap: 12px !important;
-          margin-bottom: 14px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-panel-heading h3 {
-          color: #312B1E !important;
-          font-size: 16px !important;
-          font-weight: 700 !important;
-          line-height: 1.35 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-panel-heading p {
-          margin-top: 4px !important;
-          color: #7C6B51 !important;
-          font-size: 12px !important;
-          line-height: 1.5 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-analytics-grid {
-          gap: 16px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-period-strip {
-          gap: 12px !important;
-          padding: 14px 16px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-period-strip strong {
-          font-size: 22px !important;
-          font-weight: 700 !important;
-          line-height: 1.25 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-period-strip span,
-        #rcpl-dashboard-typography .rd-period-strip p {
-          font-size: 12px !important;
-          line-height: 1.45 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-module-grid,
-        #rcpl-dashboard-typography .rd-connectivity-grid {
-          gap: 14px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-module-card {
-          padding: 16px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-module-card h3,
-        #rcpl-dashboard-typography .rd-module-content h3 {
-          font-size: 14px !important;
-          font-weight: 700 !important;
-          line-height: 1.4 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-module-card p,
-        #rcpl-dashboard-typography .rd-module-content p {
-          font-size: 12px !important;
-          line-height: 1.55 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-connect-card {
-          padding: 15px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-connect-card h3 {
-          font-size: 14px !important;
-          font-weight: 700 !important;
-          line-height: 1.4 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-connect-card p,
-        #rcpl-dashboard-typography .rd-connect-card span {
-          font-size: 12px !important;
-          line-height: 1.5 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-activity-section {
-          margin-top: 26px !important;
-        }
-
-        #rcpl-dashboard-typography .rd-table-panel {
-          overflow-x: auto !important;
-        }
-
-        #rcpl-dashboard-typography .rd-table-panel table {
-          min-width: 680px;
-          border-collapse: separate !important;
-          border-spacing: 0 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-table-panel th {
-          padding: 12px 13px !important;
-          color: #7C6B51 !important;
-          font-size: 11px !important;
-          font-weight: 700 !important;
-          line-height: 1.4 !important;
-          letter-spacing: 0.04em !important;
-        }
-
-        #rcpl-dashboard-typography .rd-table-panel td {
-          padding: 13px !important;
-          color: #312B1E !important;
-          font-size: 12px !important;
-          line-height: 1.5 !important;
-        }
-
-        #rcpl-dashboard-typography button,
-        #rcpl-dashboard-typography a,
-        #rcpl-dashboard-typography input,
-        #rcpl-dashboard-typography select {
-          font-family: Arial, sans-serif !important;
-          line-height: 1.4 !important;
-        }
-
-        #rcpl-dashboard-typography .rd-footer {
-          margin-top: 22px !important;
-          font-size: 11px !important;
-          line-height: 1.5 !important;
-        }
-
-        @media (max-width: 900px) {
-          #rcpl-dashboard-typography > header {
-            padding: 18px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-section-heading h2 {
-            font-size: 19px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-metric {
-            padding: 14px !important;
-          }
-        }
-
-        @media (max-width: 640px) {
-          #rcpl-dashboard-typography > header {
-            margin-bottom: 18px !important;
-            padding: 16px !important;
-          }
-
-          #rcpl-dashboard-typography > header h1 {
-            font-size: 21px !important;
-          }
-
-          #rcpl-dashboard-typography > header p {
-            font-size: 12px !important;
-          }
-
-          #rcpl-dashboard-typography > .rd-section {
-            margin-bottom: 22px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-section-heading {
-            align-items: flex-start !important;
-            gap: 10px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-section-heading h2 {
-            font-size: 18px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-section-note {
-            font-size: 12px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-metric-value {
-            font-size: 23px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-panel,
-          #rcpl-dashboard-typography .rd-tank-overview,
-          #rcpl-dashboard-typography .rd-table-panel {
-            padding: 14px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-panel-heading h3 {
-            font-size: 15px !important;
-          }
-
-          #rcpl-dashboard-typography .rd-period-strip strong {
-            font-size: 19px !important;
-          }
-        }
-        /* END RCPL V11 - DASHBOARD FINAL SPECIFICITY TYPOGRAPHY */
-      `}</style>
-      <PageHeader
-
-        title="Production Overview"
-        subtitle="Monitor impregnation operations, basket movement and production performance."
+    <div className="space-y-3 bg-[#F5F6F8] pb-6 text-[#475569]">
+      {/* DASHBOARD INTRODUCTION – RCPL GLOBAL LIVE */}
+      <header className="rounded-lg border border-[#E7EAF0] border-l-4 border-l-[#F47700] bg-white px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-base font-semibold tracking-tight text-[#171717]">
+              RCPL GLOBAL LIVE
+            </h1>
+            <p className="text-xs font-medium text-[#F47700]">
+              Intelligent Impregnation Monitoring &amp; Production Control
+            </p>
+            <p className="mt-1 text-[11px] text-[#475569]">
+              A unified live overview of basket movement, tank operations, AI detection, camera connectivity and production performance across the RCPL impregnation process.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 rounded border border-[#E7EAF0] bg-[#F5F6F8] px-2.5 py-1 font-semibold text-[#171717]">
+              <span className={`h-2 w-2 rounded-full ${connected ? 'bg-[#438F89]' : 'bg-[#DC2626]'}`} />
+              {connected ? 'System Online' : 'System Offline'}
+            </span>
+            <span className="rounded border border-[#E7EAF0] bg-white px-2.5 py-1 text-[#84909E]">
+              {overview?.system_status?.server_time || '—'}
+            </span>
+            <span className="rounded border border-[#E7EAF0] bg-white px-2.5 py-1 font-medium text-[#475569]">
+              User: {user?.username || 'Operator'}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      {/* 1. OVERALL PRODUCTION OVERVIEW */}
+      <SectionCard
+        title="Overall Production Overview"
+        subtitle="Confirmed batch, basket, cycle duration and tank occupancy metrics"
+        icon={Factory}
       >
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="rounded-lg border border-white/15 bg-white/10 px-3 py-2 text-slate-100">
-            <CalendarDays size={13} className="mr-1 inline" /> Live operational dashboard
-          </span>
-          <span className={`rounded-lg border border-white/15 px-3 py-2 ${connected ? 'bg-emerald-500/15 text-emerald-200' : 'bg-amber-500/15 text-amber-200'}`}>
-            <i className="mr-1 inline-block h-2 w-2 rounded-full bg-current" />
-            {connected ? 'Live connection active' : 'Reconnecting'}
-          </span>
-          <span className="rounded-lg border border-white/15 bg-white/10 px-3 py-2 text-slate-100">
-            Account role · {role || 'Loading'}
-          </span>
-        </div>
-      </PageHeader>
-
-      {err && <Banner kind="error">Production statistics unavailable: {err}</Banner>}
-      {globalProcessErr && <Banner kind="error">Global LIVE process data unavailable: {globalProcessErr}</Banner>}
-
-      <section className="rd-section">
-        <SectionHeading
-          title="Production summary"
-          note="All recorded batches and baskets from RCPL production data"
-          icon={TrendingUp}
-          compact
-        />
-        <div className="rd-metrics-grid">
-          <MetricCard label="Total batches" value={st ? st.batches : '—'} note="Recorded production batches" icon={Boxes} tone="orange" index={1} />
-          <MetricCard label="Total baskets" value={st ? st.total : '—'} note="All recorded basket records" icon={Package} tone="teal" index={2} />
-          <MetricCard
-            label="Active baskets"
-            value={globalProcess?.active_baskets_count ?? (st ? st.active : '—')}
-            note="Currently in process"
-            icon={Activity}
-            tone="blue"
-            index={3}
-          />
-          <MetricCard label="Completed baskets" value={st ? st.completed : '—'} note="Completed production records" icon={CheckCircle2} tone="green" index={4} />
-          <MetricCard label="Average duration" value={st ? fmtDur(st.avg_duration_s) : '—'} note="Completed records with duration" icon={Clock3} tone="purple" index={5} />
-          <MetricCard label="Incomplete baskets" value={st ? st.incomplete : '—'} note="Recorded incomplete status" icon={Gauge} tone="rose" index={6} />
-        </div>
-      </section>
-
-      <section className="rd-section">
-        <SectionHeading
-          title="Current tank occupancy"
-          note="Current active basket positions from live RCPL statistics"
-          icon={Droplets}
-        />
-        <div className="rd-tank-overview">
-          <div className="rd-tank-total">
-            <span className="rd-tank-total-icon"><Droplets size={21} /></span>
-            <p>Current tank baskets</p>
-            <strong>{st ? zoneTotal : '—'}</strong>
-            <span>Across 7 process zones</span>
-            <div className="rd-tank-total-decoration" />
-          </div>
-          <div className="rd-tank-zones">
-            {zoneValues.map(zone => (
-              <div className="rd-tank-zone" key={zone.id}>
-                <div className="rd-tank-zone-head">
-                  <span><i style={{ background: zone.color }} /> <b>{zone.id}</b> {zone.name}</span>
-                  <strong>{st ? zone.count : '—'}</strong>
+        <div className="space-y-2.5 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E5E7EB] bg-[#F3F4F6] px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {DATE_PRESETS.map((btn) => (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() => setRange(btn.id)}
+                  className={`rounded px-2.5 py-1 text-[11px] font-semibold transition ${
+                    range === btn.id
+                      ? 'bg-[#F47700] text-white'
+                      : 'border border-[#E5E7EB] bg-white text-[#202124] hover:border-[#F47700]'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+              {range === 'custom' && (
+                <div className="ml-1 flex items-center gap-1">
+                  <CalendarDays size={13} className="text-[#6B7280]" />
+                  <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="input py-0.5 text-[11px]" aria-label="From date" />
+                  <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="input py-0.5 text-[11px]" aria-label="To date" />
                 </div>
-                <div className="rd-progress-track rd-zone-track">
-                  <span style={{ width: `${st ? zone.count / maxZone * 100 : 0}%`, background: zone.color }} />
+              )}
+            </div>
+            <div className="flex items-center gap-2 text-[11px]">
+              <span className="text-[#6B7280]">{overview?.date_from || '—'} → {overview?.date_to || '—'}</span>
+              <a
+                href={`/api/master-dashboard/export.xlsx?${query}`}
+                className="inline-flex items-center gap-1 rounded bg-[#171717] px-2.5 py-1 font-semibold text-white hover:bg-[#D96500]"
+              >
+                <FileSpreadsheet size={13} /> Export Excel
+              </a>
+            </div>
+          </div>
+
+          {overviewErr && <Banner kind="error">Master Dashboard API error: {overviewErr}</Banner>}
+          {actionError && <Banner kind="error">{actionError}</Banner>}
+          {actionSuccess && <Banner kind="success">{actionSuccess}</Banner>}
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <ProductionMetricTile
+              icon={Layers}
+              title="Total Batches"
+              value={overview ? (kpis.total_batches ?? 'N/A') : 'N/A'}
+              sub="Confirmed batches"
+              delta={kpis.total_batches_delta_pct}
+              to="/batches"
+              bg="#FFF1E5"
+              iconBg="#F47700"
+              iconColor="#FFFFFF"
+            />
+            <ProductionMetricTile
+              icon={Package}
+              title="Total Baskets"
+              value={overview ? (kpis.total_baskets ?? 'N/A') : 'N/A'}
+              sub="Baskets processed"
+              delta={kpis.total_baskets_delta_pct}
+              to="/batches"
+              bg="#F3F4F6"
+              iconBg="#242424"
+              iconColor="#FFFFFF"
+            />
+            <ProductionMetricTile
+              icon={Activity}
+              title="Active / Completed Baskets"
+              value={overview ? `${kpis.active_baskets ?? 0} / ${kpis.completed_baskets ?? 0}` : 'N/A'}
+              sub="In process vs done"
+              delta={kpis.completed_baskets_delta_pct}
+              to="/live"
+              bg="#FFFFFF"
+              iconBg="#FFF1E5"
+              iconColor="#F47700"
+            />
+            <ProductionMetricTile
+              icon={Timer}
+              title="Average Duration"
+              value={kpis.avg_cycle_time_s != null ? fmtDur(kpis.avg_cycle_time_s) : 'N/A'}
+              sub="Cycle duration"
+              delta={kpis.avg_cycle_time_delta_pct}
+              to="/reports"
+              bg="#FFF7E8"
+              iconBg="#D96500"
+              iconColor="#FFFFFF"
+            />
+            <ProductionMetricTile
+              icon={Gauge}
+              title="Current Tank Occupancy"
+              value={kpis.overall_occupancy_pct != null ? `${kpis.overall_occupancy_pct}%` : 'N/A'}
+              sub={overview ? `${kpis.occupied_capacity ?? 0} / ${kpis.total_capacity ?? 0} slots` : 'Awaiting API'}
+              delta={null}
+              to="/zones"
+              bg="#E9EAEC"
+              iconBg="#171717"
+              iconColor="#F47700"
+              progressPct={kpis.overall_occupancy_pct}
+            />
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* 2. ACTIVE SESSION */}
+      <SectionCard title="Active Session" subtitle="Current basket in process" icon={Radio}>
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
+          {activeSession ? (
+            <div className="grid flex-1 grid-cols-2 gap-3 rounded-md border border-[#E5E7EB] bg-[#FFF7E8] p-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              <div><div className="text-[10px] text-[#6B7280]">Active Basket</div><div className="font-bold text-[#F47700]">{activeSession.basket_id}</div></div>
+              <div><div className="text-[10px] text-[#6B7280]">Batch ID</div><div className="font-bold">{activeSession.batch_id}</div></div>
+              <div><div className="text-[10px] text-[#6B7280]">Zone</div><div className="font-semibold">{activeSession.current_zone} – {activeSession.current_zone_name}</div></div>
+              <div><div className="text-[10px] text-[#6B7280]">Start Time</div><div className="font-semibold">{activeSession.start_time}</div></div>
+              <div><div className="text-[10px] text-[#6B7280]">Duration</div><div className="font-semibold">{fmtDur(activeSession.duration_s)}</div></div>
+              <div><div className="text-[10px] text-[#6B7280]">Session Status</div><div className="font-bold text-[#16A34A]">{activeSession.status}</div></div>
+            </div>
+          ) : (
+            <div className="text-[#6B7280]">No active basket session in progress.</div>
+          )}
+          <Link to="/live" className="rounded-md bg-[#F47700] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#D96500]">
+            Open Live Monitoring
+          </Link>
+        </div>
+      </SectionCard>
+
+      {/* 3. AI PROCESS DASHBOARD */}
+      <SectionCard
+        title="AI Process Dashboard"
+        subtitle="Real-time YOLO &amp; ByteTrack basket tracking"
+        icon={BrainCircuit}
+        right={<Link to="/live" className="font-semibold text-[#F47700] hover:underline">Open Full AI Process Dashboard →</Link>}
+      >
+        <div className="space-y-3 p-3">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+            <div className="overflow-hidden rounded-lg border border-[#D6DEE8] bg-white lg:col-span-4">
+              <SectionHeaderBlock
+                title="Current Live Process"
+                subtitle="Latest active basket status"
+                icon={Activity}
+                compact
+                right={
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${currentLive ? 'bg-[#16A34A]/15 text-[#16A34A]' : 'bg-white text-[#6B7280]'}`}>
+                    {currentLive ? 'LIVE' : 'IDLE'}
+                  </span>
+                }
+              />
+              <div className="bg-white p-3">
+                {currentLive ? (
+                  <div className="grid grid-cols-2 gap-y-1.5 text-xs">
+                    <span className="text-[#6B7280]">Active Camera</span>
+                    <span className="font-bold">{currentLive.current_camera_id || currentLive.camera_id || 'N/A'}</span>
+                    <span className="text-[#6B7280]">Basket ID</span>
+                    <span className="font-bold text-[#F47700]">{currentLive.basket_id}</span>
+                    <span className="text-[#6B7280]">Batch ID</span>
+                    <span className="font-bold">{currentLive.batch_id || 'N/A'}</span>
+                    <span className="text-[#6B7280]">Current Zone</span>
+                    <span className="font-semibold">{currentLive.current_zone || 'N/A'}</span>
+                    <span className="text-[#6B7280]">Actual Duration</span>
+                    <span className="font-semibold">{currentLive.elapsed_s != null ? fmtDur(currentLive.elapsed_s) : 'N/A'}</span>
+                    <span className="text-[#6B7280]">Process Status</span>
+                    <span className="font-bold">{currentLive.status || 'ACTIVE'}</span>
+                    <span className="text-[#6B7280]">Tracking Status</span>
+                    <span className="font-bold">{currentLive.tracking_status || 'ACTIVE'}</span>
+                  </div>
+                ) : (
+                  <div className="py-4 text-center text-xs text-[#6B7280]">No Tracking Data</div>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-lg border border-[#D6DEE8] bg-white lg:col-span-8">
+              <SectionHeaderBlock
+                title="Tracked Basket Records"
+                subtitle="Live basket movement records"
+                icon={Package}
+                compact
+                right={
+                  <input
+                    type="text"
+                    value={liveSearch}
+                    onChange={(e) => setLiveSearch(e.target.value)}
+                    placeholder="Search Basket / Batch..."
+                    className="input py-1 text-xs"
+                  />
+                }
+              />
+              <div className="overflow-x-auto bg-white p-2.5">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr>
+                      <th>Basket ID</th>
+                      <th>Batch ID</th>
+                      <th>Camera</th>
+                      <th>Zone</th>
+                      <th>Entry Time</th>
+                      <th>Duration</th>
+                      <th>Limit</th>
+                      <th>Process</th>
+                      <th>Tracking</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredLiveRecords.slice(0, 5).map((r, idx) => (
+                      <tr key={`${r.basket_id}-${r.current_zone}-${idx}`}>
+                        <td className="font-bold text-[#F47700]">{r.basket_id}</td>
+                        <td>{r.batch_id || '—'}</td>
+                        <td>{r.camera || r.camera_id || '—'}</td>
+                        <td>{r.current_zone || '—'}</td>
+                        <td>{r.entry_time || '—'}</td>
+                        <td>{r.actual_duration || '—'}</td>
+                        <td>{r.duration_limit || '—'}</td>
+                        <td className="font-semibold">{r.process_status || '—'}</td>
+                        <td>{r.tracking_status || '—'}</td>
+                      </tr>
+                    ))}
+                    {filteredLiveRecords.length === 0 && (
+                      <tr><td colSpan={9} className="py-4 text-center text-[#6B7280]">No Tracking Data</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+            <div className="overflow-hidden rounded-lg border border-[#D6DEE8] bg-white lg:col-span-8">
+              <SectionHeaderBlock
+                title="Live Tank Movement (Z1 → Z2 → Z3 → Z4 → Z5 → Z6 → Z7)"
+                subtitle="Configured seven-zone live tank status"
+                icon={Layers}
+                compact
+              />
+              <div className="bg-white p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  {movementZones.map((z, idx) => {
+                    const isCur = currentCoreZone === z.id
+                    const isDone = visitedCoreSet.has(z.id) && !isCur
+                    return (
+                      <div key={z.id} className="flex min-w-[74px] flex-1 items-center gap-1">
+                        <div
+                          className={`min-w-0 flex-1 rounded-md border px-1.5 py-1.5 text-center text-xs ${
+                            isCur
+                              ? 'border-[#F47700] bg-[#FFF1E5] font-bold text-[#F47700]'
+                              : isDone
+                                ? 'border-[#16A34A]/40 bg-[#16A34A]/10 text-[#16A34A]'
+                                : 'border-[#E5E7EB] bg-white text-[#6B7280]'
+                          }`}
+                        >
+                          <div className="text-[11px] font-bold">{z.id}</div>
+                          <div className="truncate text-[10px]">{z.name}</div>
+                        </div>
+                        {idx < movementZones.length - 1 && (
+                          <span className="shrink-0 text-xs font-bold text-[#F47700]" aria-hidden="true">→</span>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
-            ))}
-          </div>
-          <div className="rd-process-flow">
-            {zones.map((zone, index) => (
-              <div className="rd-process-step" key={zone.id}>
-                <span style={{ background: zone.color }}>{zone.id}</span>
-                <small>{zone.name}</small>
-                {index < zones.length - 1 && <i />}
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+            </div>
 
-      <section className="rd-section">
-        <SectionHeading
-          title="Production analytics"
-          note={`Historical production records · ${periodLabel}`}
-          icon={BarChart3}
-        />
-        {/* Date filter: From / To */}
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
-          <label>From <input type="date" value={anFrom} onChange={e => setAnFrom(e.target.value)} /></label>
-          <label>To <input type="date" value={anTo} onChange={e => setAnTo(e.target.value)} /></label>
-        </div>
-        {analyticsErr && <Banner kind="error">Production analytics unavailable: {analyticsErr}</Banner>}
-        <div className="rd-analytics-grid">
-          <Panel title="Production trend" subtitle="Daily basket count and completed baskets" className="rd-trend-panel">
-            <TrendChart rows={analytics?.series || []} />
-          </Panel>
-          <Panel title="Production status" subtitle="Basket status distribution for selected period" className="rd-status-panel">
-            <StatusChart totals={totals} />
-          </Panel>
-          <Panel title="Tank-wise historical visits" subtitle="Recorded tank visits and average dwell duration">
-            <TankHistoryChart rows={analytics?.zones || []} />
-          </Panel>
-          <Panel title="Shift-wise production" subtitle="Recorded baskets by production shift">
-            <ShiftChart rows={analytics?.shifts || []} />
-          </Panel>
-        </div>
-        {totals && (
-          <div className="rd-period-strip">
-            <div><span>Period baskets</span><strong>{totals.baskets}</strong></div>
-            <div><span>Global LIVE active baskets</span><strong>{globalProcess?.active_baskets_count ?? '—'}</strong></div>
-            <div><span>Period average duration</span><strong>{fmtDur(totals.avg_duration_s)}</strong></div>
-          </div>
-        )}
-      </section>
-
-      <section className="rd-section">
-        <SectionHeading
-          title="Operational modules"
-          note="Quick access to the main RCPL application areas"
-          icon={Layers3}
-        />
-        <div className="rd-module-grid">
-          {visibleCards.map(item => {
-            const Icon = item.icon
-            return (
-              <Link key={item.path} to={item.path} className="rd-module-card" style={{ '--module-accent': item.accent, '--module-soft': item.soft }}>
-                <span className="rd-module-icon"><Icon size={21} /></span>
-                <span className="rd-module-content">
-                  <strong>{item.label}</strong>
-                  <small>{item.description}</small>
+            <div className="rounded-lg border border-[#E5E7EB] bg-white p-2.5 lg:col-span-4">
+              <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#202124]">
+                <span>Alerts &amp; Overdue</span>
+                <span className={`rounded-full px-2 py-0.5 text-[10px] ${overdueRows.length > 0 ? 'bg-rose-100 text-[#DC2626]' : 'bg-emerald-100 text-[#16A34A]'}`}>
+                  {overdueRows.length} Overdue
                 </span>
-                <span className="rd-module-arrow"><ArrowUpRight size={17} /></span>
-              </Link>
+              </div>
+              {overdueRows.length > 0 ? (
+                <div className="space-y-1 text-xs">
+                  {overdueRows.slice(0, 3).map((r, i) => (
+                    <div key={i} className="flex items-center justify-between rounded bg-rose-50 px-2 py-1">
+                      <span className="font-bold text-[#DC2626]">{r.basket_id} ({r.current_zone})</span>
+                      <span>{r.actual_duration} / {r.duration_limit}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-2 text-center text-xs text-[#6B7280]">No overdue baskets detected.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* 4. FIVE LIVE CAMERA FEEDS */}
+      <SectionCard
+        title="Five Live Camera Feeds"
+        subtitle="CAM-01 to CAM-05 with Saved Zone Overlays"
+        icon={Video}
+        right={<Link to="/camera" className="font-semibold text-[#F47700] hover:underline">Camera Management →</Link>}
+      >
+        <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 lg:grid-cols-5">
+          {CAMERA_SLOTS.map((cam) => (
+            <DashboardCameraTile
+              key={cam.camera_id}
+              cam={cam}
+              runtimeCam={runtimeCamMap[cam.camera_id] || camHealthMap[cam.camera_id]}
+              zones={overlayMap[cam.camera_id]}
+              onFullscreen={setFullscreenCam}
+            />
+          ))}
+        </div>
+      </SectionCard>
+
+      {/* 5. TANK & WATER CARE (5 Compact Tank-Status Panels: Z1, Z4, Z5, Z6, Z7) */}
+      <SectionCard title="Tank &amp; Water Care" subtitle="5 monitored tanks (Z1, Z4, Z5, Z6, Z7)" icon={Droplets}>
+        <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 lg:grid-cols-5">
+          {waterCareTanks.map((t) => {
+            const stateChip =
+              t.water_state === 'OVERDUE'
+                ? 'bg-rose-100 text-[#DC2626]'
+                : t.water_state === 'REPLACEMENT_DUE'
+                  ? 'bg-[#FFF1E5] text-[#D96500]'
+                  : t.water_state === 'OK'
+                    ? 'bg-emerald-100 text-[#16A34A]'
+                    : 'bg-[#E9EAEC] text-[#6B7280]'
+            return (
+              <div key={t.zone_id} className="rounded-lg border border-[#E5E7EB] bg-[#F3F4F6] p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-bold text-[#171717]">{t.zone_id} – {t.name}</span>
+                  <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#202124]">
+                    {t.occupancy != null && t.capacity != null ? `${t.occupancy}/${t.capacity}` : 'N/A'}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white">
+                  <div className="h-full rounded-full bg-[#F47700]" style={{ width: `${t.pct}%` }} />
+                </div>
+                <div className="mt-2 space-y-1 text-[10px] text-[#6B7280]">
+                  <div>Temp / pH / TDS: <strong className="text-[#202124]">{t.sensor_configured ? 'Active' : 'Not Configured'}</strong></div>
+                  <div className="flex items-center justify-between">
+                    <span>Water:</span>
+                    <span className={`rounded px-1.5 py-0.5 font-bold ${stateChip}`}>{t.water_state}</span>
+                  </div>
+                  <div>Cleaning: <strong className="text-[#202124]">{t.cleaning_status}</strong></div>
+                </div>
+              </div>
             )
           })}
         </div>
-      </section>
+      </SectionCard>
 
-      {connectionErr && <Banner kind="error">Connection status unavailable: {connectionErr}</Banner>}
-      <section className="rd-section">
-        <SectionHeading
-          title="System connectivity"
-          note="Device and service status reported by the connection API"
-          icon={Wifi}
-        />
-        <div className="rd-connectivity-grid">
-          <div className="rd-connect-card">
-            <span className="rd-connect-icon rd-connect-orange"><Activity size={19} /></span>
-            <div><small>Backend API</small><strong>{connection?.backend?.status || '—'}</strong></div>
-            <span className="rd-connect-caption">Service status</span>
+      {/* 6. RECENT DETECTION EVENTS */}
+      <SectionCard
+        title="Recent Detection Events"
+        subtitle="Confirmed zone entry and exit logs"
+        icon={ScanEye}
+        right={
+          <input
+            type="text"
+            value={eventSearch}
+            onChange={(e) => setEventSearch(e.target.value)}
+            placeholder="Search Basket / Zone..."
+            className="input bg-white py-0.5 text-[11px] text-[#202124]"
+          />
+        }
+      >
+        <div className="overflow-x-auto p-2.5">
+          <table className="w-full text-xs">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Event</th>
+                <th>Basket ID</th>
+                <th>Camera</th>
+                <th>Zone</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredEvents.slice(0, 6).map((ev) => (
+                <tr key={ev.id}>
+                  <td>{ev.time || '—'}</td>
+                  <td className="font-semibold">{ev.event}</td>
+                  <td className="font-bold text-[#F47700]">{ev.basket_id}</td>
+                  <td>{ev.camera_id}</td>
+                  <td>{ev.zone_id}</td>
+                  <td>{ev.status}</td>
+                </tr>
+              ))}
+              {filteredEvents.length === 0 && (
+                <tr><td colSpan={6} className="py-4 text-center text-[#6B7280]">No Data</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </SectionCard>
+
+      {/* 7. ALERTS & ESCALATIONS + 8. REPORTS & ANALYTICS */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+        <SectionCard
+          title="Alerts &amp; Escalations"
+          subtitle="Acknowledge, Resolve, Assign, Escalate"
+          icon={BellRing}
+          className="lg:col-span-8"
+          right={
+            <button type="button" onClick={openAlertHistory} className="font-semibold text-[#F47700] hover:underline">
+              View History →
+            </button>
+          }
+        >
+          <div className="overflow-x-auto p-2.5">
+            <table className="w-full text-xs">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Severity</th>
+                  <th>Alert</th>
+                  <th>Target</th>
+                  <th>Owner</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(overview?.alerts || []).slice(0, 5).map((a) => (
+                  <tr key={a.alert_key}>
+                    <td>{a.occurred_at || '—'}</td>
+                    <td>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        a.severity === 'CRITICAL' ? 'bg-rose-100 text-[#DC2626]' : 'bg-[#FFF1E5] text-[#D96500]'
+                      }`}>
+                        {a.severity}
+                      </span>
+                    </td>
+                    <td className="max-w-[170px] truncate" title={a.message}>{a.message}</td>
+                    <td>{a.basket_id || a.zone_id || a.camera_id || '—'}</td>
+                    <td>{a.assigned_owner || '—'}</td>
+                    <td className="font-semibold">{a.status}</td>
+                    <td className="space-x-1">
+                      {a.status === 'ACTIVE' && (
+                        <button type="button" onClick={() => handleAlertAction(a, 'acknowledge')} className="rounded bg-[#F47700] px-2 py-0.5 text-[10px] font-bold text-white">
+                          Acknowledge
+                        </button>
+                      )}
+                      {a.status !== 'RESOLVED' && (
+                        <button type="button" onClick={() => handleAlertAction(a, 'resolve')} className="rounded bg-[#16A34A] px-2 py-0.5 text-[10px] font-bold text-white">
+                          Resolve
+                        </button>
+                      )}
+                      {a.status !== 'ESCALATED' && a.status !== 'RESOLVED' && (
+                        <button type="button" onClick={() => handleAlertAction(a, 'escalate')} className="rounded bg-[#171717] px-2 py-0.5 text-[10px] font-bold text-white">
+                          Escalate
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {(overview?.alerts || []).length === 0 && (
+                  <tr><td colSpan={7} className="py-4 text-center text-[#6B7280]">No active operational alerts.</td></tr>
+                )}
+              </tbody>
+            </table>
           </div>
-          <div className="rd-connect-card">
-            <span className="rd-connect-icon rd-connect-blue"><Database size={19} /></span>
-            <div><small>Database</small><strong>{connection?.database?.status || '—'}</strong></div>
-            <span className="rd-connect-caption">Storage status</span>
+        </SectionCard>
+
+        <SectionCard title="Reports &amp; Analytics" subtitle="Compact module navigation" icon={ChartNoAxesCombined} className="lg:col-span-4">
+          <div className="grid grid-cols-2 gap-2 p-2.5 text-center text-xs">
+            {[
+              { label: 'Production', to: '/reports', icon: BarChart3, bg: '#FFF1E5', color: '#F47700' },
+              { label: 'Traceability', to: '/batches', icon: Package, bg: '#F3F4F6', color: '#242424' },
+              { label: 'Tank Water', to: '/live', icon: RcplTankIcon, bg: '#FFF7E8', color: '#D96500' },
+              { label: 'Digital Log', to: '/digital-dashboard', icon: FileSpreadsheet, bg: '#E9EAEC', color: '#171717' },
+            ].map((item) => {
+              const Icon = item.icon
+              return (
+                <Link
+                  key={item.label}
+                  to={item.to}
+                  className="flex flex-col items-center gap-1.5 rounded-lg border border-[#E5E7EB] p-2.5 font-semibold text-[#202124] hover:border-[#F47700]"
+                  style={{ backgroundColor: item.bg }}
+                >
+                  <Icon size={18} style={{ color: item.color }} />
+                  <span>{item.label}</span>
+                </Link>
+              )
+            })}
           </div>
-          <div className="rd-connect-card">
-            <span className="rd-connect-icon rd-connect-teal"><Camera size={19} /></span>
-            <div><small>Cameras online</small><strong>{connection ? `${onlineCameras} / ${cameras.length}` : '—'}</strong></div>
-            <span className="rd-connect-caption">Connected cameras</span>
-          </div>
-          <div className="rd-connect-card">
-            <span className="rd-connect-icon rd-connect-purple"><Cpu size={19} /></span>
-            <div><small>Machines online</small><strong>{connection ? `${onlineMachines} / ${machines.length}` : '—'}</strong></div>
-            <span className="rd-connect-caption">Connected machines</span>
+        </SectionCard>
+      </div>
+
+      {/* 9. BASKET IMAGE CAPTURE (Below Tank & Water Care) */}
+      <SectionCard
+        title="Basket Image Capture"
+        subtitle="Latest HD evidence frames"
+        icon={ImagePlus}
+        right={<Link to="/basket-evidence" className="font-semibold text-[#F47700] hover:underline">Open Gallery →</Link>}
+      >
+        <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2 lg:grid-cols-5">
+          {(overview?.evidence_strip || []).map((ev) => (
+            <div key={ev.id} className="overflow-hidden rounded-lg border border-[#E5E7EB] bg-[#F3F4F6]">
+              <div className="relative aspect-video bg-[#171717]">
+                {ev.image_url ? (
+                  <img src={ev.image_url} alt={ev.basket_id} className="h-full w-full object-cover" loading="lazy" />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                    {ev.capture_status || 'No Evidence'}
+                  </div>
+                )}
+              </div>
+              <div className="space-y-0.5 p-2 text-[11px]">
+                <div className="font-bold text-[#202124]">Basket ID: {ev.basket_id}</div>
+                <div className="text-[#6B7280]">Batch: {ev.batch_id || '—'}</div>
+                <div className="text-[#6B7280]">Zone: {ev.zone_id} ({ev.camera_id})</div>
+                <div className="text-[#6B7280]">Time: {ev.captured_at || '—'}</div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEvidence(ev)}
+                  className="mt-1 w-full rounded bg-[#171717] py-1 text-center text-[11px] font-bold text-white hover:bg-[#F47700]"
+                >
+                  Full Image View
+                </button>
+              </div>
+            </div>
+          ))}
+          {(overview?.evidence_strip || []).length === 0 && (
+            <div className="col-span-full py-5 text-center text-xs text-[#6B7280]">
+              No HD Basket Image Captures recorded yet.
+            </div>
+          )}
+        </div>
+      </SectionCard>
+
+      {selectedEvidence && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={() => setSelectedEvidence(null)}>
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-2xl bg-white p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center justify-between border-b border-[#E5E7EB] pb-2">
+              <div className="text-sm font-bold">{selectedEvidence.basket_id} — {selectedEvidence.zone_id} ({selectedEvidence.event_type})</div>
+              <button type="button" onClick={() => setSelectedEvidence(null)} className="rounded p-1 text-[#6B7280] hover:bg-[#F3F4F6]"><X size={18} /></button>
+            </div>
+            {selectedEvidence.image_url ? (
+              <img src={selectedEvidence.image_url} alt={selectedEvidence.basket_id} className="max-h-[70vh] w-full rounded-xl bg-[#171717] object-contain" />
+            ) : (
+              <div className="rounded-xl bg-[#F3F4F6] p-8 text-center text-xs text-[#6B7280]">Image unavailable</div>
+            )}
           </div>
         </div>
-      </section>
+      )}
 
-      {repErr && <Banner kind="error">Recent activity unavailable: {repErr}</Banner>}
-      <section className="rd-section rd-activity-section">
-        <SectionHeading
-          title="Recent production activity"
-          note="Latest recorded basket and tank events"
-          icon={Activity}
-          action={<span className="rd-record-count">Latest 8 records</span>}
-        />
-        <div className="rd-table-panel">
-          <ReportTable rows={rep?.rows || []} empty="No production records available yet." />
+      {fullscreenCam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onClick={() => setFullscreenCam(null)}>
+          <div className="w-full max-w-4xl overflow-hidden rounded-2xl bg-white" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between bg-[#171717] px-4 py-3 text-white">
+              <span className="text-sm font-bold">{fullscreenCam.camera_id} — {fullscreenCam.label}</span>
+              <button type="button" onClick={() => setFullscreenCam(null)} className="rounded p-1 text-slate-300 hover:text-white"><X size={18} /></button>
+            </div>
+            <div className="aspect-video bg-[#171717]">
+              {fullscreenCam.online ? (
+                <StreamImg src={fullscreenCam.streamUrl} alt={fullscreenCam.camera_id} className="h-full w-full object-contain" />
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-slate-400">Camera is {fullscreenCam.status}</div>
+              )}
+            </div>
+          </div>
         </div>
-      </section>
+      )}
 
-      <footer className="rd-footer">
-        <span><ShieldCheck size={15} /> Production values are loaded from RCPL APIs</span>
-        <span><Clock3 size={14} /> Automatic refresh enabled</span>
-      </footer>
+      {alertHistoryOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={() => setAlertHistoryOpen(false)}>
+          <div className="max-h-[85vh] w-full max-w-3xl overflow-auto rounded-2xl bg-white p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center justify-between border-b border-[#E5E7EB] pb-2">
+              <h3 className="text-sm font-bold">Alert Lifecycle History</h3>
+              <button type="button" onClick={() => setAlertHistoryOpen(false)} className="rounded p-1 text-[#6B7280] hover:bg-[#F3F4F6]"><X size={18} /></button>
+            </div>
+            <table className="w-full text-xs">
+              <thead><tr><th>Alert Key</th><th>Status</th><th>Owner</th><th>Updated</th></tr></thead>
+              <tbody>
+                {alertHistory.map((h) => (
+                  <tr key={h.id}>
+                    <td className="font-semibold">{h.alert_key}</td>
+                    <td>{h.status}</td>
+                    <td>{h.assigned_owner || h.acknowledged_by || h.resolved_by || '—'}</td>
+                    <td>{h.updated_at || '—'}</td>
+                  </tr>
+                ))}
+                {alertHistory.length === 0 && (
+                  <tr><td colSpan={4} className="py-6 text-center text-[#6B7280]">No alert lifecycle history recorded.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
