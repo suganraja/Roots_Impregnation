@@ -16,6 +16,7 @@ export default function Notifications() {
   const [tab, setTab] = useState('all')
   const [severity, setSeverity] = useState(initialSeverity)
   const [category, setCategory] = useState('')
+  const [search, setSearch] = useState('')
 
   useEffect(() => {
     const nextSev = searchParams.get('severity') || location.state?.severity || ''
@@ -75,11 +76,18 @@ export default function Notifications() {
           <select id="n-sev" className="input" value={severity} onChange={(e) => setSeverity(e.target.value)}><option value="">All</option><option>INFO</option><option>WARNING</option><option>CRITICAL</option></select></div>
         <div><label className="label" htmlFor="n-cat">Category</label>
           <select id="n-cat" className="input" value={category} onChange={(e) => setCategory(e.target.value)}><option value="">All</option>{(pref?.categories || []).map((c) => <option key={c}>{c}</option>)}</select></div>
+        <div className="min-w-[200px] flex-1"><label className="label" htmlFor="n-search">Search</label>
+          <input id="n-search" type="search" className="input w-full" placeholder="Search title, message, category..." value={search} onChange={(e) => setSearch(e.target.value)} /></div>
       </section>
 
       <section className="card overflow-hidden">
-        {!data ? error ? <Empty text="Notifications could not be loaded." /> : <Loading /> : data.items.length === 0 ? <Empty text="No notifications." /> : (
-          <ul className="divide-y">{data.items.map((n) => {
+        {!data ? error ? <Empty text="Notifications could not be loaded." /> : <Loading /> : (() => {
+          const term = search.trim().toLowerCase()
+          const items = term
+            ? data.items.filter((n) => [n.title, n.message, n.category, n.severity].some((v) => String(v || '').toLowerCase().includes(term)))
+            : data.items
+          return items.length === 0 ? <Empty text="No notifications." /> : (
+          <ul className="divide-y">{items.map((n) => {
             const isSelected = Boolean(selectedAlertId) && (String(n.id) === String(selectedAlertId) || String(n.title || '').includes(selectedAlertId) || String(n.message || '').includes(selectedAlertId))
             return (
             <li key={n.id} className={`flex items-start gap-3 p-4 ${isSelected ? 'bg-[#FFF1E5] ring-2 ring-inset ring-[#F47700]' : n.read ? 'opacity-60' : 'bg-blue-50/40'}`}>
@@ -88,7 +96,8 @@ export default function Notifications() {
                 {n.message && <div className="text-sm text-slate-600">{n.message}</div>}
                 <div className="mt-1 text-xs text-slate-400">{n.category} - {formatIST(n.created_at)}{n.link && <> - <Link className="text-blue-600 underline" to={n.link}>Open</Link></>}</div></div>
               {!n.read && <button type="button" className="btn btn-ghost !py-1" onClick={() => markRead(n.id)}>Acknowledge</button>}
-            </li>)})}</ul>)}
+            </li>)})}</ul>)
+        })()}
       </section>
 
       {pref && (

@@ -16,6 +16,6 @@ describe('Centralized SystemSettings page', () => {
     )
     expect(html).toContain('System Settings')
     expect(html).toContain('Search settings categories or options...')
-    expect(html).toContain('Showing 8 of 8 categories')
+    expect(html).toContain('Showing 13 of 13 categories')
   })
 })

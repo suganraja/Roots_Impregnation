@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api.jsx'
 import { formatIST } from '../time.js'
 import { PageHeader } from '../components/common.jsx'
@@ -28,6 +28,8 @@ export default function AccountManagement({
   const [form, setForm] = useState({ username: '', full_name: '', password: '' })
   const [editForm, setEditForm] = useState({ full_name: '' })
   const [newPassword, setNewPassword] = useState('')
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('ALL')
 
   const loadAccounts = useCallback(async () => {
     setLoading(true)
@@ -90,6 +92,16 @@ export default function AccountManagement({
       setSaving(false)
     }
   }
+
+  const filteredAccounts = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    return accounts.filter((acc) => {
+      if (statusFilter === 'ACTIVE' && !acc.is_active) return false
+      if (statusFilter === 'INACTIVE' && acc.is_active) return false
+      if (!term) return true
+      return [acc.username, acc.full_name, acc.role].some((v) => String(v || '').toLowerCase().includes(term))
+    })
+  }, [accounts, search, statusFilter])
 
   async function toggleStatus(account) {
     const nextStatus = !account.is_active
@@ -214,14 +226,34 @@ export default function AccountManagement({
             <h2 className="text-lg font-semibold text-slate-900">{accountRole} Accounts</h2>
             <p className="text-xs text-slate-500">{accounts.length} account(s)</p>
           </div>
-          <button type="button" onClick={loadAccounts} disabled={loading}
-            className={`${buttonClass} border border-slate-300 bg-white text-slate-700 hover:bg-slate-50`}>
-            {loading ? 'Loading...' : 'Refresh'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              aria-label={`Search ${accountRole} accounts`}
+              className="input py-1.5 text-sm"
+              placeholder="Search username or name..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <select
+              aria-label="Filter by account status"
+              className="input py-1.5 text-sm"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="ACTIVE">Active</option>
+              <option value="INACTIVE">Inactive</option>
+            </select>
+            <button type="button" onClick={loadAccounts} disabled={loading}
+              className={`${buttonClass} border border-slate-300 bg-white text-slate-700 hover:bg-slate-50`}>
+              {loading ? 'Loading...' : 'Refresh'}
+            </button>
+          </div>
         </div>
 
         {loading ? <p className="p-6 text-sm text-slate-500">Loading accounts...</p> :
-          accounts.length === 0 ? <p className="p-6 text-sm text-slate-500">No accounts found.</p> : (
+          filteredAccounts.length === 0 ? <p className="p-6 text-sm text-slate-500">No accounts found.</p> : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[780px] text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -234,7 +266,7 @@ export default function AccountManagement({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {accounts.map(account => (
+                  {filteredAccounts.map(account => (
                     <tr key={account.id} className="hover:bg-slate-50/70">
                       <td className="px-5 py-4">
                         <div className="font-semibold text-slate-800">{account.full_name}</div>

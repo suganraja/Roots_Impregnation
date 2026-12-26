@@ -42,27 +42,29 @@ const WATER_MONITORED_ZONE_IDS = ['Z1', 'Z4', 'Z5', 'Z6', 'Z7']
 function SectionHeaderBlock({ title, subtitle, right, icon: Icon = Layers, compact = false }) {
   return (
     <div
-      className="rcpl-section-header-box flex w-full flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-[#D6DEE8] px-4 py-3.5"
+      className="rcpl-section-header-box flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3.5"
       style={{
-        backgroundColor: '#E8EDF4',
+        backgroundColor: '#171717',
+        borderLeft: '4px solid #F47700',
+        borderRadius: '12px',
         boxSizing: 'border-box',
       }}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white text-[#F47700] shadow-sm">
+        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/10 text-[#F47700]">
           <Icon size={compact ? 13 : 14} />
         </span>
         <div className="min-w-0">
           <h2
             className="rcpl-section-header-title truncate text-xs tracking-tight"
-            style={{ color: '#171717', fontWeight: 600 }}
+            style={{ color: '#FFFFFF', fontWeight: 600 }}
           >
             {title}
           </h2>
           {subtitle && (
             <p
               className="rcpl-section-header-subtitle truncate text-[11px]"
-              style={{ color: '#171717', fontWeight: 400 }}
+              style={{ color: '#FFFFFF', fontWeight: 400 }}
             >
               {subtitle}
             </p>
@@ -76,7 +78,7 @@ function SectionHeaderBlock({ title, subtitle, right, icon: Icon = Layers, compa
 
 function SectionCard({ title, subtitle, right, icon: Icon = Layers, children, className = '' }) {
   return (
-    <section className={`overflow-hidden rounded-lg border border-[#D6DEE8] bg-white shadow-sm ${className}`}>
+    <section className={`space-y-2 rounded-lg border border-[#D6DEE8] bg-white p-2 shadow-sm ${className}`}>
       <SectionHeaderBlock title={title} subtitle={subtitle} right={right} icon={Icon} />
       <div className="bg-white">
         {children}
@@ -524,14 +526,14 @@ export default function Dashboard() {
       >
         <div className="space-y-3 p-3">
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-            <div className="overflow-hidden rounded-lg border border-[#D6DEE8] bg-white lg:col-span-4">
+            <div className="space-y-2 rounded-lg border border-[#D6DEE8] bg-white p-2 lg:col-span-4">
               <SectionHeaderBlock
                 title="Current Live Process"
                 subtitle="Latest active basket status"
                 icon={Activity}
                 compact
                 right={
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${currentLive ? 'bg-[#16A34A]/15 text-[#16A34A]' : 'bg-white text-[#6B7280]'}`}>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${currentLive ? 'bg-[#16A34A]/25 text-[#4ADE80]' : 'bg-white/15 text-white'}`}>
                     {currentLive ? 'LIVE' : 'IDLE'}
                   </span>
                 }
@@ -560,7 +562,7 @@ export default function Dashboard() {
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-lg border border-[#D6DEE8] bg-white lg:col-span-8">
+            <div className="space-y-2 rounded-lg border border-[#D6DEE8] bg-white p-2 lg:col-span-8">
               <SectionHeaderBlock
                 title="Tracked Basket Records"
                 subtitle="Live basket movement records"
@@ -615,7 +617,7 @@ export default function Dashboard() {
           </div>
 
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-            <div className="overflow-hidden rounded-lg border border-[#D6DEE8] bg-white lg:col-span-8">
+            <div className="space-y-2 rounded-lg border border-[#D6DEE8] bg-white p-2 lg:col-span-8">
               <SectionHeaderBlock
                 title="Live Tank Movement (Z1 → Z2 → Z3 → Z4 → Z5 → Z6 → Z7)"
                 subtitle="Configured seven-zone live tank status"

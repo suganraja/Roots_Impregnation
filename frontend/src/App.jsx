@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, LiveProvider, useLive, useAuth, usePoll, api } from './api.jsx'
+import { ConfirmDialog } from './components/common.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import GlobalLiveDashboardPage from './pages/GlobalLiveDashboard.jsx'
 import VideoAnalysis from './pages/VideoAnalysis.jsx'
@@ -303,6 +304,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
   const visibleAdminItems = administrationItems.filter(hasRole)
   const isAdminRouteActive = visibleAdminItems.some((item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`))
   const [adminOpen, setAdminOpen] = useState(isAdminRouteActive)
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
 
   useEffect(() => {
     if (isAdminRouteActive) setAdminOpen(true)
@@ -320,22 +322,23 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
   const showLabels = mobile || expanded
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white text-[#171717]">
+    <div className="flex h-full min-h-0 flex-col bg-[#101010] text-white">
       <style>{`
-        /* RCPL INDUSTRIAL ENTERPRISE SIDEBAR (WHITE / BLACK / #FC5C02 ORANGE) */
+        /* RCPL INDUSTRIAL SIDEBAR (DEEP BLACK #101010 / WHITE #FFFFFF / RCPL ORANGE #FC5C02) */
 
         .rcpl-app .rcpl-sidebar {
           font-family: Arial, sans-serif !important;
-          background: #FFFFFF !important;
-          color: #171717 !important;
-          border-right: 1px solid #E2E8F0 !important;
+          background: #101010 !important;
+          color: #FFFFFF !important;
+          border-right: 1px solid rgba(255, 255, 255, 0.12) !important;
+          transition: width 0.16s ease !important;
         }
 
         .rcpl-app .rcpl-sidebar nav {
           padding: 14px 10px !important;
           gap: 16px !important;
           scrollbar-width: thin;
-          scrollbar-color: #CBD5E1 #FFFFFF;
+          scrollbar-color: #404040 #101010;
         }
 
         .rcpl-app .rcpl-sidebar nav section {
@@ -343,7 +346,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-group-title {
-          color: #64748B !important;
+          color: #A3A3A3 !important;
           font-family: Arial, sans-serif !important;
           font-size: 11px !important;
           font-weight: 700 !important;
@@ -369,10 +372,9 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
           height: auto !important;
           padding: 8px 10px !important;
           border: 1px solid transparent !important;
-          border-left: 3px solid transparent !important;
           border-radius: 8px !important;
           background: transparent !important;
-          color: #1E293B !important;
+          color: #FFFFFF !important;
           font-family: Arial, sans-serif !important;
           font-size: 13.5px !important;
           font-weight: 600 !important;
@@ -380,22 +382,21 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
           text-align: left !important;
           white-space: normal !important;
           overflow-wrap: anywhere !important;
+          transition: background-color 0.14s ease !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-link:hover {
-          background: #F8FAFC !important;
-          border-color: #E2E8F0 !important;
-          border-left-color: #FC5C02 !important;
-          color: #171717 !important;
+          background: #292929 !important;
+          border-color: rgba(255, 255, 255, 0.10) !important;
+          color: #FFFFFF !important;
           transform: none !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-link-active,
         .rcpl-app .rcpl-sidebar .sidebar-link-active:hover {
-          background: #FFF3EB !important;
-          border-color: rgba(252, 92, 2, 0.35) !important;
-          border-left: 3px solid #FC5C02 !important;
-          color: #171717 !important;
+          background: #FC5C02 !important;
+          border-color: #FC5C02 !important;
+          color: #FFFFFF !important;
           box-shadow: none !important;
         }
 
@@ -406,18 +407,19 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
           width: 20px !important;
           min-width: 20px !important;
           flex: 0 0 20px !important;
-          color: #475569 !important;
+          color: #FFFFFF !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-icon svg {
           width: 18px !important;
           height: 18px !important;
           stroke-width: 1.9 !important;
-          color: inherit !important;
+          color: #FFFFFF !important;
         }
 
-        .rcpl-app .rcpl-sidebar .sidebar-link-active .sidebar-icon {
-          color: #FC5C02 !important;
+        .rcpl-app .rcpl-sidebar .sidebar-link-active .sidebar-icon,
+        .rcpl-app .rcpl-sidebar .sidebar-link-active .sidebar-icon svg {
+          color: #FFFFFF !important;
         }
 
         .rcpl-app .rcpl-sidebar .sidebar-label {
@@ -426,6 +428,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
           font-size: 13.5px !important;
           font-weight: 600 !important;
           line-height: 1.3 !important;
+          color: inherit !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-badge {
@@ -440,6 +443,11 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
           text-align: center !important;
         }
 
+        .rcpl-app .rcpl-sidebar .sidebar-link-active .rcpl-sidebar-badge {
+          background: #101010 !important;
+          color: #FFFFFF !important;
+        }
+
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-sublink {
           padding-left: 14px !important;
           min-height: 36px !important;
@@ -448,8 +456,8 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-footer {
           padding: 12px 10px 14px !important;
-          border-top: 1px solid #E2E8F0 !important;
-          background: #F8FAFC !important;
+          border-top: 1px solid rgba(255, 255, 255, 0.12) !important;
+          background: #101010 !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-footer .sidebar-link {
@@ -458,29 +466,29 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-brand {
-          border-bottom: 1px solid #E2E8F0 !important;
-          background: #FFFFFF !important;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+          background: #101010 !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-tagline {
           font-family: Arial, sans-serif !important;
           text-align: center !important;
-          color: #475569 !important;
+          color: #A3A3A3 !important;
           font-size: 12px !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-tagline > div:first-child {
-          color: #171717 !important;
+          color: #FFFFFF !important;
           font-size: 19px !important;
           font-weight: 800 !important;
           letter-spacing: .10em !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-toggle {
-          border: 1px solid #E2E8F0 !important;
+          border: 1px solid rgba(255, 255, 255, 0.18) !important;
           border-radius: 8px !important;
-          background: #F8FAFC !important;
-          color: #171717 !important;
+          background: #1C1C1C !important;
+          color: #FFFFFF !important;
         }
 
         .rcpl-app .rcpl-sidebar .rcpl-sidebar-toggle:hover {
@@ -509,13 +517,19 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
             width: auto !important;
             margin: 2px 8px !important;
             padding: 8px 0 !important;
-            border-left-width: 1px !important;
             overflow: hidden !important;
           }
 
           .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .sidebar-label,
           .rcpl-app .rcpl-sidebar-desktop:not(.is-expanded) .rcpl-sidebar-badge {
             display: none !important;
+          }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .rcpl-app .rcpl-sidebar,
+          .rcpl-app .rcpl-sidebar .sidebar-link {
+            transition: none !important;
           }
         }
       `}</style>
@@ -552,7 +566,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
         {visibleNavigation.map((group) => (
           <section key={group.title}>
             {showLabels && (
-              <h2 className="rcpl-sidebar-group-title mb-1.5 px-2.5 text-[11px] font-bold tracking-[0.08em] text-slate-500">
+              <h2 className="rcpl-sidebar-group-title mb-1.5 px-2.5 text-[11px] font-bold tracking-[0.08em] text-[#A3A3A3]">
                 {group.title}
               </h2>
             )}
@@ -590,14 +604,14 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
                     </span>
                     <span className="sidebar-label flex-1">Administration</span>
                     {showLabels && (
-                      <span className="sidebar-label text-slate-500" aria-hidden="true">
+                      <span className="sidebar-label text-[#A3A3A3]" aria-hidden="true">
                         {adminOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                       </span>
                     )}
                   </button>
 
                   {adminOpen && showLabels && (
-                    <div className="mt-1 space-y-1 border-l border-slate-200 pl-2 ml-3" role="group" aria-label="Administration">
+                    <div className="ml-3 mt-1 space-y-1 border-l border-white/15 pl-2" role="group" aria-label="Administration">
                       {visibleAdminItems.map((item) => {
                         const Icon = item.icon
                         return (
@@ -605,7 +619,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
                             key={item.to}
                             to={item.to}
                             onClick={onNavigate}
-                            className={({ isActive }) => `sidebar-link rcp-sub rcpl-sidebar-sublink${isActive ? ' sidebar-link-active' : ''}`}
+                            className={({ isActive }) => `sidebar-link rcpl-sidebar-sublink${isActive ? ' sidebar-link-active' : ''}`}
                           >
                             <span className="sidebar-icon" aria-hidden="true">
                               <Icon size={16} strokeWidth={1.9} />
@@ -628,7 +642,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
         ))}
       </nav>
 
-      <div className="rcpl-sidebar-footer border-t border-slate-200 p-3">
+      <div className="rcpl-sidebar-footer border-t border-white/10 p-3">
         <NavLink
           to="/connection"
           onClick={onNavigate}
@@ -663,7 +677,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
 
         <button
           type="button"
-          onClick={logout}
+          onClick={() => setLogoutConfirmOpen(true)}
           title={!showLabels ? 'Logout' : undefined}
           className="sidebar-link w-full text-left"
         >
@@ -671,6 +685,20 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
           <span className="sidebar-label">Logout</span>
         </button>
       </div>
+
+      {logoutConfirmOpen && (
+        <ConfirmDialog
+          title="Confirm Logout"
+          body="End your current RCPL Impregnation Control System session and return to the sign-in screen?"
+          confirmText="Logout"
+          danger
+          onCancel={() => setLogoutConfirmOpen(false)}
+          onConfirm={() => {
+            setLogoutConfirmOpen(false)
+            logout()
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -683,10 +711,22 @@ function Shell() {
   const [health] = usePoll(signal => api('/api/health', { signal }), 15000, [], 'topbar:health')
   const [unread] = usePoll(signal => api('/api/notifications/unread-count', { signal }), 15000, [], 'topbar:unread')
 
-  const [sidebarExpanded, setSidebarExpanded] = useState(false)
+  const [sidebarExpanded, setSidebarExpanded] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem('rcpl.sidebar.expanded') === 'true'
+    } catch {
+      return false
+    }
+  })
 
   const toggleSidebarManually = () => {
-    setSidebarExpanded((current) => !current)
+    setSidebarExpanded((current) => {
+      const next = !current
+      try {
+        if (typeof window !== 'undefined') window.localStorage?.setItem('rcpl.sidebar.expanded', String(next))
+      } catch {}
+      return next
+    })
   }
   if (loading) {
     return (

@@ -3,15 +3,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
+  Activity,
+  BarChart3,
   BellRing,
   Camera,
   Clock3,
   Cpu,
   Database,
   ExternalLink,
+  Image as ImageIcon,
+  Layers,
   Search,
   Settings,
   ShieldCheck,
+  Sliders,
   Sparkles,
 } from 'lucide-react'
 import { api } from '../api.jsx'
@@ -22,13 +27,19 @@ const SECTION_META = [
   {
     id: 'general',
     title: 'General Settings',
-    description: 'Plant identity and application-wide display preferences.',
+    description: 'Plant identity and global system name used across reports.',
     icon: Settings,
     settingsGroup: 'Application',
   },
   {
+    id: 'app-preferences',
+    title: 'Application Preferences',
+    description: 'Operator interface and sidebar layout preferences (stored per browser session).',
+    icon: Sliders,
+  },
+  {
     id: 'camera',
-    title: 'Camera Configuration',
+    title: 'Camera Settings',
     description: 'Configured factory cameras (CAM-01 to CAM-05). Credentials and RTSP URLs are managed in Camera Management.',
     icon: Camera,
     linkTo: '/camera',
@@ -36,13 +47,33 @@ const SECTION_META = [
   },
   {
     id: 'ai-model',
-    title: 'AI Model & Detection Configuration',
-    description: 'YOLO model runtime status. Detection thresholds and model weights are managed by the backend runtime.',
+    title: 'AI Model Settings',
+    description: 'YOLO model runtime status and loaded class definitions.',
     icon: Sparkles,
   },
   {
+    id: 'ai-thresholds',
+    title: 'AI Detection Thresholds',
+    description: 'Industrial confirmation thresholds enforced by the backend AI pipeline.',
+    icon: Sliders,
+  },
+  {
+    id: 'basket-tracking',
+    title: 'Basket Tracking Settings',
+    description: 'Z1 LIFO ordering, identity persistence, and route tracking rules.',
+    icon: Activity,
+  },
+  {
+    id: 'zone-tank',
+    title: 'Zone & Tank Settings',
+    description: 'Seven-zone camera mapping, capacities (Z1=2, Z2–Z7=1), and water-monitored tanks (Z1, Z4, Z5, Z6, Z7).',
+    icon: Layers,
+    linkTo: '/zones',
+    linkLabel: 'Open Zone & Tank Setup',
+  },
+  {
     id: 'machine-plc',
-    title: 'Machine & PLC Connection Configuration',
+    title: 'Machine & PLC Settings',
     description: 'Machine communication staleness threshold and configured PLC/controller profiles.',
     icon: Cpu,
     settingsGroup: 'Connectivity',
@@ -59,7 +90,7 @@ const SECTION_META = [
   },
   {
     id: 'notification',
-    title: 'Notification Preferences',
+    title: 'Notification Settings',
     description: 'In-app notification generation and anomaly alerting.',
     icon: BellRing,
     settingsGroup: 'Notification',
@@ -72,10 +103,18 @@ const SECTION_META = [
     settingsGroup: 'Security',
   },
   {
-    id: 'backup',
-    title: 'Backup & Recovery',
-    description: 'Database backup retention policy and access to Data Backup & Recovery.',
-    icon: Database,
+    id: 'image-evidence',
+    title: 'Image Evidence Settings',
+    description: 'Original-frame Entry/Exit HD capture policy and frame quality checks.',
+    icon: ImageIcon,
+    linkTo: '/basket-evidence',
+    linkLabel: 'Open Basket Image Capture',
+  },
+  {
+    id: 'report-config',
+    title: 'Report Configuration',
+    description: 'Production report generation, backup retention policy, and data recovery.',
+    icon: BarChart3,
     settingsGroup: 'Backup',
     linkTo: '/backup',
     linkLabel: 'Open Data Backup & Recovery',
@@ -258,6 +297,9 @@ export default function SystemSettings() {
       }
       return <StatusBadge label="Loading..." />
     }
+    if (['ai-thresholds', 'basket-tracking', 'zone-tank', 'image-evidence', 'app-preferences'].includes(sec.id)) {
+      return <StatusBadge label="Backend-Managed" tone="neutral" />
+    }
     if (sec.id === 'machine-plc') {
       if (machines.error) return <StatusBadge label="Unavailable" tone="warn" />
       if (machines.data) {
@@ -285,7 +327,7 @@ export default function SystemSettings() {
       <PageHeader
         eyebrow="RCPL INDUSTRIAL MONITOR / SUPER ADMIN"
         title="System Settings"
-        subtitle="Centralized plant, camera, AI model, machine/PLC, shift, notification, security and backup configuration. Secrets and credentials are never exposed here."
+        subtitle="Centralized plant, application, camera, AI model, tracking, zone/tank, machine/PLC, shift, notification, security, evidence and report configuration."
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -357,6 +399,12 @@ export default function SystemSettings() {
                     <div className="space-y-4">
                       {sec.settingsGroup && renderSettingsFields(sec.settingsGroup)}
 
+                      {sec.id === 'app-preferences' && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                          Sidebar expand/collapse preference is persisted locally per browser (`rcpl.sidebar.expanded`). Manual toggle controls sidebar state without hover auto-collapse.
+                        </div>
+                      )}
+
                       {sec.id === 'camera' && (
                         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
                           {cameras.error ? (
@@ -381,12 +429,30 @@ export default function SystemSettings() {
                                 <strong>Runtime Status:</strong> {health.data.model_loaded ? 'Loaded and active' : 'Standby / Not loaded'}
                               </div>
                               <div>
-                                <strong>UI Parameter Editing:</strong> Unavailable (detection weights and thresholds are managed in backend configuration).
+                                <strong>Active Classes:</strong> loaded_basket, empty_basket (crane_hook ignored for movement events).
                               </div>
                             </div>
                           ) : (
                             <span>Loading AI runtime status...</span>
                           )}
+                        </div>
+                      )}
+
+                      {sec.id === 'ai-thresholds' && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                          Confidence threshold: 0.35 · Entry fraction: 0.80 · Exit fraction: 0.03 · Entry confidence: 0.80 · Stable class: 3 frames / 2 seconds (read-only industrial defaults).
+                        </div>
+                      )}
+
+                      {sec.id === 'basket-tracking' && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                          Z1 LIFO enforcement active (`VIP_LIFO_ORDER_NOT_SATISFIED`, `TARGET_ZONE_FULL`). Unresolved identities are held without automatic merging.
+                        </div>
+                      )}
+
+                      {sec.id === 'zone-tank' && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                          7 process zones (Z1=2 capacity, Z2–Z7=1 capacity). Water lifecycle monitoring covers Z1, Z4, Z5, Z6, Z7; Z2 &amp; Z3 remain active in basket AI tracking only.
                         </div>
                       )}
 
@@ -423,6 +489,12 @@ export default function SystemSettings() {
                           ) : (
                             <span>Loading shift summary...</span>
                           )}
+                        </div>
+                      )}
+
+                      {sec.id === 'image-evidence' && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                          Original-resolution camera frames captured exclusively on confirmed ZONE_ENTER and ZONE_EXIT events with blur/exposure/visibility validation.
                         </div>
                       )}
                     </div>

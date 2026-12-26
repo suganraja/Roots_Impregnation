@@ -8,6 +8,7 @@ export default function BasketImageCapture() {
   const [search, setSearch] = useState('')
   const [zoneFilter, setZoneFilter] = useState('ALL')
   const [eventFilter, setEventFilter] = useState('ALL')
+  const [dateFilter, setDateFilter] = useState('')
   const [selected, setSelected] = useState(null)
   const [compareBasket, setCompareBasket] = useState(null)
 
@@ -26,11 +27,12 @@ export default function BasketImageCapture() {
     return items.filter((item) => {
       if (zoneFilter !== 'ALL' && item.zone_id !== zoneFilter) return false
       if (eventFilter !== 'ALL' && item.event_type !== eventFilter) return false
+      if (dateFilter && !String(item.captured_at || '').includes(dateFilter)) return false
       if (!term) return true
       return [item.basket_id, item.batch_id, item.zone_id, item.camera_id, item.event_type]
         .some((v) => String(v || '').toLowerCase().includes(term))
     })
-  }, [items, search, zoneFilter, eventFilter])
+  }, [items, search, zoneFilter, eventFilter, dateFilter])
 
   const distinctBaskets = useMemo(() => new Set(items.map((i) => i.basket_id).filter(Boolean)).size, [items])
 
@@ -95,6 +97,13 @@ export default function BasketImageCapture() {
           <option value="ZONE_ENTER">Basket Entry</option>
           <option value="ZONE_EXIT">Basket Exit</option>
         </select>
+        <input
+          type="date"
+          aria-label="Filter evidence by date"
+          value={dateFilter}
+          onChange={(e) => setDateFilter(e.target.value)}
+          className="input"
+        />
       </div>
 
       {filtered.length === 0 ? (
@@ -174,6 +183,16 @@ export default function BasketImageCapture() {
             ) : (
               <div className="rounded-xl bg-[#F5F6F8] p-10 text-center text-sm text-[#667085]">Image unavailable ({selected.capture_status})</div>
             )}
+            <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3 text-xs sm:grid-cols-4">
+              <div><span className="text-[#667085]">Evidence ID:</span> <strong>{selected.evidence_id ?? selected.id}</strong></div>
+              <div><span className="text-[#667085]">Visit #:</span> <strong>{selected.visit_number ?? selected.visit_no ?? '—'}</strong></div>
+              <div><span className="text-[#667085]">Original Resolution:</span> <strong>{selected.original_width && selected.original_height ? `${selected.original_width}×${selected.original_height}` : '—'}</strong></div>
+              <div><span className="text-[#667085]">Format:</span> <strong>{selected.image_format || 'JPEG'}</strong></div>
+              <div><span className="text-[#667085]">Quality Status:</span> <strong>{selected.image_quality || selected.capture_status || '—'}</strong></div>
+              <div><span className="text-[#667085]">Sharpness:</span> <strong>{selected.sharpness_score != null ? Number(selected.sharpness_score).toFixed(1) : '—'}</strong></div>
+              <div><span className="text-[#667085]">Visibility:</span> <strong>{selected.visibility_status || '—'}</strong></div>
+              <div className="truncate"><span className="text-[#667085]">Storage Ref:</span> <strong title={selected.storage_reference || ''}>{selected.storage_reference || '—'}</strong></div>
+            </div>
           </div>
         </div>
       )}

@@ -51,7 +51,11 @@ export default function Help() {
   return (
     <div className="space-y-5">
       {toast}
-      <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / SUPPORT" title="Help & Support" subtitle="Operating guidance, user manual, frequently asked questions and issue tracking." />
+      <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / SUPPORT" title="Help & Support" subtitle="Operating guidance, user manual, frequently asked questions and issue tracking.">
+        <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700">
+          Application Version: v1.1.0
+        </span>
+      </PageHeader>
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist" aria-label="Help sections">
         <button
           type="button"

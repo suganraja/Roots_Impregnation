@@ -7,6 +7,8 @@ import { PageHeader } from '../components/common.jsx'
 export default function Alerts() {
   const [filter, setFilter] = useState('ALL')
   const [search, setSearch] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [acknowledging, setAcknowledging] = useState({})
   const [acknowledgmentError, setAcknowledgmentError] = useState('')
   const [items, error] = usePoll(
@@ -33,12 +35,15 @@ export default function Alerts() {
 
   const filtered = useMemo(() => anomalies.filter((item) => {
     const matchesType = filter === 'ALL' || item.kind === filter
+    const day = String(item.ts || item.created_at || '').slice(0, 10)
+    if (dateFrom && day && day < dateFrom) return false
+    if (dateTo && day && day > dateTo) return false
     const term = search.trim().toLowerCase()
     const matchesSearch = !term || [
       item.kind, item.detail, item.camera_id, item.source, String(item.id),
     ].some((value) => String(value || '').toLowerCase().includes(term))
     return matchesType && matchesSearch
-  }), [anomalies, filter, search])
+  }), [anomalies, filter, search, dateFrom, dateTo])
 
   const acknowledgeNotification = async (notificationId) => {
     setAcknowledging(previous => ({ ...previous, [notificationId]: true }))
@@ -155,7 +160,7 @@ export default function Alerts() {
       </section>
 
       <section className="card space-y-3 p-4">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="label" htmlFor="anomaly-type">Anomaly type</label>
             <select id="anomaly-type" className="input w-full" value={filter} onChange={(e) => setFilter(e.target.value)}>
@@ -168,6 +173,14 @@ export default function Alerts() {
             <input id="anomaly-search" className="input w-full" value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search ID, detail, camera or source..." />
+          </div>
+          <div>
+            <label className="label" htmlFor="anomaly-from">From date</label>
+            <input id="anomaly-from" type="date" className="input w-full" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="anomaly-to">To date</label>
+            <input id="anomaly-to" type="date" className="input w-full" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
           </div>
         </div>
       </section>
