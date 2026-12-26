@@ -24,6 +24,7 @@ import torch
 from ..core.config import get_settings
 from ..core.time_utils import aware_utc_now, ist_iso
 from ..detection import detector
+from ..tracking.association import appearance_signature
 
 MAX_MEMORY_VIDEO_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB exact limit
 LARGE_VIDEO_THRESHOLD_BYTES = 200 * 1024 * 1024  # 200 MiB threshold for exclusive large-video lock
@@ -396,6 +397,7 @@ def analyze_video_bytes(
                 loaded_only_ids=True,
                 max_observation_gap_s=MAX_OBSERVATION_GAP,
                 id_allocator=id_allocator,
+                require_appearance=True,
             )
 
         frames_decoded = 0
@@ -574,6 +576,9 @@ def analyze_video_bytes(
                                     "rejected": True,
                                 })
                     if manual_tracker is not None:
+                        for item in frame_boxes_payload:
+                            if not item["rejected"]:
+                                item["signature"] = appearance_signature(batch_frames[b_idx], item["bbox"])
                         f_events, enriched_valid = manual_tracker.process_frame(frame_boxes_payload, v_ts, f_idx)
                         rejected_only = [b for b in frame_boxes_payload if b.get("rejected")]
                         emit_boxes = enriched_valid + rejected_only
@@ -630,6 +635,8 @@ def analyze_video_bytes(
                     "video_timestamp_s": round(last_ts, 2),
                     "tracking_rows": manual_tracker.snapshot_tracking_rows(last_ts),
                     "unregistered_review_events": list(manual_tracker.unregistered_review_events),
+                    "identity_diagnostics": manual_tracker.identity_diagnostics[-50:],
+                    "occupancy": manual_tracker.occupancy(last_ts),
                 })
             batch_frames.clear()
             batch_meta.clear()

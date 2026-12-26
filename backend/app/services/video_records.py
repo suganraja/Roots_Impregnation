@@ -9,6 +9,7 @@ import threading
 from datetime import date
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ..batch_manager.global_live_ids import daily_identifier, next_daily_number
 from ..core.time_utils import utc_now
@@ -16,26 +17,46 @@ from ..database.models import AnalysisSessionRecord
 from ..database.session import session_scope
 
 _LOCK = threading.Lock()
-_ISSUED: dict[tuple[str, date], int] = {}   # IDs handed out but maybe not saved yet
-_WIDTH = {"BATCH": 3, "BASKET": 4}
-_KEYS = {"BATCH": ("batches", "batch_id"), "BASKET": ("baskets", "basket_id")}
+_SEQ_KIND = "video_seq"   # one row per issued batch number; report purges never touch it
+
+
+def _next_batch_number(when: date) -> int:
+    with session_scope() as db:
+        summaries = list(db.scalars(
+            select(AnalysisSessionRecord.summary).where(AnalysisSessionRecord.kind == "memory_video")
+        ))
+        reserved = list(db.scalars(
+            select(AnalysisSessionRecord.id).where(AnalysisSessionRecord.kind == _SEQ_KIND)
+        ))
+    batches = [b.get("batch_id") for s in summaries for b in (s or {}).get("batches") or []]
+    baskets = [b.get("basket_id") for s in summaries for b in (s or {}).get("baskets") or []]
+    used_baskets = next_daily_number("BASKET", when, baskets) - 1
+    return max(
+        next_daily_number("BATCH", when, batches),
+        next_daily_number("VIDSEQ", when, reserved),
+        (used_baskets + 1) // 2 + 1,   # never reuse a basket number from older reports
+    )
 
 
 def allocate_id(prefix: str, when: date) -> str:
-    """Next unused BATCH-YYYYMMDD-NNN or BASKET-YYYYMMDD-NNNN (independent counters)."""
-    group, key = _KEYS[prefix]
+    """Reserve the next BATCH-YYYYMMDD-NNN. Basket numbers follow from it (2N-1, 2N).
+
+    The reservation row's primary key makes the number unique across restarts and processes.
+    """
+    if prefix != "BATCH":
+        raise ValueError("Only batch numbers are allocated; basket numbers follow the batch.")
     with _LOCK:
-        with session_scope() as db:
-            saved = [
-                item.get(key)
-                for summary in db.scalars(
-                    select(AnalysisSessionRecord.summary).where(AnalysisSessionRecord.kind == "memory_video")
-                )
-                for item in (summary or {}).get(group) or []
-            ]
-        number = max(next_daily_number(prefix, when, saved), _ISSUED.get((prefix, when), 0) + 1)
-        _ISSUED[(prefix, when)] = number
-        return daily_identifier(prefix, when, number, _WIDTH[prefix])
+        number = _next_batch_number(when)
+        while True:
+            key = daily_identifier("VIDSEQ", when, number, 3)
+            try:
+                with session_scope() as db:
+                    db.add(AnalysisSessionRecord(
+                        id=key, kind=_SEQ_KIND, source_label=key, status="RESERVED",
+                    ))
+                return daily_identifier("BATCH", when, number, 3)
+            except IntegrityError:
+                number += 1   # another worker took it first
 
 
 def save_report(report: dict) -> None:

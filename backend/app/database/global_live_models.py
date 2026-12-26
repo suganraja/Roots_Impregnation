@@ -247,3 +247,73 @@ class GlobalZoneDurationLimit(Base):
     limit_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class BasketImageEvidence(Base):
+    """One representative JPEG image per confirmed ZONE_ENTER or ZONE_EXIT event."""
+
+    __tablename__ = "basket_image_evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    global_basket_id: Mapped[int | None] = mapped_column(ForeignKey("global_baskets.id"), nullable=True, index=True)
+    batch_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    basket_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    camera_id: Mapped[str] = mapped_column(String(40), index=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    visit_no: Mapped[int] = mapped_column(Integer, default=1)
+    event_type: Mapped[str] = mapped_column(String(32), index=True)   # ZONE_ENTER | ZONE_EXIT
+    event_key: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
+    file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    capture_status: Mapped[str] = mapped_column(String(32), default="SAVED")  # SAVED|MISSING_FRAME|UNRESOLVED|STORAGE_ERROR
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class TankWaterConfig(Base):
+    """Independent admin-configurable water replacement duration per tank."""
+
+    __tablename__ = "tank_water_configs"
+
+    zone_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    replacement_duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
+    warning_lead_s: Mapped[float] = mapped_column(Float, default=1800.0)
+    updated_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class TankWaterCycle(Base):
+    """Water replacement lifecycle cycle per tank."""
+
+    __tablename__ = "tank_water_cycles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    camera_id: Mapped[str] = mapped_column(String(40), index=True)
+    state: Mapped[str] = mapped_column(String(32), default="WATER_FILLED", index=True)
+    cycle_started_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    draining_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    empty_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cleaning_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    refill_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    refill_completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    verification_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    camera_offline: Mapped[bool] = mapped_column(Boolean, default=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class TankWaterEvent(Base):
+    """Immutable tank water lifecycle audit events."""
+
+    __tablename__ = "tank_water_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cycle_id: Mapped[int] = mapped_column(ForeignKey("tank_water_cycles.id"), index=True)
+    zone_id: Mapped[str] = mapped_column(String(20), index=True)
+    camera_id: Mapped[str] = mapped_column(String(40))
+    event_type: Mapped[str] = mapped_column(String(40), index=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)

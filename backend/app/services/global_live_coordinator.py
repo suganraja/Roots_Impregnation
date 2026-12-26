@@ -70,7 +70,7 @@ class GlobalLiveCoordinator:
         self._availability: dict[str, dict] = {}
         self._availability_loaded = False
 
-    def observe_frame(self, camera_id: str, detections: list[dict]) -> None:
+    def observe_frame(self, camera_id: str, detections: list[dict]) -> list[dict]:
         events = []
         visible_track_refs = {
             f"{detection['tracker_session']}:{detection['tracker_id']}"
@@ -166,6 +166,7 @@ class GlobalLiveCoordinator:
             self._stamp_identities(camera_id, detections)
         for event in events:
             hub.publish(event)
+        return events
 
     # ===== CROSSING GUARD: two baskets crossing must never silently swap IDs =====
     def _guard_identities(self, camera_id: str, detections: list[dict]) -> list[dict]:
@@ -261,6 +262,17 @@ class GlobalLiveCoordinator:
                 )
                 if basket_pk is None:
                     return None
+                if detection.get("basket_id"):
+                    return {
+                        "type": "global_live",
+                        "event": "zone_entry",
+                        "basket_id": detection["basket_id"],
+                        "batch_id": detection.get("batch_id"),
+                        "camera_id": camera_id,
+                        "zone_id": "Z1",
+                        "visit_no": 1,
+                        "timestamp": at.isoformat(),
+                    }
             else:
                 basket_pk = self._resolve_or_hold(camera_id, track_ref, detection, zone_id, at)
                 if basket_pk is None:
@@ -467,7 +479,7 @@ class GlobalLiveCoordinator:
                     {"camera_id": camera_id, "tracker": track_ref, "zone_id": "Z1",
                      "detection": detection},
                 )
-            elif uncertain_candidates:
+            elif not eligible_candidates and uncertain_candidates:
                 # Held candidates remain unavailable until their pending review is resolved.
                 pass
             else:
@@ -479,6 +491,21 @@ class GlobalLiveCoordinator:
                             occupying[-1].id,
                             f"CAPACITY_REJECTED:{camera_id}:{_safe_key(track_ref)}",
                             "CAPACITY_REJECTED",
+                            camera_id,
+                            "Z1",
+                            at,
+                            {
+                                "attempted_tracker": track_ref,
+                                "rejected": True,
+                                "capacity": capacity,
+                                "reason": "Factory-defined Z1 capacity is full",
+                            },
+                        )
+                        self._insert_event(
+                            db,
+                            occupying[-1].id,
+                            f"TARGET_ZONE_FULL:{camera_id}:{_safe_key(track_ref)}",
+                            "TARGET_ZONE_FULL",
                             camera_id,
                             "Z1",
                             at,
@@ -657,6 +684,11 @@ class GlobalLiveCoordinator:
         signature = detection.get("_identity_signature")
         if signature is not None:
             state["_identity_signature"] = [float(value) for value in signature]
+        bbox = detection.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            state["_last_bbox"] = [float(v) for v in bbox]
+        if detection.get("confidence") is not None:
+            state["_last_confidence"] = float(detection["confidence"])
 
     @staticmethod
     def _public_evidence(value):
@@ -707,6 +739,18 @@ class GlobalLiveCoordinator:
                 ):
                     continue
                 score = signature_similarity(previous_signature, current_signature)
+                prev_bbox = (basket.process_state or {}).get("_last_bbox")
+                curr_bbox = detection.get("bbox")
+                if (
+                    isinstance(prev_bbox, (list, tuple)) and len(prev_bbox) == 4
+                    and isinstance(curr_bbox, (list, tuple)) and len(curr_bbox) == 4
+                ):
+                    area_p = max(1.0, (prev_bbox[2] - prev_bbox[0]) * (prev_bbox[3] - prev_bbox[1]))
+                    area_c = max(1.0, (curr_bbox[2] - curr_bbox[0]) * (curr_bbox[3] - curr_bbox[1]))
+                    dim_sim = min(area_p, area_c) / max(area_p, area_c)
+                    if dim_sim < 0.25:
+                        continue
+                    score = 0.90 * score + 0.10 * dim_sim
             except (TypeError, ValueError):
                 continue
             scored.append((score, basket))
@@ -1139,6 +1183,16 @@ class GlobalLiveCoordinator:
             at,
             {**violation, **detection},
         )
+        self._insert_event(
+            db,
+            basket.id,
+            f"VIP_LIFO_ORDER_NOT_SATISFIED:{basket.basket_id}:{visit_no}",
+            "VIP_LIFO_ORDER_NOT_SATISFIED",
+            camera_id,
+            "Z1",
+            at,
+            {**violation, **detection},
+        )
         return {
             "type": "global_live",
             "event": "lifo_violation",
@@ -1251,9 +1305,12 @@ class GlobalLiveCoordinator:
             "type": "global_live",
             "event": "zone_transition",
             "basket_id": basket.basket_id,
+            "batch_id": basket.batch_id,
             "camera_id": camera_id,
             "from_zone": previous_location,
             "to_zone": zone_id,
+            "zone_id": zone_id,
+            "visit_no": visit_no,
             "timestamp": at.isoformat(),
         }
 
@@ -1340,8 +1397,10 @@ class GlobalLiveCoordinator:
                 "type": "global_live",
                 "event": "zone_exit",
                 "basket_id": basket.basket_id,
+                "batch_id": basket.batch_id,
                 "camera_id": camera_id,
                 "zone_id": zone_id,
+                "visit_no": visit_no,
                 "timestamp": at.isoformat(),
             }]
             if was_active and basket.status == "COMPLETED":
@@ -1362,6 +1421,12 @@ class GlobalLiveCoordinator:
             db, basket.id, event_key, "TRANSITION_REJECTED", camera_id,
             zone_id, at, {"reason": "Factory route, LIFO order, or capacity validation failed", **detection},
         )
+        if not self._capacity_available(db, basket.id, zone_id):
+            self._insert_event(
+                db, basket.id, f"TARGET_ZONE_FULL:{basket.basket_id}:{zone_id}:{int(at.timestamp())}",
+                "TARGET_ZONE_FULL", camera_id, zone_id, at,
+                {"reason": f"Target zone {zone_id} is at capacity", **detection},
+            )
         return {
             "type": "global_live",
             "event": "transition_rejected",

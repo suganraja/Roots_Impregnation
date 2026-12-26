@@ -253,6 +253,7 @@ class CameraStreamSession:
         self._thread: threading.Thread | None = None
         self._sequence = 0
         self._jpeg: bytes | None = None
+        self._orig_frame = None
         self._width = 0          # encoded/preview frame width (what clients receive)
         self._height = 0         # encoded/preview frame height
         self._orig_width = 0     # original camera frame width (pixels of the source)
@@ -261,6 +262,8 @@ class CameraStreamSession:
         self._error: str | None = None
         self._error_status_code: int | None = None
         self._last_frame_at: datetime | None = None
+        self._last_seq_at: float | None = None
+        self._camera_fps: float = 0.0
         self._has_frame = False
         self._clients = 0
         self._idle_since: float | None = None
@@ -332,16 +335,23 @@ class CameraStreamSession:
 
                         now = time.monotonic()
                         remaining = frame_interval - (now - last_encoded_at)
+                        # --- 1x playback fix ---
+                        # Inga sleep panna koodadhu: camera frames buffer-la serndhu video slow aagum.
+                        # Ella frame-um padichu, preview time varaadha frame-a mattum skip pannrom.
                         if remaining > 0:
-                            self._stop.wait(timeout=remaining)
                             continue
 
                         jpeg, width, height = _encode_preview(frame, settings)
                         with self._condition:
                             self._jpeg = jpeg
+                            self._orig_frame = frame
                             self._width = width
                             self._height = height
                             self._sequence += 1
+                            if self._last_seq_at is not None and now > self._last_seq_at:
+                                inst_fps = 1.0 / (now - self._last_seq_at)
+                                self._camera_fps = inst_fps if self._camera_fps <= 0 else (0.7 * self._camera_fps + 0.3 * inst_fps)
+                            self._last_seq_at = now
                             self._last_frame_at = utc_now()
                             self._has_frame = True
                             self._state = "ONLINE"
@@ -395,6 +405,20 @@ class CameraStreamSession:
         with self._condition:
             return (self._orig_width or self._width, self._orig_height or self._height)
 
+    def encode_original_jpeg(self, quality: int = 92) -> tuple[bytes | None, int | None, int | None]:
+        """Encode the latest native-resolution camera frame to JPEG on demand (for event evidence)."""
+        with self._condition:
+            frame = self._orig_frame
+            fallback_jpeg = self._jpeg
+            fallback_w = self._width or None
+            fallback_h = self._height or None
+        if frame is not None:
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+            if ok:
+                h, w = frame.shape[:2]
+                return buf.tobytes(), int(w), int(h)
+        return fallback_jpeg, fallback_w, fallback_h
+
     def status(self) -> dict:
         with self._condition:
             state = self._state
@@ -417,6 +441,8 @@ class CameraStreamSession:
                 "height": self._height or None,
                 "original_width": orig_w or None,
                 "original_height": orig_h or None,
+                "camera_fps": round(self._camera_fps, 2),
+                "sequence": self._sequence,
             }
 
     def snapshot(self, timeout: float) -> tuple[bytes, int, int, int, int]:

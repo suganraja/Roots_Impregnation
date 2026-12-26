@@ -513,8 +513,10 @@ def test_records_are_saved_updated_and_counters_continue():
 
     init_db()
     day = date(2031, 1, 5)
-    batch, first, second = allocate_id("BATCH", day), allocate_id("BASKET", day), allocate_id("BASKET", day)
-    assert (batch, first, second) == ("BATCH-20310105-001", "BASKET-20310105-0001", "BASKET-20310105-0002")
+    batch = allocate_id("BATCH", day)
+    # Baskets are paired with the batch number (2N-1, 2N); they have no counter of their own.
+    first, second = "BASKET-20310105-0001", "BASKET-20310105-0002"
+    assert batch == "BATCH-20310105-001"
     report = {
         "report_id": "RPT VA-20310105-001", "status": "RUNNING", "camera_id": "MANUAL_UPLOAD",
         "batches": [{"batch_id": batch}], "baskets": [{"basket_id": first}], "ai_details": {},

@@ -1,19 +1,21 @@
 import StreamImg from '../StreamImg.jsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, useAuth, useLive } from '../api.jsx'
+import { Link } from 'react-router-dom'
+import { api, fmtDur, useAuth, useLive } from '../api.jsx'
 import { useLiveMonitoringState } from '../liveMonitoringState.jsx'
 import LiveZoneOverlay from './LiveZoneOverlay.jsx'
 import GlobalLiveReportModal from './GlobalLiveReportModal.jsx'
+import { WATER_MONITORED_ZONES } from './TankWaterMonitoring.jsx'
 import { formatDateTime, formatIST, parseTimestamp } from '../time.js'
 import { PageHeader } from './common.jsx'
-import { Banner } from './ui.jsx'
+import { Banner, StatusBadge, ZoneChip } from './ui.jsx'
 import {
   GLOBAL_LIVE_REPORT_COLUMNS,
   normalizeGlobalLiveReport,
 } from './globalLiveReport.js'
 import {
-  Activity, Boxes, Camera, CheckCircle2, Clock3,
-  FileSpreadsheet, Layers3, Package, Radio, RefreshCw, ShieldAlert,
+  Activity, AlertTriangle, Boxes, Camera, CheckCircle2, Clock3,
+  Droplets, FileSpreadsheet, Image as ImageIcon, Layers3, Package, Radio, RefreshCw, ShieldAlert,
 } from 'lucide-react'
 
 const CAMERA_IDS = ['CAM-01', 'CAM-02', 'CAM-03', 'CAM-04', 'CAM-05']
@@ -48,10 +50,29 @@ function formatReportValue(column, value) {
 }
 
 export function formatRecordsFetchError(requestError) {
+  if (requestError?.status === 401) {
+    return 'Authentication required (401) — please sign in again.'
+  }
+  if (requestError?.status === 403) {
+    return 'Permission denied (403) — insufficient role privileges.'
+  }
   if (requestError?.status === 404 || requestError?.message === 'Not found') {
     return 'Global LIVE Records unavailable — backend API route may be unavailable.'
   }
+  if (requestError?.status >= 500) {
+    return `Backend server error (${requestError.status}) while loading Global LIVE Records.`
+  }
   return requestError?.message || 'Global LIVE records could not be loaded.'
+}
+
+export function formatEndpointError(error) {
+  if (error?.status === 401) return 'Authentication required (401) — please sign in again.'
+  if (error?.status === 403) return 'Permission denied (403) — insufficient role privileges.'
+  if (error?.status === 404 || error?.message === 'Not found') {
+    return 'Endpoint unavailable (404) — backend service may need restart.'
+  }
+  if (error?.status >= 500) return `Backend server error (${error.status}) — check server logs.`
+  return error?.message || 'Refresh failed'
 }
 
 export async function refreshGlobalLiveData(
@@ -74,6 +95,9 @@ export async function refreshGlobalLiveData(
     ['baskets', '/api/global-live/runtime/baskets'],
     ['process', '/api/global-live/runtime/process/status'],
     ['timeline', '/api/global-live/runtime/process/timeline?limit=80'],
+    ['waterStatus', '/api/global-live/water/status', res => res?.items || []],
+    ['recentEvidence', '/api/global-live/evidence/recent?limit=12'],
+    ['alerts', '/api/global-live/runtime/alerts?limit=30'],
     ['report', reportPath, normalizeGlobalLiveReport],
   ]
 
@@ -98,7 +122,7 @@ export async function refreshGlobalLiveData(
       return null
     } catch (error) {
       if (signal?.aborted || error?.name === 'AbortError') return null
-      const message = error?.message || 'Refresh failed'
+      const message = formatEndpointError(error)
       onEndpointStatus?.(key, { state: 'error', error: message })
       return `${key}: ${message}`
     }
@@ -193,6 +217,14 @@ function CameraCard({ camera, zones, zonesStatus }) {
         <span>Last frame: {camera.last_frame_at ? formatIST(camera.last_frame_at) : 'Waiting for frame'}</span>
         <span>{detections.length} tracked basket{detections.length === 1 ? '' : 's'}</span>
       </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-100 bg-slate-50/70 px-4 py-1.5 text-[11px] font-mono text-slate-600">
+        <span>Cam {camera.camera_fps != null ? `${Number(camera.camera_fps).toFixed(1)} fps` : 'NOT AVAILABLE'}</span>
+        <span>AI {camera.inference_fps != null ? `${Number(camera.inference_fps).toFixed(1)} fps` : 'NOT AVAILABLE'}</span>
+        <span>{camera.inference_latency_ms != null ? `${Math.round(Number(camera.inference_latency_ms))} ms` : 'NOT AVAILABLE'}</span>
+        <span>Lag {camera.ai_lag_s != null ? `${Number(camera.ai_lag_s).toFixed(1)} s` : 'NOT AVAILABLE'}</span>
+        <span>Dropped {camera.dropped_frames != null ? camera.dropped_frames : 'NOT AVAILABLE'}</span>
+        <span>Seq {camera.sequence != null ? camera.sequence : 'NOT AVAILABLE'}</span>
+      </div>
     </article>
   )
 }
@@ -214,12 +246,24 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
   const {
     cameras, zonesByCamera, process, records,
     selectedBatchId, batchDetail, selectedBasketId, basketDetail,
+    waterStatus: rawWaterStatus = [], recentEvidence = null, alerts: alertsPayload = null,
   } = globalState
+  const waterStatus = (Array.isArray(rawWaterStatus) ? rawWaterStatus : [])
+    .filter(item => WATER_MONITORED_ZONES.includes(item.zone_id))
+  const [showHistoricalAlerts, setShowHistoricalAlerts] = useState(false)
+  const alerts = Array.isArray(alertsPayload) ? alertsPayload : (alertsPayload?.items || [])
+  const historicalAlertsCount = Array.isArray(alertsPayload) ? 0 : (alertsPayload?.historical_count || 0)
+  const [historicalAlerts, setHistoricalAlerts] = useState([])
+  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN'
+  const [selectedWaterZone, setSelectedWaterZone] = useState(null)
+  const [waterHistory, setWaterHistory] = useState([])
+  const [waterLimitHours, setWaterLimitHours] = useState('')
+  const [waterSaving, setWaterSaving] = useState(false)
   const [error, setError] = useState('')
   const [recordsError, setRecordsError] = useState('')
   const [recordsLoading, setRecordsLoading] = useState(false)
   const [endpointStatuses, setEndpointStatuses] = useState(() => Object.fromEntries(
-    ['cameras', 'zonesByCamera', 'process']
+    ['cameras', 'zonesByCamera', 'process', 'waterStatus', 'recentEvidence', 'alerts']
       .map(key => [key, { state: 'idle', error: '', lastSuccessAt: null }]),
   ))
   const [busy, setBusy] = useState('')
@@ -427,6 +471,66 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
     return () => { active = false }
   }, [selectedBatchId, updateGlobalState])
 
+  useEffect(() => {
+    if (!selectedWaterZone) {
+      setWaterHistory([])
+      return
+    }
+    setWaterLimitHours(
+      selectedWaterZone.replacement_duration_s != null
+        ? String(Math.round((selectedWaterZone.replacement_duration_s / 3600) * 100) / 100)
+        : '',
+    )
+    let active = true
+    api(`/api/global-live/water/history?zone_id=${encodeURIComponent(selectedWaterZone.zone_id)}&limit=30`)
+      .then(res => {
+        if (active) setWaterHistory(Array.isArray(res?.events) ? res.events : [])
+      })
+      .catch(() => {
+        if (active) setWaterHistory([])
+      })
+    return () => { active = false }
+  }, [selectedWaterZone])
+
+  useEffect(() => {
+    if (!showHistoricalAlerts) {
+      setHistoricalAlerts([])
+      return
+    }
+    let active = true
+    api('/api/global-live/runtime/alerts?limit=50&include_historical=true')
+      .then(res => {
+        if (active) setHistoricalAlerts(Array.isArray(res?.items) ? res.items : [])
+      })
+      .catch(() => {
+        if (active) setHistoricalAlerts([])
+      })
+    return () => { active = false }
+  }, [showHistoricalAlerts])
+
+  async function saveSelectedWaterConfig() {
+    if (!selectedWaterZone || !isAdmin) return
+    const raw = String(waterLimitHours ?? '').trim()
+    const hours = raw === '' ? null : Number(raw)
+    if (hours !== null && (!Number.isFinite(hours) || hours <= 0)) {
+      setError(`Invalid replacement hours for ${selectedWaterZone.zone_id}`)
+      return
+    }
+    setWaterSaving(true)
+    try {
+      await api(`/api/global-live/water/config/${encodeURIComponent(selectedWaterZone.zone_id)}`, {
+        method: 'PUT',
+        body: { replacement_duration_s: hours !== null ? Math.round(hours * 3600) : null },
+      })
+      await refresh({ includeReport: false })
+      setSelectedWaterZone(null)
+    } catch (requestError) {
+      setError(requestError?.message || 'Failed to save tank water configuration.')
+    } finally {
+      setWaterSaving(false)
+    }
+  }
+
   async function saveBasketRoute() {
     if (!basketDetail) return
     setBusy(`route-${basketDetail.basket_id}`)
@@ -478,8 +582,8 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
             ['Completed baskets', process?.completed_baskets_count ?? '—', 'Persisted completed basket records', CheckCircle2],
             ['Identity holds', process?.identity_hold_count ?? '—', 'Basket identity held for reliable matching', ShieldAlert],
             ['Connected cameras', endpointStatuses.cameras.state === 'ready'
-              ? cameras.filter(camera => camera.status === 'CONNECTED').length
-              : '—', 'Configured cameras reporting connected', Camera],
+              ? `${cameras.filter(camera => camera.status === 'CONNECTED').length} / ${CAMERA_IDS.length}`
+              : '—', 'Online / total configured cameras', Camera],
           ].map(([label, value, note, Icon], index) => (
             <article key={label} className="rd-metric rd-tone-orange">
               <div className="flex items-start justify-between gap-3">
@@ -524,6 +628,199 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
           </div>
         </section>
       )}
+
+      <section className="rd-section" data-testid="ai-dashboard-evidence-overview">
+        <DashboardSectionHeading
+          title="Basket image evidence"
+          note="Recent confirmed Entry and Exit evidence frames; click a basket for its full gallery"
+          icon={ImageIcon}
+        />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {(recentEvidence?.items || []).map(ev => (
+            <button
+              key={ev.id}
+              type="button"
+              disabled={!ev.basket_id}
+              onClick={() => ev.basket_id && updateGlobalState('selectedBasketId', ev.basket_id)}
+              className="rd-panel !p-2.5 text-left transition hover:border-orange-300 disabled:cursor-default"
+            >
+              <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-800">
+                <span>{ev.event_type} · {ev.zone_id}</span>
+                <span className="font-mono text-[11px] text-slate-500">{ev.camera_id}</span>
+              </div>
+              {ev.image_url ? (
+                <img
+                  src={ev.image_url}
+                  alt={`${ev.basket_id || 'UNRESOLVED'} ${ev.event_type} ${ev.zone_id}`}
+                  className="mb-2 h-28 w-full rounded border border-slate-200 bg-slate-900 object-cover"
+                />
+              ) : (
+                <div className="mb-2 flex h-28 w-full items-center justify-center rounded border border-dashed border-slate-300 bg-slate-100 text-[11px] text-slate-500">
+                  {ev.capture_status}
+                </div>
+              )}
+              <div className="space-y-0.5 text-[11px] text-slate-600">
+                <div className="font-mono font-semibold text-slate-800">
+                  {ev.basket_id || 'UNRESOLVED'} · v{ev.visit_number ?? ev.visit_no ?? 1}
+                </div>
+                <div className="font-mono text-[10px] text-slate-500">
+                  {ev.batch_id || 'No batch'} {(ev.original_width || ev.width) ? `· ${ev.original_width || ev.width}×${ev.original_height || ev.height}` : ''}
+                </div>
+                <div className="flex justify-between text-[10px]">
+                  <span>{ev.captured_at || '—'}</span>
+                  <span>{ev.capture_status}</span>
+                </div>
+              </div>
+            </button>
+          ))}
+          {(!recentEvidence?.items || recentEvidence.items.length === 0) && (
+            <div className="rd-panel col-span-full text-xs text-slate-500">
+              {endpointStatuses.recentEvidence?.state === 'error'
+                ? `Basket image evidence unavailable — ${endpointStatuses.recentEvidence.error}`
+                : endpointStatuses.recentEvidence?.state === 'loading' || endpointStatuses.recentEvidence?.state === 'idle'
+                  ? 'Loading basket image evidence…'
+                  : 'No confirmed Entry/Exit image evidence captured yet.'}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="rd-section" data-testid="ai-dashboard-water-overview">
+        <DashboardSectionHeading
+          title="Tank water monitoring"
+          note="Five-tank camera-observed water lifecycle (Z1, Z4, Z5, Z6, Z7; Drain Tanks Z2 & Z3 excluded)"
+          icon={Droplets}
+          action={(
+            <Link to="/process" className="btn btn-ghost text-xs">
+              Open Process Monitoring
+            </Link>
+          )}
+        />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          {waterStatus.map(tank => {
+            const rem = tank.remaining_or_overdue_s
+            const remLabel = rem == null
+              ? 'Not configured'
+              : rem < 0
+                ? `Overdue ${fmtDur(Math.abs(rem))}`
+                : `Remaining ${fmtDur(rem)}`
+            return (
+              <button
+                key={tank.zone_id}
+                type="button"
+                onClick={() => setSelectedWaterZone(tank)}
+                className="rd-panel text-left transition hover:border-orange-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <ZoneChip id={tank.zone_id} />
+                  <span className="font-mono text-[11px] text-slate-500">{tank.camera_id}</span>
+                </div>
+                <p className="mt-1.5 text-xs font-semibold text-slate-800">{tank.tank_name}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-1">
+                  <StatusBadge status={tank.state || 'WATER_FILLED'} />
+                </div>
+                <dl className="mt-2 space-y-1 text-[11px] text-slate-600">
+                  <div className="flex justify-between gap-1">
+                    <dt>Status:</dt>
+                    <dd className="font-medium">
+                      {tank.verification_status === 'OBSERVER_OFFLINE' || tank.camera_offline
+                        ? 'Observer Offline'
+                        : tank.verification_status === 'VISUAL_UNCERTAIN' || tank.verification_required
+                          ? 'Visual Uncertain'
+                          : tank.verification_status === 'UNVERIFIED_STARTUP_DEFAULT' || tank.state === 'INITIAL_UNVERIFIED'
+                            ? 'Unverified Startup Default'
+                            : 'Camera Confirmed'}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-1">
+                    <dt>Elapsed:</dt>
+                    <dd className="font-mono">{tank.water_age_s != null ? fmtDur(tank.water_age_s) : '—'}</dd>
+                  </div>
+                  <div className="flex justify-between gap-1">
+                    <dt>Limit:</dt>
+                    <dd className="font-mono">{tank.replacement_duration_s != null ? fmtDur(tank.replacement_duration_s) : 'Not set'}</dd>
+                  </div>
+                  <div className="flex justify-between gap-1">
+                    <dt>Window:</dt>
+                    <dd className={`font-mono ${rem != null && rem < 0 ? 'text-red-700 font-semibold' : ''}`}>{remLabel}</dd>
+                  </div>
+                  <div className="flex justify-between gap-1">
+                    <dt>Last refill:</dt>
+                    <dd className="font-mono">{tank.refill_completed_at ? formatIST(tank.refill_completed_at) : '—'}</dd>
+                  </div>
+                  <div className="truncate text-[10px] text-slate-500">
+                    Event: {tank.latest_event ? tank.latest_event.event_type : 'None'}
+                  </div>
+                </dl>
+              </button>
+            )
+          })}
+          {waterStatus.length === 0 && (
+            <div className="rd-panel col-span-full text-xs text-slate-500">
+              {endpointStatuses.waterStatus?.state === 'error'
+                ? `Tank water monitoring unavailable — ${endpointStatuses.waterStatus.error}`
+                : endpointStatuses.waterStatus?.state === 'loading' || endpointStatuses.waterStatus?.state === 'idle'
+                  ? 'Loading tank water monitoring…'
+                  : 'Tank water monitoring data unavailable.'}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="rd-section" data-testid="ai-dashboard-operational-alerts">
+        <DashboardSectionHeading
+          title="Live operational alerts"
+          note="Active camera, LIFO, capacity, identity, water, and evidence alerts (historical unresolved alerts separated)"
+          icon={AlertTriangle}
+          action={historicalAlertsCount > 0 ? (
+            <button
+              type="button"
+              className="btn btn-ghost text-xs"
+              onClick={() => setShowHistoricalAlerts(prev => !prev)}
+            >
+              {showHistoricalAlerts ? 'Hide historical' : `View historical (${historicalAlertsCount})`}
+            </button>
+          ) : null}
+        />
+        <div className="rd-panel space-y-2">
+          {(showHistoricalAlerts ? historicalAlerts : alerts).map((alert, idx) => (
+            <div
+              key={`${alert.alert_type}-${alert.zone_id || ''}-${alert.basket_id || ''}-${idx}`}
+              className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs ${
+                alert.is_historical
+                  ? 'border-slate-200 bg-slate-50 text-slate-700'
+                  : alert.severity === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <strong className="font-mono">{alert.alert_type}</strong>
+                <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold">
+                  {alert.status || (alert.is_historical ? 'HISTORICAL' : 'ACTIVE')}
+                </span>
+                <span>{alert.message}</span>
+              </div>
+              <span className="font-mono text-[11px]">
+                {alert.camera_id || '—'} {alert.zone_id ? `· ${alert.zone_id}` : ''} {alert.occurred_at ? `· ${alert.occurred_at}` : ''} {alert.age_s != null ? `· ${fmtDur(alert.age_s)} ago` : ''}
+              </span>
+            </div>
+          ))}
+          {(showHistoricalAlerts ? historicalAlerts : alerts).length === 0 && (
+            endpointStatuses.alerts?.state === 'error' ? (
+              <p className="text-xs font-medium text-red-700" role="alert">
+                Operational alerts unavailable — {endpointStatuses.alerts.error}
+              </p>
+            ) : endpointStatuses.alerts?.state === 'loading' || endpointStatuses.alerts?.state === 'idle' ? (
+              <p className="text-xs text-slate-500">Loading operational alerts…</p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                No active operational alerts.{historicalAlertsCount > 0 ? ` (${historicalAlertsCount} historical unresolved)` : ''}
+              </p>
+            )
+          )}
+        </div>
+      </section>
 
       <section className="rd-section rd-activity-section">
         <DashboardSectionHeading
@@ -932,6 +1229,82 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
           entityId={selectedBasketId}
           onClose={() => updateGlobalState('selectedBasketId', '')}
         />
+      )}
+
+      {selectedWaterZone && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" data-testid="tank-water-detail-modal">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-xl bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {selectedWaterZone.zone_id} · {selectedWaterZone.tank_name}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Camera {selectedWaterZone.camera_id} · State: {selectedWaterZone.state}
+                </p>
+              </div>
+              <button type="button" className="btn btn-ghost text-xs" onClick={() => setSelectedWaterZone(null)}>
+                Close
+              </button>
+            </div>
+
+            {isAdmin ? (
+              <div className="mt-4 flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <label className="text-xs font-semibold text-slate-700">
+                  Replacement Limit (hours)
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="0.5"
+                    value={waterLimitHours}
+                    onChange={e => setWaterLimitHours(e.target.value)}
+                    className="input mt-1 block w-36"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={waterSaving}
+                  onClick={saveSelectedWaterConfig}
+                  className="btn btn-primary"
+                >
+                  {waterSaving ? 'Saving…' : 'Save Limit'}
+                </button>
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-slate-500">
+                Admin privileges are required to modify tank water replacement limits.
+              </p>
+            )}
+
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Water Lifecycle Event History</h4>
+                <Link to="/process" className="text-xs font-semibold text-orange-600 hover:underline">
+                  Full Process Monitoring →
+                </Link>
+              </div>
+              <div className="max-h-60 overflow-auto rounded border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-500">
+                    <tr><th className="px-2 py-1.5">Time</th><th className="px-2 py-1.5">Event</th><th className="px-2 py-1.5">Camera</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {waterHistory.map(ev => (
+                      <tr key={ev.id}>
+                        <td className="px-2 py-1.5 font-mono">{ev.occurred_at || '—'}</td>
+                        <td className="px-2 py-1.5 font-semibold">{ev.event_type}</td>
+                        <td className="px-2 py-1.5 font-mono">{ev.camera_id}</td>
+                      </tr>
+                    ))}
+                    {waterHistory.length === 0 && (
+                      <tr><td colSpan={3} className="px-2 py-3 text-center text-slate-400">No water lifecycle events recorded.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

@@ -3,6 +3,7 @@ import { formatIST, parseTimestamp } from '../time.js'
 import { Banner, Stat, StatusBadge, ZoneChip } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
 import TankDurationSettings from '../components/TankDurationSettings.jsx'
+import TankWaterMonitoring from '../components/TankWaterMonitoring.jsx'
 
 function toTime(value) {
   if (!value) return null
@@ -154,6 +155,7 @@ export default function ProcessMonitoring() {
       </section>
 
       <TankDurationSettings />
+      <TankWaterMonitoring />
 
       <section className="card overflow-x-auto">
         <div className="border-b px-4 py-3">

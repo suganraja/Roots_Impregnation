@@ -41,6 +41,29 @@ export function GlobalLiveReportContent({
   const summary = report?.summary || {}
   const baskets = report?.baskets || []
   const movements = report?.movement_history || []
+  const [evidenceItems, setEvidenceItems] = useState([])
+  const [evidenceLoading, setEvidenceLoading] = useState(false)
+
+  useEffect(() => {
+    const targetBasketId = !isBatch ? (basket.basket_id || entityId) : null
+    if (!targetBasketId) {
+      setEvidenceItems([])
+      return
+    }
+    let active = true
+    setEvidenceLoading(true)
+    api(`/api/global-live/evidence/baskets/${encodeURIComponent(targetBasketId)}`)
+      .then((res) => {
+        if (active) setEvidenceItems(Array.isArray(res?.items) ? res.items : [])
+      })
+      .catch(() => {
+        if (active) setEvidenceItems([])
+      })
+      .finally(() => {
+        if (active) setEvidenceLoading(false)
+      })
+    return () => { active = false }
+  }, [isBatch, basket.basket_id, entityId])
 
   return (
     <section className="bm-batch-report-window" data-testid={`global-live-${mode}-report-modal`}>
@@ -420,6 +443,41 @@ export function GlobalLiveReportContent({
                     <div className="mt-3 text-xs text-red-700">
                       <strong>Alerts &amp; Anomalies:</strong>{' '}
                       {summary.alerts.map((a) => `${a.event_type} (${a.zone_id || '—'} @ ${formatDateTime(a.occurred_at)})`).join(' · ')}
+                    </div>
+                  )}
+                </section>
+
+                <section className="bm-batch-report-section" data-testid="basket-evidence-gallery">
+                  <h2>BASKET ENTRY / EXIT IMAGE EVIDENCE</h2>
+                  {evidenceLoading ? (
+                    <p className="text-xs text-slate-500">Loading image evidence…</p>
+                  ) : evidenceItems.length === 0 ? (
+                    <p className="text-xs text-slate-500">No entry/exit image evidence recorded for this basket.</p>
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {evidenceItems.map((ev) => (
+                        <div key={ev.id} className="rounded border border-slate-200 bg-slate-50 p-2 text-xs">
+                          <div className="mb-1.5 flex items-center justify-between font-semibold text-slate-800">
+                            <span>{ev.event_type} · {ev.zone_id} · v{ev.visit_number ?? ev.visit_no ?? 1}</span>
+                            <span className="font-mono text-[11px] text-slate-500">{ev.camera_id}</span>
+                          </div>
+                          {ev.image_url ? (
+                            <img
+                              src={ev.image_url}
+                              alt={`${ev.basket_id} ${ev.event_type} ${ev.zone_id}`}
+                              className="mb-1.5 h-36 w-full rounded border border-slate-200 object-cover bg-slate-900"
+                            />
+                          ) : (
+                            <div className="mb-1.5 flex h-36 w-full items-center justify-center rounded border border-dashed border-slate-300 bg-slate-100 text-slate-500">
+                              {ev.capture_status || 'Image unavailable'}
+                            </div>
+                          )}
+                          <div className="flex justify-between text-[11px] text-slate-600">
+                            <span>{ev.captured_at || '—'}</span>
+                            <span>{(ev.original_width || ev.width) ? `${ev.original_width || ev.width}×${ev.original_height || ev.height} · ` : ''}{ev.capture_status}</span>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </section>

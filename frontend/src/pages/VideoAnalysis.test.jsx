@@ -8,6 +8,8 @@ import VideoAnalysis, {
   formatAnalyzeError,
   formatReportsLoadError,
   noReportReason,
+  measureAiSpeed,
+  syncPlaybackRate,
 } from './VideoAnalysis.jsx'
 import VideoZoneEditor from '../components/VideoZoneEditor.jsx'
 import VideoTrackingReportModal from '../components/VideoTrackingReportModal.jsx'
@@ -174,5 +176,14 @@ describe('VideoAnalysis memory-only UI', () => {
 
     expect(batchOccupancy([{ 'Batch ID': 'BATCH-20261225-001' }])).toEqual(['BATCH-20261225-001: 1/2'])
     expect(noReportReason(null)).toBe('No report available')
+  })
+
+  it('starts at normal speed and adjusts gradually, never below 0.25x', () => {
+    expect(syncPlaybackRate(0, 0, 100, null)).toBe(1)
+    expect(syncPlaybackRate(1, 1, 100, 0.5, 1)).toBe(0.9)
+    expect(syncPlaybackRate(10, 5, 100, 0.01, 0.25)).toBe(0.25)
+    expect(syncPlaybackRate(50, 100, 100, 2, 0.5)).toBe(0.6)
+    expect(measureAiSpeed([{ at: 0, done: 0 }, { at: 1000, done: 1 }])).toBeNull()
+    expect(measureAiSpeed([{ at: 0, done: 0 }, { at: 4000, done: 2 }])).toBe(0.5)
   })
 })

@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     imgsz: int = 640
     device: str = "auto"            # auto | cpu | 0
     process_fps: float = 5.0        # frames analysed per second of video time
-    camera_preview_fps: float = Field(default=5.0, ge=1.0, le=15.0)
+    camera_preview_fps: float = Field(default=5.0, ge=1.0, le=30.0)
     camera_preview_width: int = Field(default=640, ge=320, le=1920)
     camera_open_timeout_ms: int = Field(default=5000, ge=500, le=10000)
     camera_read_timeout_ms: int = Field(default=5000, ge=500, le=10000)

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 
 import cv2
+import numpy as np  # np.isfinite: detection confidence check-ku thevai
 
 from ..batch_manager.manager import DbSink
 from ..core.config import get_settings

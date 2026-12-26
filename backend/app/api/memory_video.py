@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import csv
 from datetime import date
+import hashlib
 from io import BytesIO, StringIO
 import json
 import threading
@@ -53,6 +54,24 @@ router = APIRouter(
 _REPORT_SEQ_LOCK = threading.Lock()
 _ISSUED_REPORT_IDS: set[str] = set()   # running analyses that have not saved anything yet
 _MULTIPART_OVERHEAD_BYTES = 4 * 1024 * 1024
+# Held in RAM only (no hash is written anywhere): (session, video hash, zones) -> report ID.
+_REPLAY_CACHE: dict[tuple[str, str, str], str] = {}
+
+
+def _replay_key(session_id: str | None, buf: bytearray, zones: list | None):
+    if not session_id:
+        return None
+    zones_text = json.dumps(zones or [], sort_keys=True)
+    return session_id, hashlib.sha256(buf).hexdigest(), hashlib.sha256(zones_text.encode()).hexdigest()
+
+
+def _saved_replay(key) -> dict | None:
+    report_id = _REPLAY_CACHE.get(key) if key else None
+    if not report_id:
+        return None
+    with session_scope() as db:
+        rec = db.get(AnalysisSessionRecord, report_id)
+        return dict(rec.summary) if rec is not None and rec.summary else None
 
 
 def _allocate_va_report_id() -> str:
@@ -227,6 +246,16 @@ async def analyze_memory_video(
         if req_id:
             update_progress(req_id, stage="decoding", upload_pct=100, elapsed_s=upload_duration_s)
 
+        key = _replay_key(video_session_id, buf, manual_zones)
+        saved = _saved_replay(key)
+        if saved is not None:
+            if req_id:
+                update_progress(req_id, stage="completed", upload_pct=100, decode_pct=100,
+                                inference_pct=100, report_id=saved["report_id"])
+                publish_stream_event(req_id, {"type": "complete", "report_id": saved["report_id"],
+                                              "status": saved["status"]})
+            return {**saved, "replayed": True}
+
         report_id = _allocate_va_report_id()
         report = await run_in_threadpool(
             analyze_video_bytes,
@@ -245,6 +274,8 @@ async def analyze_memory_video(
         )
 
         save_report(report)
+        if key and report["status"] == "COMPLETED":
+            _REPLAY_CACHE[key] = report["report_id"]
         if req_id:
             pct_done = report["ai_details"]["percent_processed"]
             update_progress(

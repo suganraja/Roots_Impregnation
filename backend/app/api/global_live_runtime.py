@@ -15,6 +15,7 @@ from sqlalchemy import func, or_, select
 
 from .auth import get_current_user, require_roles
 from ..database.global_live_models import (
+    BasketImageEvidence,
     GlobalBasket,
     GlobalBasketEvent,
     GlobalBasketLink,
@@ -26,8 +27,10 @@ from ..database.global_live_models import (
     GlobalZoneVisit,
 )
 from ..database.session import session_scope
+from ..services.evidence_capture_service import evidence_capture_service
 from ..services.global_live_coordinator import global_live_coordinator
 from ..services.global_live_runtime import CAMERA_IDS, global_live_runtime
+from ..services.water_monitoring_service import get_water_status
 from ..core.time_utils import format_datetime, utc_now, ist_iso
 from ..core.config import get_settings
 from ..zones.store import ZONE_DEFINITIONS
@@ -2282,3 +2285,182 @@ def basket_production_report_csv(basket_id: str, user=Depends(get_current_user))
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="RCPL_Basket_Report_{basket_id}.csv"'},
     )
+
+
+LIVE_ALERT_MAX_AGE_S = 24 * 3600
+
+
+@router.get("/alerts")
+def operational_alerts(
+    limit: int = 50,
+    include_historical: bool = False,
+    max_age_hours: float = 24.0,
+    user=Depends(get_current_user),
+):
+    now = utc_now().replace(tzinfo=None)
+    cutoff_s = max(0.0, float(max_age_hours) * 3600.0)
+    alerts: list[dict] = []
+
+    def _age_meta(dt_val) -> tuple[float | None, bool]:
+        if dt_val is None:
+            return None, False
+        if isinstance(dt_val, str):
+            try:
+                dt_val = datetime.fromisoformat(dt_val.rstrip("Z"))
+            except ValueError:
+                return None, False
+        age = round(max(0.0, (now - dt_val.replace(tzinfo=None)).total_seconds()), 1)
+        return age, age > cutoff_s
+
+    for cam in global_live_runtime.snapshot():
+        if cam.get("status") in {"DISCONNECTED", "ERROR"}:
+            age_s, _ = _age_meta(cam.get("last_frame_at"))
+            alerts.append({
+                "alert_type": "CAMERA_OFFLINE",
+                "severity": "error" if cam.get("status") == "ERROR" else "warning",
+                "status": "ACTIVE",
+                "is_historical": False,
+                "age_s": age_s,
+                "camera_id": cam.get("camera_id"),
+                "zone_id": None,
+                "message": f"{cam.get('camera_id')} is {cam.get('status')}",
+                "occurred_at": format_datetime(cam["last_frame_at"]) if cam.get("last_frame_at") else None,
+            })
+
+    with session_scope() as db:
+        for item in get_water_status(db):
+            age_s, _ = _age_meta(item.get("cycle_started_at"))
+            if item["state"] == "REPLACEMENT_DUE":
+                alerts.append({
+                    "alert_type": "WATER_REPLACEMENT_DUE",
+                    "severity": "warning",
+                    "status": "ACTIVE",
+                    "is_historical": False,
+                    "age_s": age_s,
+                    "camera_id": item["camera_id"],
+                    "zone_id": item["zone_id"],
+                    "message": f"{item['tank_name']} ({item['zone_id']}) water replacement due",
+                    "occurred_at": format_datetime(item["cycle_started_at"]),
+                })
+            elif item["state"] == "OVERDUE":
+                alerts.append({
+                    "alert_type": "WATER_OVERDUE",
+                    "severity": "error",
+                    "status": "ACTIVE",
+                    "is_historical": False,
+                    "age_s": age_s,
+                    "camera_id": item["camera_id"],
+                    "zone_id": item["zone_id"],
+                    "message": f"{item['tank_name']} ({item['zone_id']}) water replacement overdue",
+                    "occurred_at": format_datetime(item["cycle_started_at"]),
+                })
+            if item.get("verification_required"):
+                alerts.append({
+                    "alert_type": "VERIFICATION_REQUIRED",
+                    "severity": "warning",
+                    "status": "ACTIVE",
+                    "is_historical": False,
+                    "age_s": age_s,
+                    "camera_id": item["camera_id"],
+                    "zone_id": item["zone_id"],
+                    "message": f"{item['tank_name']} ({item['zone_id']}) water state verification required",
+                    "occurred_at": format_datetime(item["cycle_started_at"]),
+                })
+
+        ev_rows = db.execute(
+            select(GlobalBasketEvent, GlobalBasket.basket_id, GlobalBasket.batch_id)
+            .join(GlobalBasket, GlobalBasket.id == GlobalBasketEvent.global_basket_id)
+            .where(GlobalBasketEvent.event_type.in_(("TARGET_ZONE_FULL", "VIP_LIFO_ORDER_NOT_SATISFIED")))
+            .order_by(GlobalBasketEvent.occurred_at.desc(), GlobalBasketEvent.id.desc())
+            .limit(20)
+        ).all()
+        for ev, b_id, bt_id in ev_rows:
+            age_s, is_hist = _age_meta(ev.occurred_at)
+            alerts.append({
+                "alert_type": ev.event_type,
+                "severity": "error",
+                "status": "HISTORICAL" if is_hist else "ACTIVE",
+                "is_historical": is_hist,
+                "age_s": age_s,
+                "camera_id": ev.camera_id,
+                "zone_id": ev.zone_id,
+                "basket_id": b_id,
+                "batch_id": bt_id,
+                "message": f"{ev.event_type} in {ev.zone_id or '—'} ({ev.camera_id or '—'})",
+                "occurred_at": format_datetime(ev.occurred_at) if ev.occurred_at else None,
+            })
+
+        pending_reviews = db.execute(
+            select(GlobalIdentityReview)
+            .where(GlobalIdentityReview.status == "PENDING")
+            .order_by(GlobalIdentityReview.created_at.desc())
+            .limit(20)
+        ).scalars().all()
+        for rev in pending_reviews:
+            age_s, is_hist = _age_meta(rev.created_at)
+            alerts.append({
+                "alert_type": "IDENTITY_UNRESOLVED",
+                "severity": "warning",
+                "status": "HISTORICAL" if is_hist else "ACTIVE",
+                "is_historical": is_hist,
+                "age_s": age_s,
+                "camera_id": (rev.evidence or {}).get("camera_id"),
+                "zone_id": (rev.evidence or {}).get("zone_id"),
+                "basket_id": ", ".join(rev.candidate_basket_ids or []) or None,
+                "batch_id": None,
+                "message": rev.reason or "Basket identity unresolved",
+                "occurred_at": format_datetime(rev.created_at) if rev.created_at else None,
+            })
+
+        failed_ev = db.execute(
+            select(BasketImageEvidence)
+            .where(BasketImageEvidence.capture_status == "STORAGE_ERROR")
+            .order_by(BasketImageEvidence.captured_at.desc())
+            .limit(10)
+        ).scalars().all()
+        for img_ev in failed_ev:
+            age_s, is_hist = _age_meta(img_ev.captured_at)
+            alerts.append({
+                "alert_type": "IMAGE_CAPTURE_FAILED",
+                "severity": "error",
+                "status": "HISTORICAL" if is_hist else "ACTIVE",
+                "is_historical": is_hist,
+                "age_s": age_s,
+                "camera_id": img_ev.camera_id,
+                "zone_id": img_ev.zone_id,
+                "basket_id": img_ev.basket_id,
+                "batch_id": img_ev.batch_id,
+                "message": f"Image capture failed for {img_ev.basket_id or 'UNRESOLVED'} ({img_ev.zone_id})",
+                "occurred_at": format_datetime(img_ev.captured_at) if img_ev.captured_at else None,
+            })
+
+    q_status = evidence_capture_service.status()
+    if q_status.get("dropped_count", 0) > 0:
+        alerts.append({
+            "alert_type": "EVIDENCE_QUEUE_FULL",
+            "severity": "error",
+            "status": "ACTIVE",
+            "is_historical": False,
+            "age_s": 0.0,
+            "camera_id": None,
+            "zone_id": None,
+            "message": f"Evidence queue dropped {q_status['dropped_count']} event(s)",
+            "occurred_at": None,
+        })
+
+    deduped: list[dict] = []
+    seen_keys: set[tuple] = set()
+    for item in alerts:
+        key = (item.get("alert_type"), item.get("camera_id"), item.get("zone_id"), item.get("basket_id"))
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append(item)
+
+    historical_count = sum(1 for item in deduped if item.get("is_historical"))
+    visible = deduped if include_historical else [item for item in deduped if not item.get("is_historical")]
+
+    return {
+        "items": visible[:max(1, min(limit, 100))],
+        "historical_count": historical_count,
+        "include_historical": include_historical,
+    }

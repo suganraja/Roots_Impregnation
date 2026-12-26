@@ -20,7 +20,11 @@ import numpy as np
 from ..batch_manager.global_live_ids import daily_identifier
 from ..database.session import session_scope
 from ..zones.store import CAMERA_ZONE_MAP, ZONE_DEFINITIONS
+from ..tracking.association import iou as _bbox_iou
 from .process_rules import get_duration_limits, limit_state, pending_water_stages, route_done
+from .video_association import (
+    DISTINCT_SIMILARITY, MAX_SPEED_SIZES, REATTACH_IOU, associate, similarity, size_of,
+)
 
 ZONE_PALETTE = [
     "#EF4444", "#F97316", "#EAB308", "#22C55E",
@@ -29,8 +33,15 @@ ZONE_PALETTE = [
 
 # ===== IDENTITY PROTECTION (recorded video) =====
 DUPLICATE_BOX_IOU = 0.75   # two boxes overlapping this much are one physical basket
-REATTACH_IOU = 0.30        # a lost basket must reappear over its last position
 Z1_CAPACITY = int(ZONE_DEFINITIONS["Z1"]["capacity"])  # same value Live uses
+
+# ===== ZONE THRESHOLDS (polygon overlap; detection confidence and confirm time are separate) =====
+ENTRY_OVERLAP = 0.35       # share of the basket box inside the polygon to count as entering
+EXIT_OVERLAP = 0.12        # below this share the basket is leaving
+# Closing an unseen Z1 exit from a downstream sighting needs a near-certain colour match.
+DOWNSTREAM_SIMILARITY = 0.94
+DOWNSTREAM_MARGIN = 0.05
+LOOK_ALIKE_SIMILARITY = 0.90  # above this, colour cannot tell two baskets apart
 
 
 def camera_for_zone(zone_id: str) -> str:
@@ -82,8 +93,8 @@ class ManualZone:
     entry_direction: str = "any"
     exit_direction: str = "any"
     duration_limit_s: float | None = None
-    entry_threshold: float = 0.35
-    exit_threshold: float = 0.12
+    entry_threshold: float = ENTRY_OVERLAP
+    exit_threshold: float = EXIT_OVERLAP
     _mask: np.ndarray | None = field(default=None, repr=False)
     _mask_size: tuple[int, int] | None = field(default=None, repr=False)
 
@@ -173,17 +184,6 @@ def _direction_ok(prev_c: tuple[float, float] | None, curr_c: tuple[float, float
     return True
 
 
-def _bbox_iou(a: list[float], b: list[float]) -> float:
-    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
-    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
-    if ix2 <= ix1 or iy2 <= iy1:
-        return 0.0
-    inter = (ix2 - ix1) * (iy2 - iy1)
-    area_a = max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
-    area_b = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
-    return inter / (area_a + area_b - inter)
-
-
 @dataclass
 class _BasketTrack:
     internal_key: str
@@ -215,6 +215,10 @@ class _BasketTrack:
     confident_since: float | None = None  # start of the current confident run
     confident_last: float = 0.0
     unregistered_logged_zones: set[str] = field(default_factory=set)
+    velocity: tuple[float, float] = (0.0, 0.0)  # pixels per second
+    signature: np.ndarray | None = None          # colour fingerprint, memory only
+    first_bbox: list[float] = field(default_factory=list)
+    slot: int | None = None
 
 
 class ManualVideoTracker:
@@ -235,6 +239,7 @@ class ManualVideoTracker:
         loaded_only_ids: bool = False,
         max_observation_gap_s: float | None = None,
         id_allocator: Callable[[str, date], str] | None = None,
+        require_appearance: bool = False,
     ):
         self.zones = sorted(
             [ManualZone.from_dict(z, i) for i, z in enumerate(zones_raw) if len(z.get("polygon") or z.get("points") or []) >= 3],
@@ -249,6 +254,9 @@ class ManualVideoTracker:
         self.id_day = date(int(day[0][:4]), int(day[0][4:6]), int(day[0][6:])) if day else date.today()
         # The service passes the persistent allocator; the local counters serve isolated use.
         self.id_allocator = id_allocator
+        self.require_appearance = bool(require_appearance)
+        self.identity_diagnostics: list[dict[str, Any]] = []
+        self._diag_seen: set[tuple] = set()
         self.min_confirm_frames = max(1, int(min_confirm_frames))
         self.min_exit_frames = max(1, int(min_exit_frames))
         self.max_occlusion_s = max(0.5, float(max_occlusion_s))
@@ -263,7 +271,6 @@ class ManualVideoTracker:
         self.batches: dict[str, dict[str, Any]] = {}
         self.identity_registry: dict[str, dict[str, Any]] = {}
         self._cand_seq = 0
-        self._basket_seq = 0
         self._batch_seq = 0
         self.identity_reviews: list[dict[str, Any]] = []
         self.unregistered_review_events: list[dict[str, Any]] = []
@@ -285,17 +292,33 @@ class ManualVideoTracker:
         self._cand_seq += 1
         return f"CAND-{self._cand_seq:04d}"
 
-    def _next_basket_id(self) -> str:
-        if self.id_allocator:
-            return self.id_allocator("BASKET", self.id_day)
-        self._basket_seq += 1
-        return daily_identifier("BASKET", self.id_day, self._basket_seq, 4)
-
     def _next_batch_id(self) -> str:
         if self.id_allocator:
             return self.id_allocator("BATCH", self.id_day)
         self._batch_seq += 1
         return daily_identifier("BATCH", self.id_day, self._batch_seq, 3)
+
+    def _paired_basket_id(self, batch_id: str, slot: int) -> str:
+        """Batch N owns baskets 2N-1 (slot 1) and 2N (slot 2); an unused number stays reserved."""
+        number = int(batch_id.rsplit("-", 1)[1])
+        return daily_identifier("BASKET", self.id_day, 2 * number - 2 + slot, 4)
+
+    def _batch_departed(self, batch_id: str) -> bool:
+        """A batch is closed once one of its baskets is confirmed in a tank after the first."""
+        first_seq = self.zones_by_id[self.first_zone_id].seq
+        return any(
+            self.zones_by_id[v["zone_id"]].seq > first_seq
+            for t in self.tracks if t.batch_id == batch_id for v in t.visits
+        )
+
+    def _diagnose(self, kind: str, ts: float, message: str, basket_id: str | None = None, once: tuple | None = None) -> None:
+        if once is not None:
+            if (kind, *once) in self._diag_seen:
+                return
+            self._diag_seen.add((kind, *once))
+        self.identity_diagnostics.append({
+            "type": kind, "video_timestamp_s": round(ts, 2), "basket_id": basket_id, "message": message,
+        })
 
     def _best_zone(self, bbox: list[float]) -> tuple[ManualZone | None, float]:
         best_z, best_f = None, 0.0
@@ -319,18 +342,11 @@ class ManualVideoTracker:
         if track.basket_id and track.batch_id:
             return track.batch_id, track.basket_id
 
-        # Associate with an open first-zone batch whose first basket is still inside, or create a new Batch
-        assigned_batch: str | None = None
-        for bid, binfo in self.batches.items():
-            # Same as Live: slot 2 is filled while the slot 1 basket is still in Z1.
-            if len(binfo["basket_ids"]) == 1 and any(
-                t.basket_id == binfo["basket_ids"][0]
-                and t.active_visit
-                and t.active_visit["zone_id"] == zone.zone_id
-                for t in self.tracks
-            ):
-                assigned_batch = bid
-                break
+        # The next confirmed basket takes the free slot of the open batch, visible or not.
+        assigned_batch: str | None = next((
+            bid for bid, info in self.batches.items()
+            if len(info["basket_ids"]) < Z1_CAPACITY and not self._batch_departed(bid)
+        ), None)
 
         if assigned_batch is None:
             assigned_batch = self._next_batch_id()
@@ -342,7 +358,8 @@ class ManualVideoTracker:
             }
             self.id_creation_by_zone[zone.zone_id]["batches_created"] += 1
 
-        basket_id = self._next_basket_id()
+        track.slot = len(self.batches[assigned_batch]["basket_ids"]) + 1
+        basket_id = self._paired_basket_id(assigned_batch, track.slot)
         self.id_creation_by_zone[zone.zone_id]["baskets_created"] += 1
         self.batches[assigned_batch]["basket_ids"].append(basket_id)
 
@@ -366,83 +383,148 @@ class ManualVideoTracker:
         }
         return assigned_batch, basket_id
 
-    def _match_detections(self, dets: list[dict[str, Any]], ts: float) -> list[tuple[_BasketTrack, dict[str, Any]]]:
-        """Match detections to existing tracks (registered first-zone tracks prioritized over candidates)."""
-        pairs: list[tuple[float, int, int]] = []
-        for t_idx, tr in enumerate(self.tracks):
-            gap = ts - tr.last_seen_ts
-            # Registered tracks survive temporary occlusion; unregistered candidates expire quickly
-            max_gap = self.max_occlusion_s if tr.basket_id is not None else min(1.0, self.max_occlusion_s)
-            if gap > max_gap:
-                continue
-            for d_idx, det in enumerate(dets):
-                bbox = det["bbox"]
-                cx = (bbox[0] + bbox[2]) / 2.0
-                cy = (bbox[1] + bbox[3]) / 2.0
-                dist = math.hypot(cx - tr.last_center[0], cy - tr.last_center[1])
-                iou = _bbox_iou(tr.last_bbox, bbox)
-                if iou > 0.08 or dist <= self.max_match_dist:
-                    cls_bonus = 0.5 if det.get("class_name") == tr.basket_class else 0.0
-                    reg_bonus = 0.2 if tr.basket_id is not None else 0.0
-                    score = iou * 2.0 + max(0.0, 1.0 - dist / self.max_match_dist) + cls_bonus + reg_bonus
-                    pairs.append((score, t_idx, d_idx))
-        pairs.sort(reverse=True)
-
-        used_tracks: set[int] = set()
-        used_dets: set[int] = set()
+    def _match_detections(self, dets: list[dict[str, Any]], ts: float):
+        """Return (matched [(track, det)], unresolved [(det, competing tracks)])."""
+        matches, ambiguous = associate(
+            self.tracks, dets, ts,
+            max_occlusion_s=self.max_occlusion_s,
+            max_jump_px=self.max_match_dist,
+            require_appearance=self.require_appearance,
+        )
         matched: list[tuple[_BasketTrack, dict[str, Any]]] = []
-        for _, t_idx, d_idx in pairs:
-            if t_idx in used_tracks or d_idx in used_dets:
-                continue
-            used_tracks.add(t_idx)
-            used_dets.add(d_idx)
-            matched.append((self.tracks[t_idx], dets[d_idx]))
+        for t_idx, d_idx, kind in matches:
+            tr, det = self.tracks[t_idx], dets[d_idx]
+            self._update_motion(tr, det, ts, kind, dets)
+            if tr.basket_id is not None and tr.review_status == "IDENTITY_REVIEW":
+                tr.tracking_status = "Tracking"
+                tr.review_status = "CONFIRMED"
+                self.identity_registry[tr.basket_id]["review_status"] = "CONFIRMED"
+                for rev in tr.uncertain_events:
+                    rev["status"] = "AUTO_RECOVERED"
+                self._diagnose("IDENTITY_RECOVERED", ts, "Basket seen again; same ID kept", tr.basket_id)
+            matched.append((tr, det))
 
-        # ===== RE-ATTACH: a basket hidden for long keeps its old ID =====
-        # Only when exactly one lost basket and one detection overlap each other.
-        lost = [
-            i for i, t in enumerate(self.tracks)
-            if t.basket_id is not None and i not in used_tracks
-            and ts - t.last_seen_ts > self.max_occlusion_s
-        ]
-        links = [
-            (i, d) for i in lost for d in range(len(dets))
-            if d not in used_dets
-            and _bbox_iou(self.tracks[i].last_bbox, dets[d]["bbox"]) >= REATTACH_IOU
-        ]
-        for t_idx, d_idx in links:
-            if [a for a, _ in links].count(t_idx) != 1 or [b for _, b in links].count(d_idx) != 1:
-                continue  # ambiguous: never guess between two baskets
-            tr = self.tracks[t_idx]
-            tr.tracking_status = "Tracking"
-            tr.review_status = "CONFIRMED"
-            self.identity_registry[tr.basket_id]["review_status"] = "CONFIRMED"
-            for rev in tr.uncertain_events:
-                rev["status"] = "AUTO_RECOVERED"
-            used_tracks.add(t_idx)
-            used_dets.add(d_idx)
-            matched.append((tr, dets[d_idx]))
-
+        unresolved = [(dets[d], [self.tracks[t] for t in ids]) for d, ids in ambiguous.items()]
         for d_idx, det in enumerate(dets):
-            if d_idx in used_dets:
+            if d_idx in ambiguous or any(d == d_idx for _, d, _ in matches):
                 continue
             bbox = det["bbox"]
-            cx = (bbox[0] + bbox[2]) / 2.0
-            cy = (bbox[1] + bbox[3]) / 2.0
             tr = _BasketTrack(
                 internal_key=self._next_cand_key(),
                 basket_class=det["class_name"],
                 last_bbox=bbox,
-                last_center=(cx, cy),
+                last_center=((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0),
                 prev_center=None,
                 last_seen_ts=ts,
                 last_seen_frame=det["frame_index"],
                 first_seen_ts=ts,
-                confidences=[det["confidence"]],
+                signature=det.get("signature"),
+                first_bbox=list(bbox),
             )
             self.tracks.append(tr)
             matched.append((tr, det))
-        return matched
+        return matched, unresolved
+
+    def _update_motion(self, tr: _BasketTrack, det: dict[str, Any], ts: float, kind: str, dets: list) -> None:
+        """Velocity and colour history; called before the track's position is overwritten."""
+        bbox = det["bbox"]
+        gap = ts - tr.last_seen_ts
+        if kind != "near" or gap <= 0:
+            tr.velocity = (0.0, 0.0)
+        else:
+            vx = ((bbox[0] + bbox[2]) / 2.0 - tr.last_center[0]) / gap
+            vy = ((bbox[1] + bbox[3]) / 2.0 - tr.last_center[1]) / gap
+            limit = MAX_SPEED_SIZES * size_of(bbox)
+            scale = min(1.0, limit / max(math.hypot(vx, vy), 1e-6))
+            tr.velocity = (0.5 * tr.velocity[0] + 0.5 * vx * scale, 0.5 * tr.velocity[1] + 0.5 * vy * scale)
+        sig = det.get("signature")
+        # Never learn the colour while boxes overlap: the crop may contain the other basket.
+        if sig is None or any(o is not det and _bbox_iou(bbox, o["bbox"]) > 0.1 for o in dets):
+            return
+        tr.signature = sig if tr.signature is None else 0.9 * tr.signature + 0.1 * sig
+
+    def _looks_like_lost_basket(self, track: _BasketTrack, ts: float) -> str | None:
+        """A new box born on top of a hidden basket may be that basket: give it no new ID."""
+        for other in self.tracks:
+            if (other is track or not other.basket_id or not other.active_visit
+                    or ts - other.last_seen_ts <= self.max_occlusion_s):
+                continue
+            if _bbox_iou(track.first_bbox, other.last_bbox) < REATTACH_IOU:
+                continue
+            sim = similarity(track.signature, other.signature)
+            if sim is None or sim >= DISTINCT_SIMILARITY:
+                return other.basket_id
+        return None
+
+    def _recover_downstream(self, cand: _BasketTrack, zone: ManualZone) -> _BasketTrack | None:
+        """Hand a later-tank sighting to the lost basket only when colour identifies exactly one."""
+        registered = [t for t in self.tracks if t.basket_id]
+        scored = sorted(
+            ((similarity(cand.signature, t.signature) or 0.0, i, t) for i, t in enumerate(registered)),
+            reverse=True,
+        )
+        if not scored:
+            return None
+        best, _, track = scored[0]
+        runner_up = scored[1][0] if len(scored) > 1 else 0.0
+        visit = track.active_visit
+        if (best < DOWNSTREAM_SIMILARITY or best - runner_up < DOWNSTREAM_MARGIN
+                or runner_up >= LOOK_ALIKE_SIMILARITY or not visit
+                or self.zones_by_id[visit["zone_id"]].seq >= zone.seq
+                or cand.first_seen_ts <= track.last_seen_ts
+                or cand.last_seen_ts - track.last_seen_ts <= self.max_occlusion_s):
+            return None
+        return track
+
+    def _close_by_downstream(self, track: _BasketTrack, zone: ManualZone, ts: float, frame_index: int,
+                             frame_events: list) -> None:
+        visit = track.active_visit
+        duration = round(max(0.0, ts - visit["entry_timestamp_s"]), 2)
+        visit.update({
+            "exit_timestamp_s": ts, "exit_frame_index": frame_index, "duration_s": duration,
+            "status": "Completed (exit not seen)", "exit_basis": "DOWNSTREAM_CONFIRMED",
+        })
+        event = {
+            "type": "zone_exit", "batch_id": track.batch_id, "basket_id": track.basket_id,
+            "zone_id": visit["zone_id"], "tank_name": visit["tank_name"],
+            "video_timestamp_s": ts, "frame_index": frame_index, "duration_s": duration,
+            "exit_basis": "DOWNSTREAM_CONFIRMED",
+        }
+        self.movement_events.append(event)
+        frame_events.append(event)
+        track.active_visit = None
+        track.pending_exit_hits = 0
+        track.pending_exit_ts = None
+        self._diagnose("CONFIRMED_MOVEMENT", ts,
+                       f"Confirmed in {zone.tank_name} ({zone.zone_id}); earlier tank closed", track.basket_id)
+
+    def occupancy(self, ts: float) -> dict[str, Any]:
+        """First-tank slots: seen now, not seen (exit unconfirmed) and free."""
+        inside = [t for t in self.tracks
+                  if t.active_visit and t.active_visit["zone_id"] == self.first_zone_id]
+        unresolved = [t.basket_id for t in inside if ts - t.last_seen_ts > self.max_occlusion_s]
+        available = max(0, Z1_CAPACITY - len(inside))
+        message = ""
+        if not available:
+            message = "Z1 full — exit not seen" if unresolved else "Z1 full"
+        return {
+            "zone_id": self.first_zone_id, "capacity": Z1_CAPACITY,
+            "confirmed": len(inside) - len(unresolved), "unresolved_exit": len(unresolved),
+            "unresolved_basket_ids": unresolved, "last_known": len(inside), "available": available,
+            "downstream_confirmed": sum(
+                1 for e in self.movement_events if e.get("exit_basis") == "DOWNSTREAM_CONFIRMED"),
+            "message": message,
+        }
+
+    def _row_extras(self, tr: _BasketTrack, is_open: bool, ts: float) -> dict[str, Any]:
+        count = len(self.batches[tr.batch_id]["basket_ids"])
+        unseen = is_open and ts - tr.last_seen_ts > self.max_occlusion_s
+        return {
+            "Slot": tr.slot,
+            "Occupancy": f"{count}/{Z1_CAPACITY}",
+            "Identity Status": "Unresolved" if tr.review_status == "IDENTITY_REVIEW" else "Confirmed",
+            "Exit Status": "EXIT_NOT_CONFIRMED" if unseen else ("Inside" if is_open else "Exit confirmed"),
+        }
 
     def process_frame(self, detections: list[dict[str, Any]], ts: float, frame_index: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         frame_events: list[dict[str, Any]] = []
@@ -456,7 +538,7 @@ class ManualVideoTracker:
         for det in sorted(valid_dets, key=lambda d: d["confidence"], reverse=True):
             if all(_bbox_iou(det["bbox"], u["bbox"]) < DUPLICATE_BOX_IOU for u in unique):
                 unique.append(det)
-        matched = self._match_detections(unique, ts)
+        matched, unresolved = self._match_detections(unique, ts)
         seen_keys = {tr.internal_key for tr, _ in matched}
 
         for tr in self.tracks:
@@ -477,10 +559,27 @@ class ManualVideoTracker:
                         }
                         self.identity_reviews.append(rev)
                         tr.uncertain_events.append(rev)
+                        self._diagnose("TRACK_LOST", ts, "Basket not visible (occlusion or lift)", tr.basket_id)
+                        if tr.active_visit:
+                            self._diagnose("EXIT_NOT_CONFIRMED", ts,
+                                           f"Exit from {tr.active_visit['tank_name']} not seen; slot stays occupied",
+                                           tr.basket_id)
                 elif gap > 0.35:
                     tr.tracking_status = "Temporarily Lost"
 
         overlay_boxes: list[dict[str, Any]] = []
+        for det, rivals in unresolved:
+            ids = tuple(sorted(t.basket_id for t in rivals if t.basket_id))
+            self._diagnose("IDENTITY_UNRESOLVED", ts,
+                           f"Box could be {' or '.join(ids) or 'a tracked basket'}; no ID assigned", once=ids)
+            zone, _ = self._best_zone(det["bbox"])
+            overlay_boxes.append({
+                "class_name": det["class_name"], "confidence": det["confidence"], "bbox": det["bbox"],
+                "rejected": False, "unregistered_review": True, "identity_unresolved": True,
+                "basket_id": None, "batch_id": None,
+                "zone_id": zone.zone_id if zone else None, "tank_name": zone.tank_name if zone else None,
+            })
+
         for tr, det in matched:
             bbox = det["bbox"]
             cx = (bbox[0] + bbox[2]) / 2.0
@@ -548,6 +647,8 @@ class ManualVideoTracker:
                                     "reason": "Z1 capacity full: no new Basket ID created",
                                     "status": "PENDING_REVIEW",
                                 })
+                                self._diagnose("CAPACITY_BLOCKED", ts,
+                                               f"{self.occupancy(ts)['message']}: basket waits without an ID")
                             overlay_boxes.append({
                                 "class_name": det["class_name"], "confidence": det["confidence"],
                                 "bbox": bbox, "rejected": False, "unregistered_review": True,
@@ -556,17 +657,30 @@ class ManualVideoTracker:
                             })
                             continue
 
-                        if tr.basket_id is None:
-                            if z.zone_id == self.first_zone_id:
-                                # FIRST ZONE ONLY: create permanent Batch & Basket IDs
-                                batch_id, basket_id = self._register_identity_in_first_zone(
-                                    tr, z, entry_ts, entry_frame, det["confidence"],
-                                )
-                            else:
-                                # Non-first zone without registered Tank 1 identity -> NEVER create ID!
+                        if tr.basket_id is None and z.zone_id == self.first_zone_id:
+                            lost_id = self._looks_like_lost_basket(tr, ts)
+                            if lost_id:
+                                self._diagnose("IDENTITY_CONFLICT", ts,
+                                               f"Box may be hidden basket {lost_id}; no new ID", lost_id,
+                                               once=(tr.internal_key,))
+                                overlay_boxes.append({
+                                    "class_name": det["class_name"], "confidence": det["confidence"],
+                                    "bbox": bbox, "rejected": False, "unregistered_review": True,
+                                    "identity_unresolved": True, "basket_id": None, "batch_id": None,
+                                    "zone_id": z.zone_id, "tank_name": z.tank_name,
+                                })
+                                continue
+                            # FIRST ZONE ONLY: create permanent Batch & Basket IDs
+                            batch_id, basket_id = self._register_identity_in_first_zone(
+                                tr, z, entry_ts, entry_frame, det["confidence"],
+                            )
+                        elif tr.basket_id is None:
+                            # Later tank: NEVER create an ID, only hand over to a positively identified basket.
+                            lost = self._recover_downstream(tr, z)
+                            if lost is None:
                                 if z.zone_id not in tr.unregistered_logged_zones:
                                     tr.unregistered_logged_zones.add(z.zone_id)
-                                    unreg = {
+                                    self.unregistered_review_events.append({
                                         "frame_index": entry_frame,
                                         "video_timestamp_s": entry_ts,
                                         "zone_id": z.zone_id,
@@ -575,22 +689,26 @@ class ManualVideoTracker:
                                         "confidence": round(det["confidence"], 3),
                                         "reason": f"Detected in {z.tank_name} ({z.zone_id}) without registered Tank 1 identity",
                                         "status": "OPERATOR_REVIEW_REQUIRED",
-                                    }
-                                    self.unregistered_review_events.append(unreg)
+                                    })
                                 tr.pending_zone_id = None
                                 tr.pending_zone_hits = 0
                                 overlay_boxes.append({
-                                    "class_name": det["class_name"],
-                                    "confidence": det["confidence"],
-                                    "bbox": bbox,
-                                    "rejected": False,
-                                    "unregistered_review": True,
-                                    "basket_id": None,
-                                    "batch_id": None,
-                                    "zone_id": z.zone_id,
-                                    "tank_name": z.tank_name,
+                                    "class_name": det["class_name"], "confidence": det["confidence"],
+                                    "bbox": bbox, "rejected": False, "unregistered_review": True,
+                                    "basket_id": None, "batch_id": None,
+                                    "zone_id": z.zone_id, "tank_name": z.tank_name,
                                 })
                                 continue
+                            self._close_by_downstream(lost, z, entry_ts, entry_frame, frame_events)
+                            for name in ("last_bbox", "last_center", "prev_center", "last_seen_ts",
+                                         "last_seen_frame", "velocity", "basket_class"):
+                                setattr(lost, name, getattr(tr, name))
+                            lost.confidences.extend(tr.confidences)
+                            lost.tracking_status, lost.review_status = "Tracking", "CONFIRMED"
+                            self.identity_registry[lost.basket_id]["review_status"] = "CONFIRMED"
+                            self.tracks.remove(tr)
+                            tr = lost
+                            batch_id, basket_id = tr.batch_id, tr.basket_id
                         else:
                             batch_id, basket_id = tr.batch_id, tr.basket_id
 
@@ -712,6 +830,7 @@ class ManualVideoTracker:
                 "Duration Limit": format_video_duration(dlim) if dlim is not None else "Not Set",
                 "Process Status": proc_st,
                 "Tracking Status": trk_st,
+                **self._row_extras(tr, is_open, current_ts),
             })
         return rows
 
@@ -755,6 +874,7 @@ class ManualVideoTracker:
                 "Duration Limit": format_video_duration(dlim) if dlim is not None else "Not Set",
                 "Process Status": proc_st,
                 "Tracking Status": trk_st,
+                **self._row_extras(tr, is_open_last, video_duration_s),
             })
 
             visited_zones = [v["zone_id"] for v in tr.visits]
@@ -786,4 +906,14 @@ class ManualVideoTracker:
             "movement_events": self.movement_events,
             "identity_reviews": self.identity_reviews,
             "unregistered_review_events": self.unregistered_review_events,
+            "identity_diagnostics": self.identity_diagnostics,
+            "occupancy": self.occupancy(video_duration_s),
+            "thresholds": {
+                "detection_confidence_for_new_id": self.entry_min_confidence,
+                "entry_polygon_overlap": ENTRY_OVERLAP,
+                "exit_polygon_overlap_below": EXIT_OVERLAP,
+                "entry_confirm_seconds": self.confirm_seconds,
+                "exit_confirm_seconds": self.confirm_seconds,
+                "min_confirm_frames": self.min_confirm_frames,
+            },
         }

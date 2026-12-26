@@ -14,7 +14,9 @@ from ..core.config import get_settings
 from ..core.time_utils import utc_now
 from ..detection.detector import ByteTrackSession, Detector, EXPECTED_CLASSES, get_model
 from ..services.camera_stream import camera_stream_manager
+from ..services.evidence_capture_service import evidence_capture_service
 from ..services.global_live_coordinator import global_live_coordinator
+from ..services.tank_water_observer import tank_water_observer
 from ..services.zone_config_service import get_camera_with_zones
 from ..tracking.association import appearance_signature
 from ..websocket.hub import hub
@@ -78,6 +80,12 @@ class CameraWorker:
             "frame_width": None,
             "frame_height": None,
             "detections": [],
+            "sequence": None,
+            "camera_fps": 0.0,
+            "inference_fps": 0.0,
+            "inference_latency_ms": 0.0,
+            "ai_lag_s": 0.0,
+            "dropped_frames": 0,
             "error": None,
         }
 
@@ -124,8 +132,13 @@ class CameraWorker:
         zone_refresh_at = 0.0
         zone_set = ZoneSet([])
         zone_versions: dict[str, int] = {}
+        prev_zone_by_track: dict[int, str] = {}
         previous_jpeg = None
         tracking_lost = False
+        last_seq: int | None = None
+        dropped_frames = 0
+        ema_inf_fps = 0.0
+        last_inf_at: float | None = None
 
         while not self._stop.is_set():
             try:
@@ -142,6 +155,7 @@ class CameraWorker:
                         self.tracker_session = str(uuid.uuid4())
                         self._set(tracker_session=self.tracker_session)
                         global_live_coordinator.mark_camera_lost(self.camera_id)
+                        tank_water_observer.observe_camera_offline(self.camera_id)
                         tracking_lost = True
                     source_status = camera_status["status"]
                     worker_status = (
@@ -176,8 +190,23 @@ class CameraWorker:
                         logger.exception("Could not load saved zones for %s", self.camera_id)
                     zone_refresh_at = now + 5.0
 
+                seq = camera_status.get("sequence")
+                if isinstance(seq, int):
+                    if last_seq is not None and seq > last_seq + 1:
+                        dropped_frames += seq - last_seq - 1
+                    last_seq = seq
+
+                inf_start = time.perf_counter()
                 boxes = detector.detect(frame, settings.conf_threshold, settings.iou_threshold)
                 tracked = tracker.update(boxes, frame)
+                inf_end = time.perf_counter()
+                inference_latency_ms = round((inf_end - inf_start) * 1000.0, 2)
+                if last_inf_at is not None:
+                    dt = inf_end - last_inf_at
+                    if dt > 0:
+                        inst_fps = 1.0 / dt
+                        ema_inf_fps = inst_fps if ema_inf_fps == 0.0 else (0.25 * inst_fps + 0.75 * ema_inf_fps)
+                last_inf_at = inf_end
                 height, width = frame.shape[:2]
                 detections = []
                 detection_time = time.monotonic()
@@ -215,6 +244,19 @@ class CameraWorker:
                     if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
                         continue
                     zone_id, fraction = zone_set.best_zone(bbox, width, height)
+                    prev_zone = prev_zone_by_track.get(item["track_id"])
+                    if prev_zone and prev_zone in zone_set.by_id:
+                        prev_frac = zone_set.by_id[prev_zone].fraction_inside(bbox, width, height)
+                        if prev_frac > settings.exit_fraction:
+                            assigned_zone = prev_zone
+                        else:
+                            assigned_zone = zone_id if fraction >= settings.enter_fraction else None
+                    else:
+                        assigned_zone = zone_id if fraction >= settings.enter_fraction else None
+                    if assigned_zone:
+                        prev_zone_by_track[item["track_id"]] = assigned_zone
+                    else:
+                        prev_zone_by_track.pop(item["track_id"], None)
                     signature = appearance_signature(frame, bbox)
                     detections.append({
                         "camera_id": self.camera_id,
@@ -224,13 +266,46 @@ class CameraWorker:
                         "class_id": stable_class_id,
                         "confidence": item["conf"],
                         "bbox": bbox,
-                        "zone_id": zone_id if fraction >= settings.enter_fraction else None,
-                        "zone_config_version": zone_versions.get(zone_id) if zone_id else None,
+                        "zone_id": assigned_zone,
+                        "zone_config_version": zone_versions.get(assigned_zone) if assigned_zone else None,
                         "timestamp": utc_now().isoformat(timespec="milliseconds") + "Z",
                         "_identity_signature": signature.tolist() if signature is not None else None,
                     })
                 tracking_lost = False
-                global_live_coordinator.observe_frame(self.camera_id, detections)
+                if zone_set.zones:
+                    try:
+                        tank_water_observer.observe_camera_frame(
+                            self.camera_id,
+                            frame,
+                            zone_set,
+                            utc_now(),
+                            exclude_bboxes=[d["bbox"] for d in detections],
+                        )
+                    except Exception:
+                        logger.exception("Water observer failed for %s", self.camera_id)
+                events = global_live_coordinator.observe_frame(self.camera_id, detections)
+                if events:
+                    hd_jpeg, hd_w, hd_h = session.encode_original_jpeg(quality=92)
+                    for ev in events:
+                        evidence_capture_service.enqueue_event_image(
+                            ev,
+                            hd_jpeg if hd_jpeg is not None else jpeg,
+                            hd_w or width,
+                            hd_h or height,
+                        )
+                ai_lag_s = 0.0
+                last_frame_at_str = camera_status.get("last_frame_at")
+                if isinstance(last_frame_at_str, str) and last_frame_at_str:
+                    try:
+                        parsed_frame_at = datetime.fromisoformat(last_frame_at_str.rstrip("Z"))
+                        ai_lag_s = round(
+                            max(0.0, (utc_now().replace(tzinfo=None) - parsed_frame_at.replace(tzinfo=None)).total_seconds()),
+                            2,
+                        )
+                    except ValueError:
+                        ai_lag_s = 0.0
+                camera_fps = float(camera_status.get("camera_fps") or 0.0)
+                inference_fps = round(ema_inf_fps, 2)
                 public_detections = [
                     {key: value for key, value in detection.items() if not key.startswith("_")}
                     for detection in detections
@@ -238,20 +313,32 @@ class CameraWorker:
                 self._set(
                     status="CONNECTED",
                     error=None,
-                    last_frame_at=camera_status.get("last_frame_at"),
+                    last_frame_at=last_frame_at_str,
                     frame_width=width,
                     frame_height=height,
                     detections=public_detections,
+                    sequence=seq if isinstance(seq, int) else None,
+                    camera_fps=camera_fps,
+                    inference_fps=inference_fps,
+                    inference_latency_ms=inference_latency_ms,
+                    ai_lag_s=ai_lag_s,
+                    dropped_frames=dropped_frames,
                 )
                 hub.publish({
                     "type": "global_live",
                     "event": "camera_update",
                     "camera_id": self.camera_id,
                     "status": "CONNECTED",
-                    "last_frame_at": camera_status.get("last_frame_at"),
+                    "last_frame_at": last_frame_at_str,
                     "frame_width": width,
                     "frame_height": height,
                     "detections": public_detections,
+                    "sequence": seq if isinstance(seq, int) else None,
+                    "camera_fps": camera_fps,
+                    "inference_fps": inference_fps,
+                    "inference_latency_ms": inference_latency_ms,
+                    "ai_lag_s": ai_lag_s,
+                    "dropped_frames": dropped_frames,
                 })
             except Exception as exc:
                 # The camera stream service reports sanitized status; never forward RTSP/ONVIF details.

@@ -174,7 +174,9 @@ def _stored_session(sid):
 def list_sessions():
     with session_scope() as db:
         records = list(db.scalars(
-            select(AnalysisSessionRecord).order_by(AnalysisSessionRecord.created_at.desc())
+            select(AnalysisSessionRecord)
+            .where(AnalysisSessionRecord.kind != "video_seq")
+            .order_by(AnalysisSessionRecord.created_at.desc())
         ))
         history = [_record_dict(item) for item in records]
 

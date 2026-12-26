@@ -1,7 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import GlobalLiveDashboard, {
+  formatEndpointError,
   formatRecordsFetchError,
   hasAlternativeRouteConflict,
   refreshGlobalLiveData,
@@ -18,9 +20,13 @@ import { GLOBAL_LIVE_REPORT_COLUMNS } from './globalLiveReport.js'
 describe('Global LIVE dashboard structure', () => {
   it('renders five live camera feeds and the consolidated 10-column Global LIVE records table', () => {
     const markup = renderToStaticMarkup(createElement(
-      LiveMonitoringStateProvider,
+      MemoryRouter,
       null,
-      createElement(GlobalLiveDashboard),
+      createElement(
+        LiveMonitoringStateProvider,
+        null,
+        createElement(GlobalLiveDashboard),
+      ),
     ))
 
     for (const cameraId of ['CAM-01', 'CAM-02', 'CAM-03', 'CAM-04', 'CAM-05']) {
@@ -50,9 +56,13 @@ describe('Global LIVE dashboard structure', () => {
 
   it('renders the complete AI Process Dashboard without duplicate record tables', () => {
     const markup = renderToStaticMarkup(createElement(
-      LiveMonitoringStateProvider,
+      MemoryRouter,
       null,
-      createElement(GlobalLiveDashboardPage),
+      createElement(
+        LiveMonitoringStateProvider,
+        null,
+        createElement(GlobalLiveDashboardPage),
+      ),
     ))
 
     expect(markup).toContain('AI Process Dashboard')
@@ -168,7 +178,7 @@ describe('Global LIVE dashboard structure', () => {
       { includeReport: false },
     )
 
-    expect(request).toHaveBeenCalledTimes(6)
+    expect(request).toHaveBeenCalledTimes(9)
     expect(request).not.toHaveBeenCalledWith(
       '/api/global-live/runtime/reports',
     )
@@ -251,6 +261,10 @@ describe('Global LIVE dashboard structure', () => {
       'Global LIVE Records unavailable — backend API route may be unavailable.',
     )
     expect(formatRecordsFetchError(new Error('Network timeout'))).toBe('Network timeout')
+    expect(formatEndpointError(Object.assign(new Error('Unauthorized'), { status: 401 }))).toContain('401')
+    expect(formatEndpointError(Object.assign(new Error('Forbidden'), { status: 403 }))).toContain('403')
+    expect(formatEndpointError(Object.assign(new Error('Not found'), { status: 404 }))).toContain('404')
+    expect(formatEndpointError(Object.assign(new Error('Server Error'), { status: 500 }))).toContain('500')
   })
 
   it('renders complete Batch and Basket Production Report previews with Advanced Details hidden by default', () => {
@@ -427,5 +441,89 @@ describe('Global LIVE dashboard structure', () => {
       }],
     }))
     expect(overlayMarkup).toContain('live-zone-overlay-canvas')
+  })
+
+  it('renders live telemetry strip on camera cards, evidence gallery in basket modal, and tank water monitoring', () => {
+    const dashMarkup = renderToStaticMarkup(createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        LiveMonitoringStateProvider,
+        null,
+        createElement(GlobalLiveDashboard),
+      ),
+    ))
+    expect(dashMarkup).toContain('Cam NOT AVAILABLE')
+    expect(dashMarkup).toContain('AI NOT AVAILABLE')
+    expect(dashMarkup).toContain('Lag NOT AVAILABLE')
+    expect(dashMarkup).toContain('Dropped NOT AVAILABLE')
+    expect(dashMarkup).toContain('Seq NOT AVAILABLE')
+    expect(dashMarkup).not.toContain('ai-dashboard-water-evidence-summary')
+    expect(dashMarkup).not.toContain('Water Replacement Due')
+    expect(dashMarkup).not.toContain('Water Overdue')
+    expect(dashMarkup).not.toContain('Evidence Capture Failures')
+    expect(dashMarkup).toContain('ai-dashboard-water-overview')
+    expect(dashMarkup).toContain('ai-dashboard-evidence-overview')
+    expect(dashMarkup).toContain('ai-dashboard-operational-alerts')
+    const order = [
+      dashMarkup.indexOf('Operational summary'),
+      dashMarkup.indexOf('Live camera feeds'),
+      dashMarkup.indexOf('Basket image evidence'),
+      dashMarkup.indexOf('Tank water monitoring'),
+      dashMarkup.indexOf('Live operational alerts'),
+      dashMarkup.indexOf('Global LIVE records'),
+    ]
+    for (let i = 1; i < order.length; i += 1) {
+      expect(order[i]).toBeGreaterThan(order[i - 1])
+    }
+    expect(dashMarkup).toContain('Loading operational alerts')
+    expect(dashMarkup).not.toContain('No active operational alerts.')
+
+    const basketMarkup = renderToStaticMarkup(createElement(GlobalLiveReportContent, {
+      mode: 'basket',
+      entityId: 'BASKET-001',
+      report: {
+        report_id: 'RPT BS-20261226-001',
+        generated_at: '26-12-2026 10:00:00',
+        basket: { basket_id: 'BASKET-001', batch_id: 'BATCH-001' },
+        summary: { total_visits: 0, alerts: [] },
+        movement_history: [],
+      },
+      loading: false,
+      error: '',
+      includeAdvanced: false,
+      onToggleAdvanced: () => {},
+      downloading: '',
+      onDownload: () => {},
+      onPrint: () => {},
+      onClose: () => {},
+    }))
+    expect(basketMarkup).toContain('BASKET ENTRY / EXIT IMAGE EVIDENCE')
+
+    const procMarkup = renderToStaticMarkup(createElement(ProcessMonitoring))
+    expect(procMarkup).toContain('Tank Water Replacement Monitoring')
+    expect(procMarkup).toContain('/api/global-live/water/report.csv')
+  })
+
+  it('renders only the 5 monitored tanks (Z1, Z4, Z5, Z6, Z7) in TankWaterMonitoring and excludes Z2/Z3', async () => {
+    const { default: TankWaterMonitoring, WATER_MONITORED_ZONES } = await import('./TankWaterMonitoring.jsx')
+    expect(WATER_MONITORED_ZONES).toEqual(['Z1', 'Z4', 'Z5', 'Z6', 'Z7'])
+
+    const allSevenMock = [
+      { zone_id: 'Z1', tank_name: 'VIP Tank', camera_id: 'CAM-01', state: 'INITIAL_UNVERIFIED' },
+      { zone_id: 'Z2', tank_name: 'Drain Tank 1', camera_id: 'CAM-01', state: 'INITIAL_UNVERIFIED' },
+      { zone_id: 'Z3', tank_name: 'Drain Tank 2', camera_id: 'CAM-02', state: 'INITIAL_UNVERIFIED' },
+      { zone_id: 'Z4', tank_name: 'Cold Water 1', camera_id: 'CAM-03', state: 'INITIAL_UNVERIFIED' },
+      { zone_id: 'Z5', tank_name: 'Hot Water 1', camera_id: 'CAM-04', state: 'INITIAL_UNVERIFIED' },
+      { zone_id: 'Z6', tank_name: 'Cold Water 2', camera_id: 'CAM-05', state: 'INITIAL_UNVERIFIED' },
+      { zone_id: 'Z7', tank_name: 'Hot Water 2', camera_id: 'CAM-05', state: 'INITIAL_UNVERIFIED' },
+    ]
+    const markup = renderToStaticMarkup(createElement(TankWaterMonitoring, { initialItems: allSevenMock }))
+    for (const name of ['VIP Tank', 'Cold Water 1', 'Hot Water 1', 'Cold Water 2', 'Hot Water 2']) {
+      expect(markup).toContain(name)
+    }
+    expect(markup).not.toContain('Drain Tank 1')
+    expect(markup).not.toContain('Drain Tank 2')
+    expect(markup).not.toContain('CAM-02')
   })
 })
