@@ -119,3 +119,162 @@ def test_alert_lifecycle_and_targets():
     )
     assert t_resp.status_code == 200
     assert t_resp.json()["target_baskets"] == 60
+
+
+def test_overdue_baskets_and_water_change_due_summaries():
+    from datetime import timedelta
+    from app.core.time_utils import utc_now
+    from app.database.global_live_models import (
+        GlobalBasket,
+        GlobalZoneDurationLimit,
+        GlobalZoneVisit,
+        TankWaterConfig,
+        TankWaterCycle,
+    )
+    from app.database.session import session_scope
+
+    app = _setup_app()
+    client = login_client(app, "md_admin")
+    now = utc_now().replace(tzinfo=None)
+
+    with session_scope() as db:
+        db.add(GlobalZoneDurationLimit(zone_id="Z1", limit_s=60.0, updated_by="md_admin", updated_at=now))
+        b_active = GlobalBasket(
+            basket_id="OVD-BS-001",
+            batch_id="OVD-BT-001",
+            status="ACTIVE",
+            current_zone="Z1",
+            current_camera_id="CAM-01",
+            first_seen_at=now - timedelta(minutes=5),
+            last_seen_at=now,
+        )
+        b_done = GlobalBasket(
+            basket_id="CMP-BS-002",
+            batch_id="OVD-BT-002",
+            status="COMPLETED",
+            current_zone="Z1",
+            current_camera_id="CAM-01",
+            first_seen_at=now - timedelta(minutes=20),
+            last_seen_at=now - timedelta(minutes=10),
+            completed_at=now - timedelta(minutes=10),
+        )
+        db.add_all([b_active, b_done])
+        db.flush()
+        db.add(GlobalZoneVisit(
+            global_basket_id=b_active.id,
+            camera_id="CAM-01",
+            zone_id="Z1",
+            visit_no=1,
+            entry_at=now - timedelta(minutes=5),
+            exit_at=None,
+        ))
+        db.add(GlobalZoneVisit(
+            global_basket_id=b_done.id,
+            camera_id="CAM-01",
+            zone_id="Z1",
+            visit_no=1,
+            entry_at=now - timedelta(minutes=20),
+            exit_at=now - timedelta(minutes=10),
+            duration_s=600.0,
+        ))
+
+        # Reset any prior Z1 cleaning confirmation from earlier tests in the shared temp DB
+        prior_z1 = db.query(CleaningVerification).filter(CleaningVerification.zone_id == "Z1").first() if False else None
+        from app.database.models_ext import CleaningVerification
+        db.query(CleaningVerification).filter(CleaningVerification.zone_id == "Z1").delete()
+        # Configure Z1 (overdue by 2 days) and Z4 (upcoming in 2 days); leave Z5/Z6/Z7 unconfigured
+        db.add(TankWaterConfig(zone_id="Z1", replacement_duration_s=86400.0, warning_lead_s=3600.0, updated_by="md_admin", updated_at=now))
+        db.add(TankWaterConfig(zone_id="Z4", replacement_duration_s=3 * 86400.0, warning_lead_s=3600.0, updated_by="md_admin", updated_at=now))
+        db.add(TankWaterCycle(
+            zone_id="Z1",
+            camera_id="CAM-01",
+            state="WATER_FILLED",
+            cycle_started_at=now - timedelta(days=3),
+            refill_completed_at=now - timedelta(days=3),
+        ))
+        db.add(TankWaterCycle(
+            zone_id="Z4",
+            camera_id="CAM-03",
+            state="WATER_FILLED",
+            cycle_started_at=now - timedelta(days=1),
+            refill_completed_at=now - timedelta(days=1),
+        ))
+
+    resp = client.get("/api/master-dashboard/overview?range=today")
+    assert resp.status_code == 200
+    body = resp.json()
+
+    ovd = body["overdue_summary"]
+    assert ovd["overdue_basket_count"] == 1
+    assert ovd["affected_batch_count"] == 1
+    assert ovd["most_delayed"]["basket_id"] == "OVD-BS-001"
+    assert all(item["basket_id"] != "CMP-BS-002" for item in ovd["items"])
+
+    wc = body["water_change_summary"]
+    assert [item["zone_id"] for item in wc["items"]] == ["Z1", "Z4", "Z5", "Z6", "Z7"]
+    assert wc["tanks_due_count"] == 1
+    assert wc["overdue_count"] == 1
+    assert wc["upcoming_count"] == 1
+    by_zone = {item["zone_id"]: item for item in wc["items"]}
+    assert by_zone["Z1"]["status"] == "OVERDUE"
+    assert by_zone["Z4"]["status"] == "UPCOMING"
+    assert by_zone["Z5"]["status"] == "NOT_CONFIGURED"
+    assert "Z2" not in by_zone and "Z3" not in by_zone
+
+
+def test_tank_duration_monitoring_exact_statuses_and_reentry():
+    from datetime import timedelta
+    from app.api.master_dashboard import compute_visit_duration_status
+    from app.core.time_utils import utc_now
+    from app.database.global_live_models import GlobalBasket, GlobalZoneDurationLimit, GlobalZoneVisit
+    from app.database.session import session_scope
+
+    # Unit checks for all 7 exact duration/status rules (30 min = 1800s)
+    t0 = utc_now().replace(tzinfo=None)
+    assert compute_visit_duration_status(t0 - timedelta(minutes=30), t0, 1800.0, t0)["status"] == "COMPLETED_ON_TIME"
+    early = compute_visit_duration_status(t0 - timedelta(minutes=25), t0, 1800.0, t0)
+    assert early["status"] == "EARLY_EXIT" and early["diff_s"] == 300.0
+    late = compute_visit_duration_status(t0 - timedelta(minutes=35), t0, 1800.0, t0)
+    assert late["status"] == "COMPLETED_LATE" and late["diff_s"] == 300.0
+    ovd = compute_visit_duration_status(t0 - timedelta(minutes=40), None, 1800.0, t0)
+    assert ovd["status"] == "OVERDUE" and ovd["diff_s"] == 600.0
+    lim = compute_visit_duration_status(t0 - timedelta(minutes=30), None, 1800.0, t0)
+    assert lim["status"] == "LIMIT_REACHED" and lim["diff_s"] == 0.0
+    inp = compute_visit_duration_status(t0 - timedelta(minutes=10), None, 1800.0, t0)
+    assert inp["status"] == "IN_PROGRESS" and inp["diff_s"] == 1200.0
+    nc = compute_visit_duration_status(t0 - timedelta(minutes=10), None, None, t0)
+    assert nc["status"] == "NOT_CONFIGURED" and nc["diff_s"] is None
+
+    # End-to-end API test with re-entry, multiple tanks, and missing limit
+    app = _setup_app()
+    client = login_client(app, "md_admin")
+    with session_scope() as db:
+        db.query(GlobalZoneVisit).delete()
+        db.query(GlobalBasket).delete()
+        db.query(GlobalZoneDurationLimit).delete()
+        db.add(GlobalZoneDurationLimit(zone_id="Z1", limit_s=1800.0, updated_by="md_admin", updated_at=t0))
+        # Z2 intentionally left NOT_CONFIGURED
+        b1 = GlobalBasket(basket_id="DUR-BS-1", batch_id="DUR-BT-1", status="ACTIVE", current_zone="Z1", first_seen_at=t0 - timedelta(hours=2), last_seen_at=t0)
+        b2 = GlobalBasket(basket_id="DUR-BS-2", batch_id="DUR-BT-1", status="ACTIVE", current_zone="Z2", first_seen_at=t0 - timedelta(minutes=15), last_seen_at=t0)
+        db.add_all([b1, b2])
+        db.flush()
+        # b1 visit 1: Z1 early exit (25m)
+        db.add(GlobalZoneVisit(global_basket_id=b1.id, camera_id="CAM-01", zone_id="Z1", visit_no=1, entry_at=t0 - timedelta(minutes=90), exit_at=t0 - timedelta(minutes=65), duration_s=1500.0))
+        # b1 visit 2: Z1 re-entry, still active & overdue (40m)
+        db.add(GlobalZoneVisit(global_basket_id=b1.id, camera_id="CAM-01", zone_id="Z1", visit_no=2, entry_at=t0 - timedelta(minutes=40), exit_at=None))
+        # b2 visit 1: Z2 not configured
+        db.add(GlobalZoneVisit(global_basket_id=b2.id, camera_id="CAM-01", zone_id="Z2", visit_no=1, entry_at=t0 - timedelta(minutes=15), exit_at=None))
+
+    resp = client.get("/api/master-dashboard/tank-duration-monitoring?page=1&page_size=10")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["summary"]["total_visits"] == 3
+    assert data["summary"]["early_exits"] == 1
+    assert data["summary"]["currently_overdue"] == 1
+    assert len(data["tank_summary"]) == 7
+    alt_zones = {t["zone_id"]: t["is_alternative"] for t in data["tank_summary"]}
+    assert alt_zones["Z6"] is True and alt_zones["Z7"] is True and alt_zones["Z1"] is False
+    statuses = {(r["basket_id"], r["visit_no"]): r["status"] for r in data["items"]}
+    assert statuses[("DUR-BS-1", 1)] == "EARLY_EXIT"
+    assert statuses[("DUR-BS-1", 2)] == "OVERDUE"
+    assert statuses[("DUR-BS-2", 1)] == "NOT_CONFIGURED"

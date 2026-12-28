@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Check, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { api, useAuth } from '../api.jsx'
+import { PageHeader } from '../components/common.jsx'
 import { formatIST } from '../time.js'
 
 const IDENTITY_REVIEW_URL = '/api/global-live/runtime/identity-reviews'
@@ -71,41 +72,32 @@ export default function GlobalIdentityReviews() {
 
   return (
     <div className="space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <span className="rounded-xl bg-orange-50 p-3 text-orange-700">
-            <ShieldCheck size={22} aria-hidden="true" />
-          </span>
-          <div>
-            <h1 className="text-xl font-semibold text-slate-900">Global Identity Reviews</h1>
-            <p className="mt-1 text-sm text-slate-500">
-              Resolve uncertain camera-to-basket associations without merging basket records.
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <label htmlFor="identity-review-status" className="sr-only">Review status</label>
-          <select
-            id="identity-review-status"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            value={status}
-            onChange={event => setStatus(event.target.value)}
-          >
-            <option value="PENDING">Pending</option>
-            <option value="CONFIRMED">Confirmed</option>
-            <option value="REJECTED">Rejected</option>
-          </select>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => loadReviews()}
-            disabled={loading}
-          >
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
-            Refresh
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        eyebrow="IDENTITY"
+        title="Global Identity Reviews"
+        subtitle="Resolve uncertain camera-to-basket associations without merging basket records."
+      >
+        <label htmlFor="identity-review-status" className="sr-only">Review status</label>
+        <select
+          id="identity-review-status"
+          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+          value={status}
+          onChange={event => setStatus(event.target.value)}
+        >
+          <option value="PENDING">Pending</option>
+          <option value="CONFIRMED">Confirmed</option>
+          <option value="REJECTED">Rejected</option>
+        </select>
+        <button
+          type="button"
+          className="btn btn-ghost text-xs"
+          onClick={() => loadReviews()}
+          disabled={loading}
+        >
+          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          Refresh
+        </button>
+      </PageHeader>
 
       {error && (
         <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">

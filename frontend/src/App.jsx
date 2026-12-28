@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   LayoutDashboard, Radio, Video, Camera as CameraIcon, Layers, Package,
   Activity, Bell, FileSpreadsheet, BarChart3,
   Clock3, Users, Settings, ShieldCheck, Database, BellRing,
-  CircleHelp, UserCircle, LogOut, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Menu, Image as ImageIcon, FolderCog
+  CircleHelp, UserCircle, LogOut, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Menu, Image as ImageIcon, FolderCog,
+  Cpu, BookOpen, CalendarClock, ClipboardList, History, UserCheck, FileCheck2, KeyRound, ScanSearch, Wifi
 } from 'lucide-react'
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, LiveProvider, useLive, useAuth, usePoll, api } from './api.jsx'
+import { formatDateTime } from './time.js'
 import { ConfirmDialog } from './components/common.jsx'
+import { HeaderMetaContext, createHeaderMetaStore, useHeaderMeta } from './components/headerContext.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import GlobalLiveDashboardPage from './pages/GlobalLiveDashboard.jsx'
 import VideoAnalysis from './pages/VideoAnalysis.jsx'
@@ -71,18 +74,35 @@ export const administrationItems = [
   { to: '/notifications', label: 'Notification Center', icon: BellRing, roles: ['ADMIN', 'SUPER_ADMIN'] },
 ]
 
-const pageTitles = {
-  ...Object.fromEntries(navigation.flatMap((group) => group.items.map(({ to, label }) => [to, label]))),
-  ...Object.fromEntries(administrationItems.map(({ to, label }) => [to, label])),
-  '/machines': 'Machine Connection',
-  '/shifts': 'Shift Management',
-  '/user-log': 'User Log',
-  '/admin-log': 'Admin Log',
-  '/manual': 'User Manual',
-  '/help': 'Help & Support',
-  '/connection': 'Live Connection',
-  '/profile': 'Profile',
-  '/global-identity-reviews': 'Global Identity Reviews',
+const routePageMeta = {
+  '/': { eyebrow: 'PRODUCTION CONTROL', title: 'RCPL GLOBAL LIVE', subtitle: 'Overview of production activity, batches and factory operations.', icon: LayoutDashboard },
+  '/digital-dashboard': { eyebrow: 'OPERATIONS LOG', title: 'Digital Log Sheet', subtitle: 'View and maintain production operation records.', icon: FileSpreadsheet },
+  '/live': { eyebrow: 'RCPL GLOBAL LIVE', title: 'AI Process Dashboard', subtitle: 'Real-time basket tracking, tank movement and production monitoring.', icon: Radio },
+  '/camera': { eyebrow: 'SYSTEM HARDWARE', title: 'Camera Management', subtitle: 'Monitor and manage configured factory cameras.', icon: CameraIcon },
+  '/machines': { eyebrow: 'INTEGRATIONS', title: 'Machine Connection', subtitle: 'Configure and monitor PLC and machine interface connections.', icon: Cpu },
+  '/manual': { eyebrow: 'DOCUMENTATION', title: 'User Manual', subtitle: 'Browse system operating guides and standard procedures.', icon: BookOpen },
+  '/video': { eyebrow: 'OFFLINE ANALYSIS', title: 'Video Analysis', subtitle: 'Analyse recorded production videos and review AI detection results.', icon: Video },
+  '/zones': { eyebrow: 'CONFIGURATION', title: 'Zone & Tank Setup', subtitle: 'Configure tank zones, camera assignments and detection boundaries.', icon: Layers },
+  '/batches': { eyebrow: 'PRODUCTION', title: 'Batch Management', subtitle: 'Create, manage and review production batches.', icon: Package },
+  '/basket-evidence': { eyebrow: 'EVIDENCE', title: 'Basket Image Capture', subtitle: 'View and manage confirmed basket entry and exit image evidence.', icon: ImageIcon },
+  '/process': { eyebrow: 'MONITORING', title: 'Process Monitoring', subtitle: 'Monitor basket movement, tank duration and process progress.', icon: Activity },
+  '/alerts': { eyebrow: 'OPERATIONS', title: 'Alerts & Anomalies', subtitle: 'Review and manage production exceptions and system alerts.', icon: Bell },
+  '/reports': { eyebrow: 'ANALYTICS', title: 'Reports & Analytics', subtitle: 'Review production reports and operational performance.', icon: BarChart3 },
+  '/shifts': { eyebrow: 'WORKFORCE', title: 'Shift Management', subtitle: 'Configure factory shift schedules and production targets.', icon: CalendarClock },
+  '/users': { eyebrow: 'ADMINISTRATION', title: 'User Management', subtitle: 'Manage application users and access permissions.', icon: Users },
+  '/logs': { eyebrow: 'ADMINISTRATION', title: 'User & Admin Logs', subtitle: 'Review recorded user and administrator activity logs.', icon: ClipboardList },
+  '/user-log': { eyebrow: 'ADMINISTRATION', title: 'User Log', subtitle: 'Monitor recorded activities performed by user accounts.', icon: History },
+  '/admins': { eyebrow: 'SUPER ADMIN', title: 'Admin Management', subtitle: 'Create and manage administrator accounts across the system.', icon: UserCheck },
+  '/admin-log': { eyebrow: 'SUPER ADMIN', title: 'Admin Log', subtitle: 'Monitor recorded activities performed by administrator accounts.', icon: FileCheck2 },
+  '/recovery-requests': { eyebrow: 'SECURITY', title: 'Password Recovery Requests', subtitle: 'Review and process user password recovery requests.', icon: KeyRound },
+  '/global-identity-reviews': { eyebrow: 'IDENTITY', title: 'Global Identity Reviews', subtitle: 'Resolve uncertain camera-to-basket associations without merging basket records.', icon: ScanSearch },
+  '/settings': { eyebrow: 'SUPER ADMIN', title: 'System Settings', subtitle: 'Configure application and monitoring settings.', icon: Settings },
+  '/audit': { eyebrow: 'SUPER ADMIN', title: 'Audit Logs', subtitle: 'Review recorded system and user activities.', icon: ShieldCheck },
+  '/backup': { eyebrow: 'SUPER ADMIN', title: 'Data Backup & Recovery', subtitle: 'Manage backup and recovery operations.', icon: Database },
+  '/notifications': { eyebrow: 'ALERTS', title: 'Notification Center', subtitle: 'View application notifications and alert updates.', icon: BellRing },
+  '/connection': { eyebrow: 'DIAGNOSTICS', title: 'Live Connection', subtitle: 'Monitor application connectivity and service health diagnostics.', icon: Wifi },
+  '/help': { eyebrow: 'SUPPORT', title: 'Help & Support', subtitle: 'Access application guidance and support information.', icon: CircleHelp },
+  '/profile': { eyebrow: 'ACCOUNT', title: 'Profile', subtitle: "View and manage the authenticated user's profile.", icon: UserCircle },
 }
 
 function LoginPage() {
@@ -550,7 +570,7 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
           <img
             src="/roots-company-logo-removebg-preview.png"
             alt="Roots Industries"
-            className="rcpl-sidebar-logo mx-auto h-auto w-[46%] max-w-none object-contain"
+            className="rcpl-sidebar-logo mx-auto h-auto w-[46%] max-w-none rounded-lg bg-white p-1.5 object-contain shadow-sm"
           />
         </div>
 
@@ -703,13 +723,104 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
   )
 }
 
-function Shell() {
-  const { connected } = useLive()
+export function GlobalHeaderClock() {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <span
+      data-testid="global-header-clock"
+      title="System Date & Time (Asia/Kolkata)"
+      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/10 bg-[#242424] px-2.5 font-mono text-xs font-medium text-neutral-300 tabular-nums"
+    >
+      <Clock3 size={12} className="text-[#FC5C02]" aria-hidden="true" />
+      <span>{formatDateTime(now)}</span>
+    </span>
+  )
+}
+
+export function UnifiedGlobalHeader({ fallbackMeta, systemOnline, fullWidth = false, onOpenMobileMenu }) {
+  const headerStore = useHeaderMeta()
+  const pageHeaderMeta = useSyncExternalStore(
+    headerStore.subscribe,
+    headerStore.getSnapshot,
+    () => null,
+  )
+  const PageIcon = pageHeaderMeta?.icon || fallbackMeta.icon || LayoutDashboard
+  const activeMeta = {
+    title: pageHeaderMeta?.title || fallbackMeta.title,
+    subtitle: pageHeaderMeta?.subtitle !== undefined ? pageHeaderMeta.subtitle : fallbackMeta.subtitle,
+    actions: pageHeaderMeta?.actions || null,
+  }
+
+  return (
+    <div className={`mx-auto w-full pt-3 md:pt-4 print:hidden ${fullWidth ? 'max-w-none px-3' : 'max-w-[1700px] px-4 md:px-7'}`}>
+      <div className="rcpl-topbar-frame">
+        <header
+          data-testid="unified-global-header"
+          className="rcpl-topbar rounded-[11.5px] bg-[#171717] px-4 py-3 text-white md:px-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <button
+                type="button"
+                className="mobile-menu-button !h-8 !w-8 !border-white/20 !bg-[#242424] !text-white hover:!bg-[#303030] md:hidden"
+                onClick={onOpenMobileMenu}
+                aria-label="Open navigation menu"
+              >
+                <Menu size={16} aria-hidden="true" />
+              </button>
+              <span
+                data-testid="global-header-icon"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#FC5C02]/30 bg-[#222222] text-[#FC5C02]"
+                aria-hidden="true"
+              >
+                <PageIcon size={18} strokeWidth={2} />
+              </span>
+              <div className="min-w-0">
+                <h1 className="truncate text-base font-bold tracking-tight text-white md:text-lg">
+                  {activeMeta.title}
+                </h1>
+                {activeMeta.subtitle && (
+                  <p data-testid="global-header-description" className="mt-0.5 truncate text-xs text-neutral-400">
+                    {activeMeta.subtitle}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <span
+                data-testid="global-system-status"
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold ${
+                  systemOnline
+                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                    : 'border-rose-500/35 bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                <span className={`h-2 w-2 shrink-0 rounded-full ${systemOnline ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                {systemOnline ? 'System Online' : 'Service Unavailable'}
+              </span>
+              <GlobalHeaderClock />
+              {activeMeta.actions}
+            </div>
+          </div>
+        </header>
+      </div>
+    </div>
+  )
+}
+
+export function Shell() {
+  useLive()
   const { user, loading, authError, retrySession } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
   const location = useLocation()
   const [health] = usePoll(signal => api('/api/health', { signal }), 15000, [], 'topbar:health')
-  const [unread] = usePoll(signal => api('/api/notifications/unread-count', { signal }), 15000, [], 'topbar:unread')
+  usePoll(signal => api('/api/notifications/unread-count', { signal }), 15000, [], 'topbar:unread')
+  const headerStore = useMemo(() => createHeaderMetaStore(), [])
+  const systemOnline = health?.status === 'ok'
 
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
     try {
@@ -755,12 +866,13 @@ function Shell() {
   }
 
   if (!user) return <LoginPage />
-  const currentTitle = pageTitles[location.pathname] || 'RCPL Monitor'
+  const fallbackMeta = routePageMeta[location.pathname] || { eyebrow: 'RCPL MONITOR', title: 'RCPL Monitor', subtitle: '' }
 
   return (
+    <HeaderMetaContext.Provider value={headerStore}>
     <div className={`rcpl-app min-h-screen rcpl-shell ${sidebarExpanded ? 'sidebar-expanded' : ''}`}>
       <aside
-        className={`rcpl-sidebar rcpl-sidebar-desktop hidden min-h-screen w-[76px] shrink-0 text-slate-200 print:hidden md:sticky md:top-0 md:flex md:h-screen ${sidebarExpanded ? 'is-expanded' : ''}`}
+        className={`rcpl-sidebar rcpl-sidebar-desktop hidden min-h-screen w-[76px] shrink-0 text-slate-200 print:hidden md:sticky md:top-0 md:z-40 md:flex md:h-screen ${sidebarExpanded ? 'is-expanded' : ''}`}
         aria-label="Desktop navigation"
       >
         <Sidebar
@@ -781,51 +893,14 @@ function Shell() {
       )}
 
       <div className="min-w-0 flex-1">
-        <header className="rcpl-topbar sticky top-0 z-30 flex h-[58px] items-center justify-between border-b border-[#E5E7EB] bg-white px-4 md:px-7 print:hidden">
-          <div className="flex min-w-0 items-center gap-3">
-            <button
-              type="button"
-              className="mobile-menu-button md:hidden"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open navigation menu"
-              aria-expanded={mobileOpen}
-            >
-              <Menu size={18} aria-hidden="true" />
-            </button>
-            <img
-              src="/roots-company-logo-removebg-preview.png"
-              alt="RCPL"
-              className="hidden h-7 w-auto object-contain sm:block"
-            />
-            <div className="min-w-0">
-              <div className="truncate text-[10px] font-bold tracking-[0.14em] text-[#667085]">RCPL IMPREGNATION MONITOR</div>
-              <div className="truncate text-sm font-bold text-[#202124] md:text-base">{currentTitle}</div>
-            </div>
-          </div>
-          <div className="ml-3 flex shrink-0 items-center gap-2.5 text-xs text-[#667085]">
-            <span className="hidden items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#F5F6F8] px-2.5 py-1 font-medium text-[#202124] lg:inline-flex">
-              <span className={`connection-dot ${connected ? 'connection-online' : 'connection-offline'}`} />
-              {connected ? 'Live WS' : 'Reconnecting'}
-            </span>
-            <span className="hidden items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#F5F6F8] px-2.5 py-1 font-medium text-[#202124] xl:inline-flex">
-              <span className={`connection-dot ${health?.status === 'ok' ? 'connection-online' : 'connection-offline'}`} />
-              Backend {health?.status === 'ok' ? 'OK' : 'Checking'}
-            </span>
-            <span className="hidden items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#F5F6F8] px-2.5 py-1 font-medium text-[#202124] xl:inline-flex">
-              AI {health?.model_loaded ? 'Ready' : 'Standby'}
-            </span>
-            <NavLink to="/notifications" className="relative inline-flex items-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 font-semibold text-[#202124] hover:bg-[#F5F6F8]">
-              <BellRing size={14} className="text-[#F47700]" />
-              <span>{unread?.unread_count ?? 0}</span>
-            </NavLink>
-            <NavLink to="/profile" className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#202124] px-2.5 py-1 font-semibold text-white hover:bg-[#181818]">
-              <UserCircle size={14} />
-              <span className="hidden sm:inline">{user?.username || 'User'}</span>
-            </NavLink>
-          </div>
-        </header>
+        <UnifiedGlobalHeader
+          fallbackMeta={fallbackMeta}
+          systemOnline={systemOnline}
+          fullWidth={location.pathname === '/process'}
+          onOpenMobileMenu={() => setMobileOpen(true)}
+        />
 
-        <main className={`rcpl-main mx-auto min-h-[calc(100vh-56px)] w-full max-w-[1700px] p-4 md:p-7 print:p-0 ${location.pathname === '/process' ? 'rcpl-main-process' : ''}`}>
+        <main className={`rcpl-main mx-auto min-h-[calc(100vh-84px)] w-full max-w-[1700px] px-4 pb-4 pt-3 md:px-7 md:pb-7 md:pt-4 print:p-0 ${location.pathname === '/process' ? 'rcpl-main-process' : ''}`}>
           <LiveMonitoringStateProvider>
             <Routes>
               <Route path="/" element={<Dashboard />} />
@@ -862,6 +937,7 @@ function Shell() {
         </main>
       </div>
     </div>
+    </HeaderMetaContext.Provider>
   )
 }
 

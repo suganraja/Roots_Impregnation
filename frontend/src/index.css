@@ -75,8 +75,7 @@ body { background: #ffffff; }
 .rcpl-sidebar .sidebar-link-active .sidebar-icon svg { color: #fff !important; }
 .rcpl-sidebar .sidebar-icon svg { color: #cbd5e1; }
 
-.rcpl-topbar { border-bottom-color: #e9e5e1; }
-.rcpl-topbar .connection-online { background: #16a34a; }
+.rcpl-topbar { border-bottom-color: rgba(255, 255, 255, 0.1); }
 .rcpl-main { background: #ffffff; }
 
 .btn-primary {
@@ -288,11 +287,56 @@ body {
   box-shadow: 0 7px 18px rgba(249,115,22,.2);
 }
 
+@property --rcpl-header-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes rcpl-header-orbit {
+  to {
+    --rcpl-header-angle: 360deg;
+  }
+}
+
+.rcpl-topbar-frame {
+  border-radius: 13px;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--rcpl-header-angle),
+    rgba(255, 255, 255, 0.08) 0deg,
+    rgba(255, 255, 255, 0.08) 250deg,
+    rgba(252, 92, 2, 0.35) 285deg,
+    #FC5C02 315deg,
+    #ff8a3d 330deg,
+    rgba(252, 92, 2, 0.35) 348deg,
+    rgba(255, 255, 255, 0.08) 360deg
+  );
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22), 0 0 14px rgba(252, 92, 2, 0.14);
+  animation: rcpl-header-orbit 6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rcpl-topbar-frame {
+    animation: none !important;
+    background: linear-gradient(135deg, rgba(252, 92, 2, 0.55), rgba(255, 255, 255, 0.12)) !important;
+  }
+}
+
 .rcpl-topbar {
-  background: rgba(255,255,255,.94);
-  border-bottom: 1px solid #e8edf3;
-  box-shadow: 0 3px 12px rgba(15,23,42,.025);
-  backdrop-filter: blur(12px);
+  background: #171717;
+  border-radius: 11.5px;
+}
+
+.rcpl-topbar .btn-ghost {
+  border-color: rgba(252, 92, 2, 0.45);
+  background: #242424;
+  color: #ffffff;
+}
+.rcpl-topbar .btn-ghost:hover {
+  border-color: #FC5C02;
+  background: #FC5C02;
+  color: #ffffff;
 }
 
 .rcpl-main {

@@ -4,6 +4,8 @@ and production targets."""
 from __future__ import annotations
 
 import calendar
+import logging
+import time as pytime
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from io import BytesIO
@@ -19,16 +21,23 @@ from ..core.time_utils import format_datetime, format_time, utc_now
 from ..database.global_live_models import (
     BasketImageEvidence,
     GlobalBasket,
+    GlobalBasketEvent,
     GlobalLiveBatch,
     GlobalZoneVisit,
+    TankWaterConfig,
+    TankWaterCycle,
 )
 from ..database.models import AuditLog, Batch, Camera
 from ..database.models_ext import AlertLifecycle, CleaningVerification, ProductionTarget, Shift
 from ..database.session import session_scope
 from ..detection import detector
 from ..services.global_live_runtime import global_live_runtime
+from ..services.process_rules import get_duration_limits, limit_state
 from ..services.water_monitoring_service import WATER_MONITORED_ZONES, get_water_status
-from ..zones.store import ZONE_TEMPLATES
+from ..zones.store import CAMERA_ZONE_MAP, ZONE_TEMPLATES
+
+_log = logging.getLogger("roots_impregnation.master_dashboard")
+_ZONE_CAMERA_MAP = {zid: cid for cid, zids in CAMERA_ZONE_MAP.items() for zid in zids}
 
 router = APIRouter(
     prefix="/api/master-dashboard",
@@ -148,7 +157,7 @@ def _ensure_cleaning_rows(db) -> list[CleaningVerification]:
     return rows
 
 
-def _collect_live_alerts(db) -> list[dict]:
+def _collect_live_alerts(db, water_items: list[dict] | None = None) -> list[dict]:
     raw_alerts: list[dict] = []
     for cam in global_live_runtime.snapshot():
         if cam.get("status") in {"DISCONNECTED", "ERROR"}:
@@ -164,7 +173,7 @@ def _collect_live_alerts(db) -> list[dict]:
                 "occurred_at": format_datetime(cam["last_frame_at"]) if cam.get("last_frame_at") else None,
             })
 
-    for item in get_water_status(db):
+    for item in (water_items if water_items is not None else get_water_status(db)):
         zid = item["zone_id"]
         if item["state"] in {"REPLACEMENT_DUE", "OVERDUE"}:
             sev = "CRITICAL" if item["state"] == "OVERDUE" else "WARNING"
@@ -359,14 +368,66 @@ def _build_overview(range_param: str, date_from: date | None, date_to: date | No
         cameras_total = len(camera_health)
         cameras_online = sum(1 for c in camera_health if c["online"])
 
-        # Tank occupancy (Z1..Z7) + inflow/outflow + cleaning status
+        # Tank occupancy (Z1..Z7) from confirmed open GlobalZoneVisit / ACTIVE GlobalBasket
         active_global = db.execute(
             select(GlobalBasket).where(GlobalBasket.status == "ACTIVE")
         ).scalars().all()
+        active_basket_map = {gb.id: gb for gb in active_global}
+        open_visits = db.execute(
+            select(GlobalZoneVisit)
+            .where(GlobalZoneVisit.exit_at.is_(None))
+            .order_by(GlobalZoneVisit.entry_at.asc(), GlobalZoneVisit.id.asc())
+        ).scalars().all()
+        now_naive = utc_now().replace(tzinfo=None)
+        zone_slots: dict[str, list[dict]] = defaultdict(list)
+        seen_slot_baskets: dict[str, set[int]] = defaultdict(set)
+        for v in open_visits:
+            gb = active_basket_map.get(v.global_basket_id)
+            if gb is None:
+                continue
+            zone_slots[v.zone_id].append({
+                "batch_id": gb.batch_id or "PENDING",
+                "basket_id": gb.basket_id,
+                "camera_id": v.camera_id or _ZONE_CAMERA_MAP.get(v.zone_id),
+                "entry_at": format_datetime(v.entry_at) if v.entry_at else None,
+                "entry_at_iso": v.entry_at.isoformat() if v.entry_at else None,
+                "duration_s": round(max(0.0, (now_naive - v.entry_at.replace(tzinfo=None)).total_seconds()), 1) if v.entry_at else 0.0,
+                "visit_no": v.visit_no,
+                "status": "OCCUPIED",
+            })
+            seen_slot_baskets[v.zone_id].add(gb.id)
+
         occ_counts: dict[str, int] = defaultdict(int)
         for gb in active_global:
             if gb.current_zone:
                 occ_counts[gb.current_zone] += 1
+                if gb.id not in seen_slot_baskets[gb.current_zone]:
+                    zone_slots[gb.current_zone].append({
+                        "batch_id": gb.batch_id or "PENDING",
+                        "basket_id": gb.basket_id,
+                        "camera_id": gb.current_camera_id or _ZONE_CAMERA_MAP.get(gb.current_zone),
+                        "entry_at": format_datetime(gb.first_seen_at) if gb.first_seen_at else None,
+                        "entry_at_iso": gb.first_seen_at.isoformat() if gb.first_seen_at else None,
+                        "duration_s": round(max(0.0, (now_naive - gb.first_seen_at.replace(tzinfo=None)).total_seconds()), 1) if gb.first_seen_at else 0.0,
+                        "visit_no": None,
+                        "status": "OCCUPIED",
+                    })
+
+        latest_zone_events: dict[str, dict] = {}
+        ev_candidates = db.execute(
+            select(GlobalBasketEvent, GlobalBasket.basket_id)
+            .join(GlobalBasket, GlobalBasket.id == GlobalBasketEvent.global_basket_id)
+            .where(GlobalBasketEvent.event_type.in_(("ZONE_ENTER", "ZONE_EXIT")))
+            .order_by(GlobalBasketEvent.occurred_at.desc(), GlobalBasketEvent.id.desc())
+            .limit(40)
+        ).all()
+        for ev, b_id in ev_candidates:
+            if ev.zone_id and ev.zone_id not in latest_zone_events:
+                latest_zone_events[ev.zone_id] = {
+                    "event_type": ev.event_type,
+                    "basket_id": b_id,
+                    "occurred_at": format_datetime(ev.occurred_at) if ev.occurred_at else None,
+                }
 
         range_visits = db.execute(
             select(GlobalZoneVisit)
@@ -389,14 +450,19 @@ def _build_overview(range_param: str, date_from: date | None, date_to: date | No
         tank_occupancy = []
         for zid, meta in ZONE_META.items():
             cap = int(meta.get("capacity", 1) or 1)
-            occ = occ_counts.get(zid, 0)
+            slots = zone_slots.get(zid, [])[:cap]
+            occ = max(len(slots), occ_counts.get(zid, 0))
             pct = min(100, round((occ / cap) * 100)) if cap else 0
             tank_occupancy.append({
                 "zone_id": zid,
                 "name": meta["name"],
+                "camera_id": _ZONE_CAMERA_MAP.get(zid),
                 "occupancy": occ,
                 "capacity": cap,
                 "pct": pct,
+                "status": "OCCUPIED" if occ > 0 else "IDLE",
+                "slots": slots,
+                "latest_event": latest_zone_events.get(zid),
                 "inflow": inflow_map.get(zid, 0),
                 "outflow": outflow_map.get(zid, 0),
                 "last_update": format_datetime(last_upd_map[zid]) if zid in last_upd_map else None,
@@ -531,17 +597,24 @@ def _build_overview(range_param: str, date_from: date | None, date_to: date | No
                 "status": latest_active.status,
             }
 
-        # Basket Traceability summary (latest 10 baskets)
+        # Basket Traceability summary (latest 10 baskets, batch-loaded visits)
         recent_baskets = db.execute(
             select(GlobalBasket).order_by(GlobalBasket.last_seen_at.desc()).limit(10)
         ).scalars().all()
-        basket_traceability = []
-        for gb in recent_baskets:
-            visits = db.execute(
+        recent_ids = [gb.id for gb in recent_baskets]
+        visits_by_basket: dict[int, list[GlobalZoneVisit]] = defaultdict(list)
+        if recent_ids:
+            all_recent_visits = db.execute(
                 select(GlobalZoneVisit)
-                .where(GlobalZoneVisit.global_basket_id == gb.id)
+                .where(GlobalZoneVisit.global_basket_id.in_(recent_ids))
                 .order_by(GlobalZoneVisit.entry_at.asc())
             ).scalars().all()
+            for v in all_recent_visits:
+                visits_by_basket[v.global_basket_id].append(v)
+
+        basket_traceability = []
+        for gb in recent_baskets:
+            visits = visits_by_basket.get(gb.id, [])
             prev_z = visits[-2].zone_id if len(visits) >= 2 else None
             last_v = visits[-1] if visits else None
             dur_s = round(sum(float(v.duration_s or 0) for v in visits), 1)
@@ -590,7 +663,161 @@ def _build_overview(range_param: str, date_from: date | None, date_to: date | No
 
         water_items = get_water_status(db)
         cleaning_rows = [_serialize_cleaning(r) for r in cleaning_objs]
-        alerts = _collect_live_alerts(db)
+        alerts = _collect_live_alerts(db, water_items=water_items)
+
+        # ---- 4th KPI Card: Active Overdue Baskets (never count completed baskets) ----
+        duration_limits = get_duration_limits(db)
+        overdue_items: list[dict] = []
+        limit_reached_count = 0
+        in_progress_count = 0
+        for v in open_visits:
+            gb = active_basket_map.get(v.global_basket_id)
+            if gb is None or gb.status != "ACTIVE" or v.entry_at is None:
+                continue
+            elapsed_s = round(max(0.0, (now_naive - v.entry_at.replace(tzinfo=None)).total_seconds()), 1)
+            allowed_s = duration_limits.get(v.zone_id)
+            state_label = limit_state(elapsed_s, allowed_s)
+            if state_label == "Overdue" and allowed_s is not None:
+                overdue_s = round(max(0.0, elapsed_s - float(allowed_s)), 1)
+                overdue_items.append({
+                    "batch_id": gb.batch_id or "PENDING",
+                    "basket_id": gb.basket_id,
+                    "current_zone": v.zone_id,
+                    "zone_name": ZONE_META.get(v.zone_id, {}).get("name", v.zone_id),
+                    "entry_at": format_datetime(v.entry_at),
+                    "allowed_s": float(allowed_s),
+                    "actual_s": elapsed_s,
+                    "overdue_s": overdue_s,
+                    "status": "OVERDUE",
+                })
+            elif state_label == "Limit Reached":
+                limit_reached_count += 1
+            else:
+                in_progress_count += 1
+
+        overdue_items.sort(key=lambda item: item["overdue_s"], reverse=True)
+        affected_batches = {item["batch_id"] for item in overdue_items if item["batch_id"] and item["batch_id"] != "PENDING"}
+        overdue_summary = {
+            "overdue_basket_count": len(overdue_items),
+            "affected_batch_count": len(affected_batches) if affected_batches else (1 if overdue_items else 0),
+            "limit_reached_count": limit_reached_count,
+            "in_progress_count": in_progress_count,
+            "most_delayed": overdue_items[0] if overdue_items else None,
+            "items": overdue_items,
+        }
+
+        # ---- 5th KPI Card: Water Change Due (Z1, Z4, Z5, Z6, Z7 ONLY; Z2/Z3 excluded) ----
+        water_cfg_map = {
+            row.zone_id: row
+            for row in db.execute(
+                select(TankWaterConfig).where(TankWaterConfig.zone_id.in_(WATER_MONITORED_ZONES))
+            ).scalars().all()
+        }
+        cleaning_obj_map = {c.zone_id: c for c in cleaning_objs}
+        today_d = date.today()
+        water_change_items: list[dict] = []
+        earliest_due_item: dict | None = None
+        earliest_due_dt: datetime | None = None
+        tanks_due_count = 0
+        upcoming_count = 0
+        overdue_water_count = 0
+        configured_water_count = 0
+
+        for zid in WATER_MONITORED_ZONES:
+            meta = ZONE_META.get(zid, {})
+            cfg = water_cfg_map.get(zid)
+            interval_s = cfg.replacement_duration_s if cfg and cfg.replacement_duration_s and cfg.replacement_duration_s > 0 else None
+
+            latest_confirmed_cycle = db.execute(
+                select(TankWaterCycle)
+                .where(TankWaterCycle.zone_id == zid, TankWaterCycle.refill_completed_at.is_not(None))
+                .order_by(TankWaterCycle.refill_completed_at.desc(), TankWaterCycle.id.desc())
+                .limit(1)
+            ).scalars().first()
+            clean_obj = cleaning_obj_map.get(zid)
+            clean_confirmed_at = (
+                clean_obj.supervisor_approved_at or clean_obj.operator_verified_at
+                if clean_obj and clean_obj.refill_done
+                else None
+            )
+            last_change_dt = None
+            if latest_confirmed_cycle and latest_confirmed_cycle.refill_completed_at:
+                last_change_dt = latest_confirmed_cycle.refill_completed_at
+            if clean_confirmed_at and (last_change_dt is None or clean_confirmed_at > last_change_dt):
+                last_change_dt = clean_confirmed_at
+
+            if interval_s is None:
+                water_change_items.append({
+                    "zone_id": zid,
+                    "tank_name": meta.get("name", zid),
+                    "last_change_date": format_datetime(last_change_dt) if last_change_dt else None,
+                    "interval_s": None,
+                    "interval_label": "Not Configured",
+                    "next_due_date": None,
+                    "days_remaining": None,
+                    "overdue_days": None,
+                    "status": "NOT_CONFIGURED",
+                })
+                continue
+
+            configured_water_count += 1
+            interval_days = round(interval_s / 86400.0, 1)
+            interval_hours = round(interval_s / 3600.0, 1)
+            interval_label = f"{int(interval_days)}d" if interval_days >= 1 and interval_days == int(interval_days) else (
+                f"{interval_days}d" if interval_days >= 1 else f"{interval_hours}h"
+            )
+
+            next_due_dt = (last_change_dt + timedelta(seconds=interval_s)) if last_change_dt else None
+            if next_due_dt is None:
+                water_change_items.append({
+                    "zone_id": zid,
+                    "tank_name": meta.get("name", zid),
+                    "last_change_date": None,
+                    "interval_s": float(interval_s),
+                    "interval_label": interval_label,
+                    "next_due_date": None,
+                    "days_remaining": None,
+                    "overdue_days": None,
+                    "status": "NOT_CONFIGURED",
+                })
+                continue
+
+            days_delta = (next_due_dt.date() - today_d).days
+            if days_delta < 0:
+                wc_status = "OVERDUE"
+                overdue_water_count += 1
+                tanks_due_count += 1
+            elif days_delta == 0:
+                wc_status = "DUE"
+                tanks_due_count += 1
+            else:
+                wc_status = "UPCOMING"
+                upcoming_count += 1
+
+            item_payload = {
+                "zone_id": zid,
+                "tank_name": meta.get("name", zid),
+                "last_change_date": format_datetime(last_change_dt),
+                "interval_s": float(interval_s),
+                "interval_label": interval_label,
+                "next_due_date": next_due_dt.strftime("%d-%m-%Y"),
+                "days_remaining": days_delta if days_delta > 0 else 0,
+                "overdue_days": abs(days_delta) if days_delta < 0 else 0,
+                "status": wc_status,
+            }
+            water_change_items.append(item_payload)
+            if earliest_due_dt is None or next_due_dt < earliest_due_dt:
+                earliest_due_dt = next_due_dt
+                earliest_due_item = item_payload
+
+        water_change_summary = {
+            "tanks_due_count": tanks_due_count,
+            "upcoming_count": upcoming_count,
+            "overdue_count": overdue_water_count,
+            "configured_count": configured_water_count,
+            "earliest_due": earliest_due_item,
+            "items": water_change_items,
+        }
         active_critical_alerts = sum(
             1 for a in alerts if a["status"] in {"ACTIVE", "ESCALATED"} and a["severity"] == "CRITICAL"
         )
@@ -659,9 +886,13 @@ def _build_overview(range_param: str, date_from: date | None, date_to: date | No
                 "active_alerts": active_alerts_count,
                 "active_critical_alerts": active_critical_alerts,
                 "evidence_captures": int(evidence_total),
+                "overdue_baskets_count": overdue_summary["overdue_basket_count"],
+                "water_change_due_count": water_change_summary["tanks_due_count"],
                 "target_baskets": target_baskets,
                 "target_cycle_time_s": target_cycle_s,
             },
+            "overdue_summary": overdue_summary,
+            "water_change_summary": water_change_summary,
             "production_overview": production_series,
             "shift_production": list(shift_counts.values()),
             "last_7_days": last7_report,
@@ -687,7 +918,18 @@ def master_dashboard_overview(
     date_from: date | None = None,
     date_to: date | None = None,
 ):
-    return _build_overview(range_param, date_from, date_to)
+    t0 = pytime.monotonic()
+    try:
+        payload = _build_overview(range_param, date_from, date_to)
+    except HTTPException:
+        raise
+    except Exception:
+        _log.exception("Failed to build /api/master-dashboard/overview")
+        raise HTTPException(status_code=500, detail="Unable to load Master Dashboard overview")
+    elapsed_ms = round((pytime.monotonic() - t0) * 1000, 1)
+    if elapsed_ms > 500:
+        _log.warning("Slow /api/master-dashboard/overview response: %.1f ms (range=%s)", elapsed_ms, range_param)
+    return payload
 
 
 @router.get("/export.xlsx")
@@ -979,3 +1221,237 @@ def update_production_target(
             "target_cycle_time_s": row.target_cycle_time_s,
             "updated_by": row.updated_by,
         }
+
+
+def compute_visit_duration_status(
+    entry_at: datetime,
+    exit_at: datetime | None,
+    limit_s: float | None,
+    now_naive: datetime | None = None,
+) -> dict:
+    """Exact duration & status calculation for a confirmed GlobalZoneVisit."""
+    ref_now = now_naive or utc_now().replace(tzinfo=None)
+    entry_naive = entry_at.replace(tzinfo=None)
+    exit_naive = exit_at.replace(tzinfo=None) if exit_at is not None else None
+    is_active = exit_naive is None
+    end_dt = ref_now if is_active else exit_naive
+    actual_s = round(max(0.0, (end_dt - entry_naive).total_seconds()), 3)
+
+    if limit_s is None or limit_s <= 0:
+        return {
+            "actual_s": actual_s,
+            "limit_s": None,
+            "diff_s": None,
+            "diff_kind": "NOT_CONFIGURED",
+            "status": "NOT_CONFIGURED",
+            "is_active": is_active,
+        }
+
+    limit_val = float(limit_s)
+    exact_tolerance = 0.5
+    if is_active:
+        if abs(actual_s - limit_val) < exact_tolerance:
+            status = "LIMIT_REACHED"
+            diff_s = 0.0
+            diff_kind = "REMAINING"
+        elif actual_s < limit_val:
+            status = "IN_PROGRESS"
+            diff_s = round(limit_val - actual_s, 3)
+            diff_kind = "REMAINING"
+        else:
+            status = "OVERDUE"
+            diff_s = round(actual_s - limit_val, 3)
+            diff_kind = "OVERDUE"
+    else:
+        if abs(actual_s - limit_val) < exact_tolerance:
+            status = "COMPLETED_ON_TIME"
+            diff_s = 0.0
+            diff_kind = "ON_TIME"
+        elif actual_s < limit_val:
+            status = "EARLY_EXIT"
+            diff_s = round(limit_val - actual_s, 3)
+            diff_kind = "EARLY"
+        else:
+            status = "COMPLETED_LATE"
+            diff_s = round(actual_s - limit_val, 3)
+            diff_kind = "LATE"
+
+    return {
+        "actual_s": actual_s,
+        "limit_s": limit_val,
+        "diff_s": diff_s,
+        "diff_kind": diff_kind,
+        "status": status,
+        "is_active": is_active,
+    }
+
+
+@router.get("/tank-duration-monitoring")
+def tank_duration_monitoring(
+    q: str | None = None,
+    zone: str | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort_by: str = "entry_time",
+    sort_dir: str = "desc",
+    page: int = 1,
+    page_size: int = 10,
+):
+    """Confirmed tank-wise basket visit durations, configured limits, and statuses."""
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=422, detail="date_from must be on or before date_to")
+    page = max(1, page)
+    page_size = min(max(1, page_size), 200)
+    t0 = pytime.monotonic()
+
+    with session_scope() as db:
+        limits = get_duration_limits(db)
+        stmt = (
+            select(GlobalZoneVisit, GlobalBasket)
+            .join(GlobalBasket, GlobalBasket.id == GlobalZoneVisit.global_basket_id)
+            .where(GlobalZoneVisit.entry_at.is_not(None))
+        )
+        if date_from:
+            stmt = stmt.where(GlobalZoneVisit.entry_at >= datetime.combine(date_from, datetime.min.time()))
+        if date_to:
+            stmt = stmt.where(GlobalZoneVisit.entry_at < datetime.combine(date_to + timedelta(days=1), datetime.min.time()))
+        if q and q.strip():
+            term = f"%{q.strip()}%"
+            stmt = stmt.where(
+                (GlobalBasket.basket_id.ilike(term)) | (GlobalBasket.batch_id.ilike(term))
+            )
+
+        visit_rows = db.execute(stmt).all()
+        now_naive = utc_now().replace(tzinfo=None)
+
+        summary = {
+            "total_visits": 0,
+            "completed_on_time": 0,
+            "early_exits": 0,
+            "completed_late": 0,
+            "currently_overdue": 0,
+            "currently_in_progress": 0,
+        }
+        tank_stats: dict[str, dict] = {
+            t["zone_id"]: {
+                "zone_id": t["zone_id"],
+                "tank_name": t["name"],
+                "is_alternative": t["zone_id"] in {"Z6", "Z7"},
+                "configured_limit_s": limits.get(t["zone_id"]),
+                "total_visits": 0,
+                "active_count": 0,
+                "overdue_count": 0,
+                "completed_on_time": 0,
+                "early_exits": 0,
+                "completed_late": 0,
+                "_actual_sum": 0.0,
+            }
+            for t in ZONE_TEMPLATES
+        }
+
+        all_records: list[dict] = []
+        for v, gb in visit_rows:
+            calc = compute_visit_duration_status(v.entry_at, v.exit_at, limits.get(v.zone_id), now_naive=now_naive)
+            st = calc["status"]
+            summary["total_visits"] += 1
+            if st == "COMPLETED_ON_TIME":
+                summary["completed_on_time"] += 1
+            elif st == "EARLY_EXIT":
+                summary["early_exits"] += 1
+            elif st == "COMPLETED_LATE":
+                summary["completed_late"] += 1
+            elif st == "OVERDUE":
+                summary["currently_overdue"] += 1
+            elif st in {"IN_PROGRESS", "LIMIT_REACHED"}:
+                summary["currently_in_progress"] += 1
+
+            ts = tank_stats.get(v.zone_id)
+            if ts is not None:
+                ts["total_visits"] += 1
+                ts["_actual_sum"] += calc["actual_s"]
+                if calc["is_active"]:
+                    ts["active_count"] += 1
+                if st == "OVERDUE":
+                    ts["overdue_count"] += 1
+                elif st == "COMPLETED_ON_TIME":
+                    ts["completed_on_time"] += 1
+                elif st == "EARLY_EXIT":
+                    ts["early_exits"] += 1
+                elif st == "COMPLETED_LATE":
+                    ts["completed_late"] += 1
+
+            all_records.append({
+                "id": v.id,
+                "visit_no": v.visit_no,
+                "batch_id": gb.batch_id or "—",
+                "basket_id": gb.basket_id,
+                "zone_id": v.zone_id,
+                "tank_name": ZONE_META.get(v.zone_id, {}).get("name", v.zone_id),
+                "camera_id": v.camera_id,
+                "entry_at": format_datetime(v.entry_at),
+                "entry_at_iso": v.entry_at.isoformat(),
+                "exit_at": format_datetime(v.exit_at) if v.exit_at else None,
+                "exit_at_iso": v.exit_at.isoformat() if v.exit_at else None,
+                "actual_s": calc["actual_s"],
+                "limit_s": calc["limit_s"],
+                "diff_s": calc["diff_s"],
+                "diff_kind": calc["diff_kind"],
+                "status": st,
+                "is_active": calc["is_active"],
+            })
+
+        zone_filter = zone.strip().upper() if zone else None
+        status_filter = status.strip().upper() if status else None
+        filtered = [
+            r for r in all_records
+            if (not zone_filter or r["zone_id"].upper() == zone_filter)
+            and (not status_filter or r["status"].upper() == status_filter)
+        ]
+
+        reverse = sort_dir.lower() != "asc"
+        if sort_by == "exit_time":
+            filtered.sort(key=lambda r: (r["exit_at_iso"] is not None, r["exit_at_iso"] or ""), reverse=reverse)
+        elif sort_by == "actual_duration":
+            filtered.sort(key=lambda r: r["actual_s"], reverse=reverse)
+        elif sort_by == "time_difference":
+            filtered.sort(key=lambda r: (r["diff_s"] is not None, r["diff_s"] if r["diff_s"] is not None else -1.0), reverse=reverse)
+        else:
+            filtered.sort(key=lambda r: r["entry_at_iso"], reverse=reverse)
+
+        total = len(filtered)
+        start = (page - 1) * page_size
+        paged = filtered[start:start + page_size]
+
+        tank_summary = []
+        for t in ZONE_TEMPLATES:
+            ts = tank_stats[t["zone_id"]]
+            cnt = ts["total_visits"]
+            avg_s = round(ts["_actual_sum"] / cnt, 1) if cnt > 0 else None
+            tank_summary.append({
+                "zone_id": ts["zone_id"],
+                "tank_name": ts["tank_name"],
+                "is_alternative": ts["is_alternative"],
+                "configured_limit_s": ts["configured_limit_s"],
+                "total_visits": cnt,
+                "active_count": ts["active_count"],
+                "overdue_count": ts["overdue_count"],
+                "completed_on_time": ts["completed_on_time"],
+                "early_exits": ts["early_exits"],
+                "completed_late": ts["completed_late"],
+                "avg_actual_s": avg_s,
+            })
+
+    elapsed_ms = round((pytime.monotonic() - t0) * 1000, 1)
+    if elapsed_ms > 500:
+        _log.warning("Slow /api/master-dashboard/tank-duration-monitoring: %.1f ms", elapsed_ms)
+
+    return {
+        "summary": summary,
+        "tank_summary": tank_summary,
+        "items": paged,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": max(1, (total + page_size - 1) // page_size),
+    }

@@ -2,6 +2,7 @@ import logging
 from contextlib import contextmanager
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 from ..core.config import get_settings
 from .models import Base
 from . import models_ext  # noqa: F401  (registers the additive module tables on Base)
@@ -34,6 +35,10 @@ def init_db(url: str | None = None):
                 os.makedirs(os.path.dirname(abs_db), exist_ok=True)
             _log.info("Using SQLite database: %s", abs_db)   # path mattum, credentials illa
     kw = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {}
+    if url.startswith("sqlite"):
+        from sqlalchemy.engine import make_url
+        if make_url(url).database not in (None, ":memory:"):
+            kw["poolclass"] = NullPool
     _engine = create_engine(url, future=True, **kw)
     if url.startswith("sqlite"):
         @event.listens_for(_engine, "connect")

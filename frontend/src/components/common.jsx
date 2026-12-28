@@ -1,21 +1,40 @@
 /* Shared building blocks for the enterprise pages: header, empty/loading states, confirm dialog, pager, toast. */
 import { useEffect, useState } from 'react'
 import { Banner } from './ui.jsx'
+import { useHeaderMeta } from './headerContext.jsx'
 
 /* ---- Page header (eyebrow + title + subtitle + right-side actions) ---- */
 export function PageHeader({ eyebrow, title, subtitle, children }) {
+  const headerMeta = useHeaderMeta()
+
+  useEffect(() => {
+    if (!headerMeta.active) return undefined
+    headerMeta.setMeta({
+      eyebrow: eyebrow || '',
+      title: title || '',
+      subtitle: subtitle || '',
+      actions: children || null,
+    })
+  }, [headerMeta, eyebrow, title, subtitle, children])
+
+  useEffect(() => {
+    if (!headerMeta.active) return undefined
+    return () => headerMeta.setMeta(null)
+  }, [headerMeta])
+
+  if (headerMeta.active) return null
+
   return (
-    <header className="relative overflow-hidden rounded-xl bg-gradient-to-r from-slate-950 via-slate-900 to-teal-950 px-4 py-3 text-white shadow-md sm:px-5 sm:py-4">
-      <div className="pointer-events-none absolute -right-8 -top-16 h-40 w-40 rounded-full border-[18px] border-white/5" />
+    <header className="relative overflow-hidden rounded-xl bg-[#171717] px-4 py-3 text-white shadow-md sm:px-5 sm:py-3.5">
       <div className="relative flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           {eyebrow && (
-            <div className="mb-1 flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-teal-300">
+            <div className="mb-1 flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-[#FC5C02]">
               {eyebrow}
             </div>
           )}
-          <h1 className="text-[25px] font-bold leading-tight tracking-tight text-white">{title}</h1>
-          {subtitle && <p className="mt-1 max-w-3xl text-sm leading-relaxed text-slate-200">{subtitle}</p>}
+          <h1 className="text-[22px] font-bold leading-tight tracking-tight text-white">{title}</h1>
+          {subtitle && <p className="mt-1 max-w-3xl text-sm leading-relaxed text-neutral-300">{subtitle}</p>}
         </div>
         {children && <div className="relative flex flex-wrap items-center gap-2 print:hidden">{children}</div>}
       </div>

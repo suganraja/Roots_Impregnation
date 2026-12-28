@@ -5,19 +5,23 @@ import { describe, expect, it, vi } from 'vitest'
 
 let mockUser = { username: 'superadmin', role: 'SUPER_ADMIN' }
 
-vi.mock('./api.jsx', () => ({
-  api: vi.fn(async () => ({})),
-  AuthProvider: ({ children }) => children,
-  LiveProvider: ({ children }) => children,
-  useAuth: () => ({ user: mockUser, loading: false, logout: vi.fn(), login: vi.fn(), retrySession: vi.fn() }),
-  useLive: () => ({ connected: true }),
-  usePoll: (_fn, _ms, _deps, key) => {
-    if (key === 'notifications:unread-count') return [{ unread_count: 3 }, null, vi.fn()]
-    return [null, null, vi.fn()]
-  },
-}))
+vi.mock('./api.jsx', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    api: vi.fn(async () => ({})),
+    AuthProvider: ({ children }) => children,
+    LiveProvider: ({ children }) => children,
+    useAuth: () => ({ user: mockUser, loading: false, logout: vi.fn(), login: vi.fn(), retrySession: vi.fn() }),
+    useLive: () => ({ connected: true, sessions: {}, subscribe: () => () => {} }),
+    usePoll: (_fn, _ms, _deps, key) => {
+      if (key === 'notifications:unread-count') return [{ unread_count: 3 }, null, vi.fn()]
+      return [null, null, vi.fn()]
+    },
+  }
+})
 
-import { Sidebar, navigation, administrationItems } from './App.jsx'
+import { Sidebar, Shell, navigation, administrationItems } from './App.jsx'
 import UserAdminLogs from './pages/UserAdminLogs.jsx'
 import Help from './pages/Help.jsx'
 
@@ -147,5 +151,67 @@ describe('Restructured Sidebar', () => {
     const helpHtml = renderToStaticMarkup(createElement(Help))
     expect(helpHtml).toContain('Help &amp; Support Tickets')
     expect(helpHtml).toContain('User Manual')
+  })
+
+  it('renders the unified 3-row #111111 header with logo, clock, live status, and dynamic title across all 28 application routes', () => {
+    mockUser = { username: 'superadmin', role: 'SUPER_ADMIN' }
+    const routeExpectations = [
+      ['/', 'RCPL GLOBAL LIVE'],
+      ['/digital-dashboard', 'Digital Log Sheet'],
+      ['/live', 'AI Process Dashboard'],
+      ['/camera', 'Camera Management'],
+      ['/machines', 'Machine Connection'],
+      ['/manual', 'User Manual'],
+      ['/video', 'Video Analysis'],
+      ['/zones', 'Zone &amp; Tank Setup'],
+      ['/batches', 'Batch Management'],
+      ['/basket-evidence', 'Basket Image Capture'],
+      ['/process', 'Process Monitoring'],
+      ['/alerts', 'Alerts &amp; Anomalies'],
+      ['/reports', 'Reports &amp; Analytics'],
+      ['/shifts', 'Shift Management'],
+      ['/users', 'User Management'],
+      ['/logs', 'User &amp; Admin Logs'],
+      ['/user-log', 'User Log'],
+      ['/admins', 'Admin Management'],
+      ['/admin-log', 'Admin Log'],
+      ['/recovery-requests', 'Password Recovery Requests'],
+      ['/global-identity-reviews', 'Global Identity Reviews'],
+      ['/settings', 'System Settings'],
+      ['/audit', 'Audit Logs'],
+      ['/backup', 'Data Backup &amp; Recovery'],
+      ['/notifications', 'Notification Center'],
+      ['/connection', 'Live Connection'],
+      ['/help', 'Help &amp; Support'],
+      ['/profile', 'Profile'],
+    ]
+    const clockRegex = /data-testid="global-header-clock"[^>]*>.*?<span>(\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2})<\/span>/
+    for (const [route, expectedTitle] of routeExpectations) {
+      const html = renderToStaticMarkup(
+        createElement(MemoryRouter, { initialEntries: [route] }, createElement(Shell)),
+      )
+      expect(html.match(/data-testid="unified-global-header"/g)?.length).toBe(1)
+      expect(html).toContain('bg-[#171717]')
+      expect(html).toContain('rcpl-topbar-frame')
+      expect(html).toContain('rcpl-sidebar-logo mx-auto h-auto w-[46%] max-w-none rounded-lg bg-white p-1.5 object-contain shadow-sm')
+      const headerHtml = html.match(/<header[^>]*data-testid="unified-global-header"[\s\S]*?<\/header>/)?.[0] || ''
+      expect(headerHtml).not.toContain('RCPL IMPREGNATION MONITOR')
+      expect(headerHtml).not.toContain('Roots Industries India Limited')
+      expect(headerHtml).not.toContain('/roots-company-logo-removebg-preview.png')
+      expect(headerHtml).not.toContain('Live WS')
+      expect(headerHtml).not.toContain('Backend OK')
+      expect(headerHtml).not.toContain('Backend Error')
+      expect(headerHtml).not.toContain('AI Ready')
+      expect(headerHtml).not.toContain('AI Standby')
+      expect(headerHtml).not.toContain('superadmin')
+      expect(headerHtml).not.toContain('/notifications')
+      expect(headerHtml).not.toContain('/profile')
+      expect(headerHtml).toContain('data-testid="global-header-icon"')
+      expect(headerHtml).toContain('data-testid="global-system-status"')
+      expect(headerHtml).toContain('data-testid="global-header-description"')
+      expect(html.match(/data-testid="global-header-clock"/g)?.length).toBe(1)
+      expect(html).toMatch(clockRegex)
+      expect(headerHtml).toContain(`<h1 class="truncate text-base font-bold tracking-tight text-white md:text-lg">${expectedTitle}</h1>`)
+    }
   })
 })

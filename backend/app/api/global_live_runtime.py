@@ -1,7 +1,9 @@
 """Authenticated Global LIVE monitoring, identity, process, and report APIs."""
 import csv
 import json
+import logging
 import os
+import time as pytime
 from datetime import date, datetime, time, timedelta
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -221,6 +223,31 @@ def _process_status(basket: GlobalBasket) -> str:
     return "ACTIVE"
 
 
+_log = logging.getLogger("roots_impregnation.global_live_runtime")
+
+
+def _latest_visits_by_basket(db, basket_ids: list[int]) -> dict[int, GlobalZoneVisit]:
+    if not basket_ids:
+        return {}
+    latest: dict[int, GlobalZoneVisit] = {}
+    chunk_size = 800
+    for idx in range(0, len(basket_ids), chunk_size):
+        chunk = basket_ids[idx:idx + chunk_size]
+        visits = db.scalars(
+            select(GlobalZoneVisit)
+            .where(GlobalZoneVisit.global_basket_id.in_(chunk))
+            .order_by(
+                GlobalZoneVisit.global_basket_id.asc(),
+                GlobalZoneVisit.entry_at.desc(),
+                GlobalZoneVisit.visit_no.desc(),
+            )
+        )
+        for v in visits:
+            if v.global_basket_id not in latest:
+                latest[v.global_basket_id] = v
+    return latest
+
+
 def _latest_visit(db, basket_id: int) -> GlobalZoneVisit | None:
     return db.scalar(
         select(GlobalZoneVisit)
@@ -273,10 +300,11 @@ def _main_live_records(
     ]
     now = utc_now()
     limits = get_duration_limits(db)
+    latest_visits = _latest_visits_by_basket(db, [basket.id for _, basket in relationships])
     rows = []
     for membership, basket in relationships:
         batch_id = membership.batch_id if membership else basket.batch_id
-        visit = _latest_visit(db, basket.id)
+        visit = latest_visits.get(basket.id)
         zone_id = visit.zone_id if visit else basket.current_zone
         camera_id = visit.camera_id if visit else basket.current_camera_id
         entry_at = visit.entry_at if visit else None
@@ -1229,25 +1257,35 @@ def global_live_records(
     page_size: int = 50,
     user=Depends(get_current_user),
 ):
+    t0 = pytime.monotonic()
     page = max(1, page)
     page_size = min(max(1, page_size), 500)
-    with session_scope() as db:
-        all_rows = _main_live_records(
-            db,
-            search_batch=search_batch,
-            search_basket=search_basket,
-            q=q,
-            date_from=date_from,
-            date_to=date_to,
-            camera=camera,
-            zone=zone,
-            process_status=process_status,
-            tracking_status=tracking_status,
-            visit_status=visit_status,
-            duration_status=duration_status,
-            sort_by=sort_by,
-            sort_dir=sort_dir,
-        )
+    try:
+        with session_scope() as db:
+            all_rows = _main_live_records(
+                db,
+                search_batch=search_batch,
+                search_basket=search_basket,
+                q=q,
+                date_from=date_from,
+                date_to=date_to,
+                camera=camera,
+                zone=zone,
+                process_status=process_status,
+                tracking_status=tracking_status,
+                visit_status=visit_status,
+                duration_status=duration_status,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        _log.exception("Failed to load /api/global-live/runtime/records")
+        raise HTTPException(status_code=500, detail="Unable to load tracked basket records")
+    elapsed_ms = round((pytime.monotonic() - t0) * 1000, 1)
+    if elapsed_ms > 500:
+        _log.warning("Slow /api/global-live/runtime/records response: %.1f ms (rows=%d)", elapsed_ms, len(all_rows))
     total = len(all_rows)
     start = (page - 1) * page_size
     public_rows = [
@@ -2463,4 +2501,136 @@ def operational_alerts(
         "items": visible[:max(1, min(limit, 100))],
         "historical_count": historical_count,
         "include_historical": include_historical,
+    }
+
+
+@router.get("/movement-evidence")
+def global_live_movement_evidence(
+    q: str | None = None,
+    zone: str | None = None,
+    event_type: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort_dir: str = "desc",
+    page: int = 1,
+    page_size: int = 10,
+    user=Depends(get_current_user),
+):
+    """Confirmed ZONE_ENTER / ZONE_EXIT movement events paired with saved image evidence."""
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=422, detail="date_from must not be after date_to")
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
+    t0 = pytime.monotonic()
+
+    try:
+        with session_scope() as db:
+            stmt = (
+                select(GlobalBasketEvent, GlobalBasket)
+                .join(GlobalBasket, GlobalBasket.id == GlobalBasketEvent.global_basket_id)
+                .where(GlobalBasketEvent.event_type.in_(("ZONE_ENTER", "ZONE_EXIT")))
+            )
+            if zone:
+                stmt = stmt.where(GlobalBasketEvent.zone_id == zone.strip().upper())
+            if event_type:
+                stmt = stmt.where(GlobalBasketEvent.event_type == event_type.strip().upper())
+            if date_from:
+                stmt = stmt.where(GlobalBasketEvent.occurred_at >= datetime.combine(date_from, time.min))
+            if date_to:
+                stmt = stmt.where(GlobalBasketEvent.occurred_at < datetime.combine(date_to + timedelta(days=1), time.min))
+            if q and q.strip():
+                term = f"%{q.strip()}%"
+                stmt = stmt.where(
+                    or_(
+                        GlobalBasket.basket_id.ilike(term),
+                        GlobalBasket.batch_id.ilike(term),
+                    )
+                )
+
+            order_col = GlobalBasketEvent.occurred_at.asc() if sort_dir.lower() == "asc" else GlobalBasketEvent.occurred_at.desc()
+            id_col = GlobalBasketEvent.id.asc() if sort_dir.lower() == "asc" else GlobalBasketEvent.id.desc()
+
+            total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+            offset = (page - 1) * page_size
+            rows = db.execute(stmt.order_by(order_col, id_col).offset(offset).limit(page_size)).all()
+
+            ev_keys = [ev.event_key for ev, _ in rows if ev.event_key]
+            evidence_map: dict[str, BasketImageEvidence] = {}
+            if ev_keys:
+                ev_rows = db.scalars(
+                    select(BasketImageEvidence).where(BasketImageEvidence.event_key.in_(ev_keys))
+                ).all()
+                evidence_map = {er.event_key: er for er in ev_rows}
+
+            items = []
+            for ev, basket in rows:
+                detail = ev.detail if isinstance(ev.detail, dict) else {}
+                er = evidence_map.get(ev.event_key)
+                if ev.event_type == "ZONE_ENTER":
+                    source_zone = detail.get("previous_zone") or detail.get("source_zone") or "—"
+                    dest_zone = ev.zone_id or "—"
+                else:
+                    source_zone = ev.zone_id or "—"
+                    dest_zone = detail.get("next_zone") or detail.get("destination_zone") or "—"
+
+                evidence_payload = None
+                if er is not None:
+                    file_exists = False
+                    if er.capture_status == "SAVED" and er.file_path:
+                        try:
+                            data_dir = Path(get_settings().data_dir)
+                            raw_path = Path(er.file_path)
+                            candidate = (raw_path if raw_path.is_absolute() else data_dir / raw_path).resolve()
+                            file_exists = candidate.is_file()
+                        except Exception:
+                            file_exists = False
+                    is_saved = er.capture_status == "SAVED" and file_exists
+                    is_failed = er.capture_status in {"STORAGE_ERROR", "MISSING_FRAME"} or (er.capture_status == "SAVED" and not file_exists)
+                    evidence_payload = {
+                        "id": er.id,
+                        "evidence_id": er.id,
+                        "capture_status": "IMAGE_CAPTURE_FAILED" if is_failed else er.capture_status,
+                        "raw_capture_status": er.capture_status,
+                        "image_url": f"/api/global-live/evidence/image/{er.id}" if is_saved else None,
+                        "width": er.width,
+                        "height": er.height,
+                        "resolution": f"{er.width}x{er.height}" if er.width and er.height else None,
+                        "captured_at": format_datetime(er.captured_at) if er.captured_at else None,
+                        "event_type": er.event_type,
+                        "zone_id": er.zone_id,
+                        "camera_id": er.camera_id,
+                    }
+
+                items.append({
+                    "id": ev.id,
+                    "event_key": ev.event_key,
+                    "event_time": format_datetime(ev.occurred_at) if ev.occurred_at else None,
+                    "event_time_iso": ev.occurred_at.isoformat() if ev.occurred_at else None,
+                    "batch_id": basket.batch_id or "—",
+                    "basket_id": basket.basket_id,
+                    "event_type": ev.event_type,
+                    "source_zone": source_zone,
+                    "destination_zone": dest_zone,
+                    "zone_id": ev.zone_id,
+                    "camera_id": ev.camera_id or "—",
+                    "process_status": basket.status or "—",
+                    "visit_no": detail.get("visit_no"),
+                    "evidence": evidence_payload,
+                })
+    except HTTPException:
+        raise
+    except Exception:
+        _log.exception("Failed to load /api/global-live/runtime/movement-evidence")
+        raise HTTPException(status_code=500, detail="Unable to load live basket movement & evidence")
+
+    elapsed_ms = round((pytime.monotonic() - t0) * 1000, 1)
+    if elapsed_ms > 500:
+        _log.warning("Slow /api/global-live/runtime/movement-evidence response: %.1f ms", elapsed_ms)
+
+    return {
+        "items": items,
+        "total": int(total),
+        "page": page,
+        "page_size": page_size,
+        "pages": max(1, (int(total) + page_size - 1) // page_size),
     }
