@@ -345,7 +345,9 @@ describe('Master Dashboard & BasketImageCapture', () => {
     expect(markup).toContain('repeat(7, minmax(148px, 1fr))')
     expect(markup).toContain('min-width:1096px')
     expect(markup).toContain('All Tanks')
-    expect(markup).toContain('Total Confirmed Tank Visits')
+    expect(markup).not.toContain('Total Confirmed Tank Visits')
+    expect(markup).not.toContain('Currently In Progress')
+    expect(markup).toContain('All 7 Process Tanks')
     expect(markup).toContain('COMPLETED_ON_TIME')
     expect(markup).toContain('OVERDUE')
     for (const col of [

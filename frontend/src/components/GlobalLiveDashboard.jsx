@@ -5,6 +5,7 @@ import { api, fmtDur, useAuth, useLive } from '../api.jsx'
 import { useLiveMonitoringState } from '../liveMonitoringState.jsx'
 import LiveZoneOverlay from './LiveZoneOverlay.jsx'
 import GlobalLiveReportModal from './GlobalLiveReportModal.jsx'
+import EvidenceLightbox from './EvidenceLightbox.jsx'
 import { WATER_MONITORED_ZONES } from './TankWaterMonitoring.jsx'
 import { formatDateTime, formatIST, parseTimestamp } from '../time.js'
 import { PageHeader } from './common.jsx'
@@ -267,6 +268,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
       .map(key => [key, { state: 'idle', error: '', lastSuccessAt: null }]),
   ))
   const [busy, setBusy] = useState('')
+  const [selectedEvidenceIndex, setSelectedEvidenceIndex] = useState(null)
   const [routeDraft, setRouteDraft] = useState([])
   const [reportFilterDraft, setReportFilterDraft] = useState({
     date_from: '',
@@ -632,17 +634,16 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
       <section className="rd-section" data-testid="ai-dashboard-evidence-overview">
         <DashboardSectionHeading
           title="Basket image evidence"
-          note="Recent confirmed Entry and Exit evidence frames; click a basket for its full gallery"
+          note="Recent confirmed Entry and Exit evidence frames; click an image for full-resolution inspection"
           icon={ImageIcon}
         />
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {(recentEvidence?.items || []).map(ev => (
+          {(recentEvidence?.items || []).map((ev, idx) => (
             <button
               key={ev.id}
               type="button"
-              disabled={!ev.basket_id}
-              onClick={() => ev.basket_id && updateGlobalState('selectedBasketId', ev.basket_id)}
-              className="rd-panel !p-2.5 text-left transition hover:border-orange-300 disabled:cursor-default"
+              onClick={() => setSelectedEvidenceIndex(idx)}
+              className="rd-panel !p-2.5 text-left transition hover:border-orange-300"
             >
               <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-800">
                 <span>{ev.event_type} · {ev.zone_id}</span>
@@ -683,6 +684,13 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
             </div>
           )}
         </div>
+        {selectedEvidenceIndex !== null && (
+          <EvidenceLightbox
+            items={recentEvidence?.items || []}
+            initialIndex={selectedEvidenceIndex}
+            onClose={() => setSelectedEvidenceIndex(null)}
+          />
+        )}
       </section>
 
       <section className="rd-section" data-testid="ai-dashboard-water-overview">

@@ -250,6 +250,16 @@ class GlobalLivePersistence:
             )
         )
         if existing is None:
+            other_open = session.scalar(
+                select(GlobalZoneVisit.id).where(
+                    GlobalZoneVisit.global_basket_id == basket_pk,
+                    GlobalZoneVisit.exit_at.is_(None),
+                )
+            )
+            if other_open is not None:
+                raise ValueError(
+                    f"Basket {basket_pk} already has an open visit; close it before opening {zone_id}#{visit_no}."
+                )
             session.add(GlobalZoneVisit(
                 global_basket_id=basket_pk,
                 camera_id=camera_id,

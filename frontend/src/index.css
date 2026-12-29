@@ -4939,3 +4939,122 @@ body {
   color: #FC5C02 !important;
 }
 /* END RCPL V11 - LIVE SESSION INFO PRIMARY ORANGE */
+
+/* =====================================================================
+   RCPL GLOBAL TYPOGRAPHY SCALE & BOLD READABILITY ENHANCEMENT
+   ===================================================================== */
+.rcpl-topbar h1 {
+  font-size: clamp(1.25rem, 1.5vw, 1.5rem) !important;
+  font-weight: 700 !important;
+  line-height: 1.25 !important;
+}
+
+.rcpl-topbar [data-testid="global-header-description"] {
+  font-size: 0.875rem !important;
+  font-weight: 500 !important;
+  line-height: 1.4 !important;
+}
+
+.rcpl-topbar [data-testid="global-system-status"],
+.rcpl-topbar [data-testid="global-header-clock"] {
+  font-size: 0.8125rem !important;
+  font-weight: 600 !important;
+}
+
+/* Section Headings & Subtitles */
+.rcpl-app main h2 {
+  font-size: 1rem !important;
+  font-weight: 700 !important;
+  line-height: 1.35 !important;
+}
+
+.rcpl-app main h3 {
+  font-weight: 600 !important;
+}
+
+/* +2-3px Typography Scale Bump for Small Text Across Dashboard */
+.rcpl-app main .text-\[10px\] {
+  font-size: 0.78rem !important;
+  line-height: 1.35 !important;
+}
+
+.rcpl-app main .text-\[11px\] {
+  font-size: 0.84rem !important;
+  line-height: 1.4 !important;
+}
+
+.rcpl-app main .text-xs {
+  font-size: 0.875rem !important;
+  line-height: 1.45 !important;
+}
+
+.rcpl-app main .text-sm {
+  font-size: 0.95rem !important;
+  line-height: 1.5 !important;
+}
+
+/* KPI & Card Statistics */
+.rcpl-app main .text-xl {
+  font-size: 1.45rem !important;
+  font-weight: 700 !important;
+}
+
+.rcpl-app main .text-2xl {
+  font-size: 1.75rem !important;
+  font-weight: 700 !important;
+}
+
+.rcpl-app main .text-3xl {
+  font-size: 2rem !important;
+  font-weight: 700 !important;
+}
+
+/* Tables: Bold Headers & Readable Content */
+.rcpl-app main th {
+  font-size: 0.8125rem !important;
+  font-weight: 700 !important;
+  line-height: 1.35 !important;
+}
+
+.rcpl-app main td {
+  font-size: 0.875rem !important;
+  font-weight: 500 !important;
+  line-height: 1.45 !important;
+}
+
+/* Form Labels, Inputs, Filters & Buttons */
+.rcpl-app main label,
+.rcpl-app main .label {
+  font-size: 0.875rem !important;
+  font-weight: 600 !important;
+}
+
+.rcpl-app main .input,
+.rcpl-app main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.rcpl-app main select,
+.rcpl-app main textarea {
+  font-size: 0.9375rem !important;
+  font-weight: 500 !important;
+}
+
+.rcpl-app button,
+.rcpl-app .btn,
+.rcpl-app .sidebar-link,
+.rcpl-app .sidebar-label {
+  font-weight: 600 !important;
+}
+
+.rcpl-app .btn-primary {
+  font-weight: 700 !important;
+}
+
+@media (max-width: 768px) {
+  .rcpl-topbar h1 {
+    font-size: 1.15rem !important;
+  }
+
+  .rcpl-topbar [data-testid="global-header-description"] {
+    font-size: 0.8125rem !important;
+  }
+}
+/* END RCPL GLOBAL TYPOGRAPHY SCALE & BOLD READABILITY ENHANCEMENT */

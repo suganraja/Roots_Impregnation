@@ -1,22 +1,22 @@
-"""Notification Center. Notifications are generated from real stored anomaly and system events.
-Historical REVIEW notifications remain readable for backward compatibility."""
+"""Notification Center. Notifications are generated from real stored review, process, camera, and system events.
+Anomaly detection records are excluded from Notification Center while remaining persisted in anomaly storage."""
 from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .auth import get_current_user
 from ..core.runtime_settings import get_setting
 from ..core.time_utils import ist_iso
-from ..database.models import Anomaly, User
+from ..database.models import User
 from ..database.models_ext import Notification, NotificationPreference, NotificationRead
 from ..database.session import session_scope
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"], dependencies=[Depends(get_current_user)])
 SEV_RANK = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
-CATEGORIES = ("ANOMALY", "REVIEW", "SYSTEM")
+CATEGORIES = ("REVIEW", "SYSTEM")
 
 
 class PrefBody(BaseModel):
@@ -24,10 +24,18 @@ class PrefBody(BaseModel):
     min_severity: str = "INFO"
 
 
+def _is_anomaly_notification(category: str | None, dedupe_key: str | None) -> bool:
+    cat = str(category or "").strip().upper()
+    dk = str(dedupe_key or "").strip().lower()
+    return cat == "ANOMALY" or dk.startswith("anomaly:")
+
+
 def notify(db, severity: str, category: str, title: str, message: str = "", link: str = "",
            audience: str = "ALL", dedupe_key: str | None = None):
-    """Create a notification (skips if dedupe_key already exists). Used by other modules, e.g. backup."""
+    """Create a notification (skips if dedupe_key already exists or if anomaly-originated)."""
     if not get_setting("notification.enabled"):
+        return None
+    if _is_anomaly_notification(category, dedupe_key):
         return None
     if dedupe_key and db.query(Notification.id).filter(Notification.dedupe_key == dedupe_key).first():
         return None
@@ -38,15 +46,15 @@ def notify(db, severity: str, category: str, title: str, message: str = "", link
 
 
 def sync_from_events(db):
-    """Create notifications from recent real anomaly events (idempotent via dedupe_key)."""
-    if not (get_setting("notification.enabled") and get_setting("notification.anomaly_alerts")):
-        return
-    for a in db.query(Anomaly).filter(Anomaly.id > 0).order_by(Anomaly.id.desc()).limit(200).all():
-        notify(db, "WARNING", "ANOMALY", f"Anomaly: {a.kind}", f"{a.detail} ({a.camera_id})", "/alerts", dedupe_key=f"anomaly:{a.id}")
+    """Anomaly records are intentionally excluded from Notification Center generation."""
+    return None
 
 
 def _visible(db, user: User):
-    q = db.query(Notification)
+    q = db.query(Notification).filter(
+        func.upper(Notification.category) != "ANOMALY",
+        (Notification.dedupe_key.is_(None)) | (~func.lower(Notification.dedupe_key).like("anomaly:%")),
+    )
     if user.role != "SUPER_ADMIN":
         q = q.filter(Notification.audience == "ALL")
     pref = db.get(NotificationPreference, user.id)
@@ -125,7 +133,8 @@ def get_pref(user: User = Depends(get_current_user)):
     with session_scope() as db:
         p = db.get(NotificationPreference, user.id)
         d = (p.data if p else {}) or {}
-        return dict(muted_categories=d.get("muted_categories", []), min_severity=d.get("min_severity", "INFO"),
+        muted = [c for c in d.get("muted_categories", []) if c in CATEGORIES]
+        return dict(muted_categories=muted, min_severity=d.get("min_severity", "INFO"),
                     categories=list(CATEGORIES), severities=list(SEV_RANK))
 
 

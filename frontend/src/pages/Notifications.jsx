@@ -1,4 +1,4 @@
-/* Notification Center: All / Unread / Read, severity + category filters, mark read, preferences. Real events only. */
+/* Notification Center: All / Unread / Read, severity + category filters, mark read, preferences. Non-anomaly real events only. */
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { api, useLive, usePoll } from '../api.jsx'
@@ -36,7 +36,6 @@ export default function Notifications() {
     if (!liveCtx?.subscribe) return undefined
     const unsubs = [
       liveCtx.subscribe('global_live_event', () => refreshNotifications()),
-      liveCtx.subscribe('anomaly', () => refreshNotifications()),
     ]
     return () => unsubs.forEach((fn) => typeof fn === 'function' && fn())
   }, [liveCtx, refreshNotifications])
@@ -62,7 +61,7 @@ export default function Notifications() {
     <div className="space-y-5">
       {toast}
       <PageHeader eyebrow="RCPL INDUSTRIAL MONITOR / NOTIFICATIONS" title="Notification Center"
-        subtitle="Created from real anomalies, review items and system events. Read and acknowledgment status is kept per user; this does not resolve a factory incident.">
+        subtitle="Created from real review items, process alerts and system events. Read and acknowledgment status is kept per user; this does not resolve a factory incident.">
         <button type="button" className="btn btn-ghost" onClick={markAll} disabled={!data?.unread_count}>Acknowledge all for this user</button>
       </PageHeader>
       {error && <Banner kind="error">{error}{!data && <> <button type="button" className="btn btn-ghost !py-1" onClick={refreshNotifications}>Retry</button></>}</Banner>}
@@ -75,7 +74,7 @@ export default function Notifications() {
         <div><label className="label" htmlFor="n-sev">Severity</label>
           <select id="n-sev" className="input" value={severity} onChange={(e) => setSeverity(e.target.value)}><option value="">All</option><option>INFO</option><option>WARNING</option><option>CRITICAL</option></select></div>
         <div><label className="label" htmlFor="n-cat">Category</label>
-          <select id="n-cat" className="input" value={category} onChange={(e) => setCategory(e.target.value)}><option value="">All</option>{(pref?.categories || []).map((c) => <option key={c}>{c}</option>)}</select></div>
+          <select id="n-cat" className="input" value={category} onChange={(e) => setCategory(e.target.value)}><option value="">All</option>{(pref?.categories || []).filter((c) => c !== 'ANOMALY').map((c) => <option key={c}>{c}</option>)}</select></div>
         <div className="min-w-[200px] flex-1"><label className="label" htmlFor="n-search">Search</label>
           <input id="n-search" type="search" className="input w-full" placeholder="Search title, message, category..." value={search} onChange={(e) => setSearch(e.target.value)} /></div>
       </section>
@@ -104,7 +103,7 @@ export default function Notifications() {
         <section className="card space-y-3 p-4">
           <h2 className="font-semibold">My preferences</h2>
           <div className="flex flex-wrap items-center gap-4 text-sm">
-            {pref.categories.map((c) => <label key={c} className="flex items-center gap-2"><input type="checkbox" checked={!pref.muted_categories.includes(c)} onChange={() => toggleCat(c)} />Show {c}</label>)}
+            {pref.categories.filter((c) => c !== 'ANOMALY').map((c) => <label key={c} className="flex items-center gap-2"><input type="checkbox" checked={!pref.muted_categories.includes(c)} onChange={() => toggleCat(c)} />Show {c}</label>)}
             <label className="flex items-center gap-2">Minimum severity
               <select className="input" value={pref.min_severity} onChange={(e) => savePref({ ...pref, min_severity: e.target.value })}>{pref.severities.map((s) => <option key={s}>{s}</option>)}</select></label>
           </div>

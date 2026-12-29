@@ -37,7 +37,7 @@ const DATE_PRESETS = [
   { id: 'custom', label: 'Custom' },
 ]
 
-function SectionCard({ id, title, subtitle, right, icon: Icon = Layers, children, className = '', bodyClassName = 'p-4' }) {
+function SectionCard({ id, title, subtitle, right, icon: Icon = Layers, iconClassName = 'text-[#FFFFFF]', children, className = '', bodyClassName = 'p-4' }) {
   return (
     <section
       id={id}
@@ -46,11 +46,11 @@ function SectionCard({ id, title, subtitle, right, icon: Icon = Layers, children
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#171717] bg-[#171717] px-4 py-2.5 text-[#FFFFFF]">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#F28C45]/60 bg-white/10 text-[#FFFFFF]">
+          <span className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#F28C45]/60 bg-white/10 ${iconClassName}`}>
             <Icon size={14} aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <h2 className="truncate text-xs font-semibold tracking-tight text-[#FFFFFF]">{title}</h2>
+            <h2 className="truncate text-sm font-bold tracking-tight text-[#FFFFFF]">{title}</h2>
             {subtitle && (
               <p className="truncate text-[11px] text-neutral-300">{subtitle}</p>
             )}
@@ -129,7 +129,7 @@ function KpiSummaryCard({ icon: Icon, title, value, sub, delta, to, accent = 'bl
       className="group flex h-full flex-col justify-between rounded-xl border border-[#F2DDCE] bg-white p-3.5 shadow-sm transition hover:border-[#F28C45]"
     >
       <div className="flex items-start justify-between gap-2">
-        <span className="text-xs font-medium text-[#777777]">{title}</span>
+        <span className="text-xs font-semibold text-[#777777]">{title}</span>
         <span className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${iconTone}`}>
           <Icon size={15} aria-hidden="true" />
         </span>
@@ -1000,56 +1000,27 @@ export default function Dashboard() {
               </div>
             </button>
           </div>
+        </div>
+      </SectionCard>
 
-          {/* Tank-wise Basket Duration & Time Limit Monitoring (replaces Production Trend & Last 7 Days charts) */}
-          <div id="tank-duration-monitoring" className="space-y-3 border-t border-[#F2DDCE] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#171717] bg-[#171717] px-3.5 py-2.5 text-white">
-              <div className="min-w-0">
-                <h3 className="text-xs font-semibold tracking-tight text-white">
-                  Tank-wise Basket Duration &amp; Time Limit Monitoring
-                </h3>
-                <p className="text-[11px] text-neutral-300">
-                  Track every basket&apos;s actual tank entry time, exit time, configured process time limit, duration difference and completion status.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => refreshTankDuration?.()}
-                className="rounded-md bg-[#F28C45] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#e07b35]"
-              >
-                Refresh Visits
-              </button>
-            </div>
-
-            {tankDurationData?.summary && (
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-                <div className="rounded-lg border border-[#F2DDCE] bg-[#FFFAF6] px-3 py-2 text-xs">
-                  <div className="text-[10px] text-[#777777]">Total Confirmed Tank Visits</div>
-                  <div className="mt-0.5 text-base font-bold text-[#555555]">{tankDurationData.summary.total_visits}</div>
-                </div>
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs">
-                  <div className="text-[10px] text-[#777777]">Completed On Time</div>
-                  <div className="mt-0.5 text-base font-bold text-[#16A34A]">{tankDurationData.summary.completed_on_time}</div>
-                </div>
-                <div className="rounded-lg border border-[#F2DDCE] bg-[#FFF7F0] px-3 py-2 text-xs">
-                  <div className="text-[10px] text-[#777777]">Early Exits</div>
-                  <div className="mt-0.5 text-base font-bold text-[#F28C45]">{tankDurationData.summary.early_exits}</div>
-                </div>
-                <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
-                  <div className="text-[10px] text-[#777777]">Completed Late</div>
-                  <div className="mt-0.5 text-base font-bold text-[#D97706]">{tankDurationData.summary.completed_late}</div>
-                </div>
-                <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs">
-                  <div className="text-[10px] text-[#777777]">Currently Overdue</div>
-                  <div className="mt-0.5 text-base font-bold text-[#DC2626]">{tankDurationData.summary.currently_overdue}</div>
-                </div>
-                <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs">
-                  <div className="text-[10px] text-[#777777]">Currently In Progress</div>
-                  <div className="mt-0.5 text-base font-bold text-blue-700">{tankDurationData.summary.currently_in_progress}</div>
-                </div>
-              </div>
-            )}
-
+      {/* TANK-WISE BASKET DURATION & TIME LIMIT MONITORING */}
+      <SectionCard
+        id="tank-duration-monitoring"
+        title="Tank-wise Basket Duration & Time Limit Monitoring"
+        subtitle="Track every basket's actual tank entry time, exit time, configured process time limit, duration difference and completion status."
+        icon={Timer}
+        iconClassName="text-[#FC5C02]"
+        right={
+          <button
+            type="button"
+            onClick={() => refreshTankDuration?.()}
+            className="rounded-md bg-[#F28C45] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#e07b35]"
+          >
+            Refresh Visits
+          </button>
+        }
+        bodyClassName="space-y-3 p-4"
+      >
             {(() => {
               const summaryByZone = Object.fromEntries(
                 (tankDurationData?.tank_summary || []).map((item) => [item.zone_id, item]),
@@ -1299,8 +1270,6 @@ export default function Dashboard() {
                 </div>
               </div>
             )}
-          </div>
-        </div>
       </SectionCard>
 
       {/* TANK OCCUPANCY STATUS — ALL SEVEN LIVE ZONES (Z1–Z7) */}

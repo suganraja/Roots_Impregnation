@@ -1286,8 +1286,28 @@ def compute_visit_duration_status(
     }
 
 
-@router.get("/tank-duration-monitoring")
-def tank_duration_monitoring(
+def _fmt_duration_hms(seconds: float | None) -> str:
+    if seconds is None:
+        return "00:00:00"
+    total = max(0, int(round(float(seconds))))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _format_duration_diff(record: dict) -> str:
+    if record.get("status") == "NOT_CONFIGURED" or record.get("limit_s") is None:
+        return "Not Configured"
+    diff_s = record.get("diff_s")
+    if diff_s is None or diff_s < 0.5 or record.get("status") in {"COMPLETED_ON_TIME", "LIMIT_REACHED"}:
+        return "00:00"
+    kind = record.get("diff_kind")
+    if record.get("is_active"):
+        return f"{_fmt_duration_hms(diff_s)} overdue" if kind == "overdue" else f"{_fmt_duration_hms(diff_s)} remaining"
+    return f"{_fmt_duration_hms(diff_s)} early" if kind == "early" else f"{_fmt_duration_hms(diff_s)} late"
+
+
+def _collect_tank_duration_monitoring(
     q: str | None = None,
     zone: str | None = None,
     status: str | None = None,
@@ -1295,15 +1315,9 @@ def tank_duration_monitoring(
     date_to: date | None = None,
     sort_by: str = "entry_time",
     sort_dir: str = "desc",
-    page: int = 1,
-    page_size: int = 10,
 ):
-    """Confirmed tank-wise basket visit durations, configured limits, and statuses."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status_code=422, detail="date_from must be on or before date_to")
-    page = max(1, page)
-    page_size = min(max(1, page_size), 200)
-    t0 = pytime.monotonic()
 
     with session_scope() as db:
         limits = get_duration_limits(db)
@@ -1419,9 +1433,10 @@ def tank_duration_monitoring(
         else:
             filtered.sort(key=lambda r: r["entry_at_iso"], reverse=reverse)
 
-        total = len(filtered)
-        start = (page - 1) * page_size
-        paged = filtered[start:start + page_size]
+        summary["total_batches"] = len({r["batch_id"] for r in filtered if r["batch_id"] and r["batch_id"] != "—"})
+        summary["unique_baskets"] = len({r["basket_id"] for r in filtered if r["basket_id"]})
+        summary["zones_recorded"] = len({r["zone_id"] for r in filtered if r["zone_id"]})
+        summary["filtered_visits"] = len(filtered)
 
         tank_summary = []
         for t in ZONE_TEMPLATES:
@@ -1442,6 +1457,40 @@ def tank_duration_monitoring(
                 "avg_actual_s": avg_s,
             })
 
+    return summary, tank_summary, filtered
+
+
+@router.get("/tank-duration-monitoring")
+def tank_duration_monitoring(
+    q: str | None = None,
+    zone: str | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort_by: str = "entry_time",
+    sort_dir: str = "desc",
+    page: int = 1,
+    page_size: int = 10,
+):
+    """Confirmed tank-wise basket visit durations, configured limits, and statuses."""
+    page = max(1, page)
+    page_size = min(max(1, page_size), 200)
+    t0 = pytime.monotonic()
+
+    summary, tank_summary, filtered = _collect_tank_duration_monitoring(
+        q=q,
+        zone=zone,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+
+    total = len(filtered)
+    start = (page - 1) * page_size
+    paged = filtered[start:start + page_size]
+
     elapsed_ms = round((pytime.monotonic() - t0) * 1000, 1)
     if elapsed_ms > 500:
         _log.warning("Slow /api/master-dashboard/tank-duration-monitoring: %.1f ms", elapsed_ms)
@@ -1455,3 +1504,83 @@ def tank_duration_monitoring(
         "page_size": page_size,
         "pages": max(1, (total + page_size - 1) // page_size),
     }
+
+
+@router.get("/tank-duration-monitoring/export")
+def export_tank_duration_monitoring(
+    q: str | None = None,
+    zone: str | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort_by: str = "entry_time",
+    sort_dir: str = "desc",
+):
+    """Export the consolidated Production Batches / Tank Visit report as Excel (.xlsx)."""
+    from io import BytesIO
+    from fastapi.responses import StreamingResponse
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    _, _, filtered = _collect_tank_duration_monitoring(
+        q=q,
+        zone=zone,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Production Batches"
+
+    headers = [
+        "Batch ID",
+        "Basket ID",
+        "Tank / Zone",
+        "Entry Date & Time",
+        "Exit Date & Time",
+        "Actual Duration",
+        "Configured Time Limit",
+        "Time Difference",
+        "Status",
+    ]
+    ws.append(headers)
+    header_fill = PatternFill(start_color="171717", end_color="171717", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="left", vertical="center")
+
+    for rec in filtered:
+        batch_label = rec["batch_id"] if rec.get("batch_id") and rec["batch_id"] != "—" else "Unassigned"
+        zone_label = f"{rec['zone_id']} – {rec['tank_name']}"
+        ws.append([
+            batch_label,
+            rec["basket_id"],
+            zone_label,
+            rec["entry_at"] or "—",
+            rec["exit_at"] or "In Tank",
+            _fmt_duration_hms(rec.get("actual_s")),
+            _fmt_duration_hms(rec["limit_s"]) if rec.get("limit_s") is not None else "Not Configured",
+            _format_duration_diff(rec),
+            rec["status"],
+        ])
+
+    for idx, width in enumerate([22, 18, 22, 22, 22, 16, 20, 18, 20], start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = f"RCPL_Production_Batches_{utc_now():%Y%m%d_%H%M%S}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

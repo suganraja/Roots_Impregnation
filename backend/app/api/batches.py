@@ -37,10 +37,17 @@ def _parse(d: str | None):
 
 @router.get("/batch-reports/{batch_id}")
 def get_individual_batch_report(batch_id: str):
-    """Read-only report data for exactly one BATCH group (Batch.group_id)."""
+    """Read-only report data for one batch (supports both Batch.group_id and GlobalBasket.batch_id)."""
+    from ..core.time_utils import utc_now
+    from ..database.global_live_models import GlobalBasket, GlobalBasketEvent, GlobalZoneVisit
+    from ..zones.store import ZONE_TEMPLATES
+    from .master_dashboard import compute_visit_duration_status, get_duration_limits
+
     live = _live_map()
+    zone_names = {t["zone_id"]: t["name"] for t in ZONE_TEMPLATES}
 
     with session_scope() as s:
+        limits = get_duration_limits(s)
         records = (
             s.query(Batch)
             .options(selectinload(Batch.visits), selectinload(Batch.events))
@@ -49,13 +56,96 @@ def get_individual_batch_report(batch_id: str):
             .all()
         )
 
-        if not records:
-            raise HTTPException(404, "Batch report not found")
+        if records:
+            baskets = [
+                apply_live(serialize(record, detail=True), live)
+                for record in records
+            ]
+        else:
+            gb_rows = (
+                s.query(GlobalBasket)
+                .filter(GlobalBasket.batch_id == batch_id)
+                .order_by(GlobalBasket.first_seen_at.asc(), GlobalBasket.id.asc())
+                .all()
+            )
+            if not gb_rows:
+                raise HTTPException(404, "Batch report not found")
 
-        baskets = [
-            apply_live(serialize(record, detail=True), live)
-            for record in records
-        ]
+            gb_ids = [gb.id for gb in gb_rows]
+            visits_by_gb: dict[int, list[GlobalZoneVisit]] = {gid: [] for gid in gb_ids}
+            for v in (
+                s.query(GlobalZoneVisit)
+                .filter(GlobalZoneVisit.global_basket_id.in_(gb_ids))
+                .order_by(GlobalZoneVisit.entry_at.asc(), GlobalZoneVisit.id.asc())
+                .all()
+            ):
+                visits_by_gb.setdefault(v.global_basket_id, []).append(v)
+
+            events_by_gb: dict[int, list[GlobalBasketEvent]] = {gid: [] for gid in gb_ids}
+            for ev in (
+                s.query(GlobalBasketEvent)
+                .filter(GlobalBasketEvent.global_basket_id.in_(gb_ids))
+                .order_by(GlobalBasketEvent.occurred_at.asc(), GlobalBasketEvent.id.asc())
+                .all()
+            ):
+                events_by_gb.setdefault(ev.global_basket_id, []).append(ev)
+
+            now_naive = utc_now().replace(tzinfo=None)
+            baskets = []
+            for idx, gb in enumerate(gb_rows, start=1):
+                gb_visits = visits_by_gb.get(gb.id, [])
+                gb_events = events_by_gb.get(gb.id, [])
+                serialized_visits = []
+                for v in gb_visits:
+                    calc = compute_visit_duration_status(
+                        v.entry_at,
+                        v.exit_at,
+                        limits.get(v.zone_id),
+                        now_naive=now_naive,
+                    )
+                    serialized_visits.append({
+                        "zone_id": v.zone_id,
+                        "zone_name": zone_names.get(v.zone_id, v.zone_id),
+                        "visit_no": v.visit_no,
+                        "entry_at": ist_iso(v.entry_at) if v.entry_at else None,
+                        "exit_at": ist_iso(v.exit_at) if v.exit_at else None,
+                        "actual_s": round(calc["actual_s"], 1),
+                        "limit_s": calc["limit_s"],
+                        "diff_s": calc["diff_s"],
+                        "diff_kind": calc["diff_kind"],
+                        "visit_status": calc["status"],
+                        "running": calc["is_active"],
+                    })
+
+                serialized_events = [
+                    {
+                        "id": ev.id,
+                        "at": ist_iso(ev.occurred_at) if ev.occurred_at else None,
+                        "type": ev.event_type,
+                        "zone_id": ev.zone_id,
+                        "detail": (ev.detail or {}).get("reason") or (ev.detail or {}).get("camera_id") or "",
+                    }
+                    for ev in gb_events
+                ]
+
+                is_completed = gb.status == "COMPLETED" or bool(gb.completed_at)
+                last_zone = gb.current_zone or (gb_visits[-1].zone_id if gb_visits else None)
+                total_dur = sum(v["actual_s"] for v in serialized_visits)
+                baskets.append({
+                    "basket_id": gb.basket_id,
+                    "basket_no": idx,
+                    "batch_id": gb.batch_id,
+                    "status": gb.status,
+                    "finished": is_completed,
+                    "total_duration_s": round(total_dur, 1),
+                    "process_start_at": ist_iso(gb.first_seen_at) if gb.first_seen_at else None,
+                    "process_end_at": ist_iso(gb.completed_at) if gb.completed_at else None,
+                    "last_processed_tank": zone_names.get(last_zone, last_zone) if last_zone else None,
+                    "last_processed_zone_name": zone_names.get(last_zone, last_zone) if last_zone else None,
+                    "reached_final_tank": any(v.zone_id in {"Z4", "Z5", "Z6", "Z7"} for v in gb_visits),
+                    "visits": serialized_visits,
+                    "events": serialized_events,
+                })
 
     generated_at = ist_iso(aware_utc_now())
     report_id = f"RPT-{datetime.now():%Y%m%d-%H%M%S}"
@@ -68,12 +158,17 @@ def get_individual_batch_report(batch_id: str):
     )
     tank_visits = sum(len(basket.get("visits") or []) for basket in baskets)
 
+    start_times = [b.get("process_start_at") for b in baskets if b.get("process_start_at")]
+    end_times = [b.get("process_end_at") for b in baskets if b.get("process_end_at")]
+    batch_start_at = min(start_times) if start_times else None
+    batch_end_at = max(end_times) if end_times and completed == total_baskets else None
+
     statuses = [basket.get("status") or "UNKNOWN" for basket in baskets]
     all_finished = all(bool(basket.get("finished")) for basket in baskets)
 
     if all_finished and all(status == "COMPLETED" for status in statuses):
         production_status = "COMPLETED"
-    elif in_progress:
+    elif in_progress or any(any(v.get("running") for v in (b.get("visits") or [])) for b in baskets):
         production_status = "IN PROGRESS"
     else:
         production_status = "INCOMPLETE"
@@ -83,6 +178,8 @@ def get_individual_batch_report(batch_id: str):
         "generated_at": generated_at,
         "report_type": "BATCH PRODUCTION REPORT",
         "batch_id": batch_id,
+        "batch_start_at": batch_start_at,
+        "batch_end_at": batch_end_at,
         "production_status": production_status,
         "summary": {
             "total_baskets": total_baskets,
@@ -609,12 +706,154 @@ def report(status: str | None = None, zone: str | None = None, q: str | None = N
 @router.get("/batches/{basket_id}")
 @router.get("/baskets/{basket_id}")
 def get_basket(basket_id: str):
+    from ..core.time_utils import utc_now
+    from ..database.global_live_models import (
+        BasketImageEvidence,
+        GlobalBasket,
+        GlobalBasketEvent,
+        GlobalLiveBatch,
+        GlobalLiveBatchMembership,
+        GlobalZoneVisit,
+    )
+    from ..zones.store import ZONE_TEMPLATES
+    from .evidence import _serialize_evidence
+    from .master_dashboard import compute_visit_duration_status, get_duration_limits
+
+    zone_names = {t["zone_id"]: t["name"] for t in ZONE_TEMPLATES}
+
     with session_scope() as s:
+        evidence_rows = (
+            s.query(BasketImageEvidence)
+            .filter(BasketImageEvidence.basket_id == basket_id)
+            .order_by(BasketImageEvidence.captured_at.asc(), BasketImageEvidence.id.asc())
+            .all()
+        )
+        serialized_evidence = [_serialize_evidence(ev) for ev in evidence_rows]
+
         rows = filtered(s, q=basket_id)
         b = next((r for r in rows if r.batch_id == basket_id), None)
-        if not b:
+        if b:
+            payload = apply_live(serialize(b, detail=True), _live_map())
+            payload.setdefault("basket_id", b.batch_id)
+            payload.setdefault("current_zone_name", payload.get("last_processed_zone_name"))
+            payload.setdefault("first_entry_at", payload.get("process_start_at") or payload.get("first_detected_at"))
+            payload.setdefault("latest_movement_at", payload.get("process_end_at") or payload.get("process_start_at"))
+            payload.setdefault("total_visits", len(payload.get("visits") or []))
+            payload["batch_assignments"] = (
+                [{"batch_id": b.group_id, "slot": b.basket_no, "assigned_at": payload.get("first_detected_at"), "batch_status": payload.get("status")}]
+                if b.group_id else []
+            )
+            payload["evidence"] = serialized_evidence
+            return payload
+
+        gb = s.query(GlobalBasket).filter(GlobalBasket.basket_id == basket_id).first()
+        if not gb:
             raise HTTPException(404, "Basket not found")
-        return apply_live(serialize(b, detail=True), _live_map())
+
+        limits = get_duration_limits(s)
+        now_naive = utc_now().replace(tzinfo=None)
+
+        visit_rows = (
+            s.query(GlobalZoneVisit)
+            .filter(GlobalZoneVisit.global_basket_id == gb.id)
+            .order_by(GlobalZoneVisit.entry_at.asc(), GlobalZoneVisit.visit_no.asc(), GlobalZoneVisit.id.asc())
+            .all()
+        )
+        event_rows = (
+            s.query(GlobalBasketEvent)
+            .filter(GlobalBasketEvent.global_basket_id == gb.id)
+            .order_by(GlobalBasketEvent.occurred_at.asc(), GlobalBasketEvent.id.asc())
+            .all()
+        )
+        membership_rows = (
+            s.query(GlobalLiveBatchMembership, GlobalLiveBatch)
+            .outerjoin(GlobalLiveBatch, GlobalLiveBatch.batch_id == GlobalLiveBatchMembership.batch_id)
+            .filter(GlobalLiveBatchMembership.global_basket_id == gb.id)
+            .order_by(GlobalLiveBatchMembership.joined_at.asc(), GlobalLiveBatchMembership.id.asc())
+            .all()
+        )
+
+        visits = []
+        for v in visit_rows:
+            calc = compute_visit_duration_status(v.entry_at, v.exit_at, limits.get(v.zone_id), now_naive=now_naive)
+            visits.append({
+                "visit_no": v.visit_no,
+                "batch_id": gb.batch_id,
+                "basket_id": gb.basket_id,
+                "zone_id": v.zone_id,
+                "zone_name": zone_names.get(v.zone_id, v.zone_id),
+                "camera_id": v.camera_id,
+                "entry_at": ist_iso(v.entry_at) if v.entry_at else None,
+                "exit_at": ist_iso(v.exit_at) if v.exit_at else None,
+                "actual_s": round(calc["actual_s"], 1),
+                "limit_s": calc["limit_s"],
+                "diff_s": calc["diff_s"],
+                "diff_kind": calc["diff_kind"],
+                "visit_status": calc["status"],
+                "running": calc["is_active"],
+            })
+
+        events = [
+            {
+                "id": ev.id,
+                "at": ist_iso(ev.occurred_at) if ev.occurred_at else None,
+                "type": ev.event_type,
+                "zone_id": ev.zone_id,
+                "detail": (ev.detail or {}).get("reason") or (ev.detail or {}).get("camera_id") or "",
+            }
+            for ev in event_rows
+        ]
+
+        batch_assignments = [
+            {
+                "batch_id": m.batch_id,
+                "slot": m.slot,
+                "assigned_at": ist_iso(m.joined_at) if m.joined_at else None,
+                "batch_status": batch_row.status if batch_row else None,
+            }
+            for m, batch_row in membership_rows
+        ]
+        if gb.batch_id and not any(a["batch_id"] == gb.batch_id for a in batch_assignments):
+            batch_assignments.append({
+                "batch_id": gb.batch_id,
+                "slot": None,
+                "assigned_at": ist_iso(gb.first_seen_at) if gb.first_seen_at else None,
+                "batch_status": gb.status,
+            })
+
+        first_entry_at = visits[0]["entry_at"] if visits else (ist_iso(gb.first_seen_at) if gb.first_seen_at else None)
+        latest_movement_at = (
+            events[-1]["at"] if events else (
+                visits[-1]["exit_at"] or visits[-1]["entry_at"] if visits else (ist_iso(gb.last_seen_at) if gb.last_seen_at else None)
+            )
+        )
+        last_zone = gb.current_zone or (visits[-1]["zone_id"] if visits else None)
+        total_dur = sum(v["actual_s"] for v in visits)
+
+        return {
+            "basket_id": gb.basket_id,
+            "batch_id": gb.batch_id,
+            "status": gb.status,
+            "tracking": gb.tracking_status,
+            "confidence": gb.confidence,
+            "current_zone": last_zone,
+            "current_zone_name": zone_names.get(last_zone, last_zone) if last_zone else None,
+            "camera_id": gb.current_camera_id or (visits[-1]["camera_id"] if visits else None),
+            "first_entry_at": first_entry_at,
+            "latest_movement_at": latest_movement_at,
+            "total_visits": len(visits),
+            "total_duration_s": round(total_dur, 1),
+            "process_start_at": first_entry_at,
+            "process_end_at": ist_iso(gb.completed_at) if gb.completed_at else None,
+            "first_detected_at": ist_iso(gb.first_seen_at) if gb.first_seen_at else None,
+            "last_processed_zone": last_zone,
+            "last_processed_zone_name": zone_names.get(last_zone, last_zone) if last_zone else None,
+            "reached_final_tank": any(v["zone_id"] in {"Z4", "Z5", "Z6", "Z7"} for v in visits),
+            "batch_assignments": batch_assignments,
+            "visits": visits,
+            "events": events,
+            "evidence": serialized_evidence,
+        }
 
 
 @router.get("/stats")

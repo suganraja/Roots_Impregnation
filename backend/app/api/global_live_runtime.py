@@ -65,6 +65,11 @@ def runtime_camera(camera_id: str, user=Depends(get_current_user)):
     return global_live_runtime.snapshot(camera_id)[0]
 
 
+@router.get("/exit-diagnostics")
+def runtime_exit_diagnostics(user=Depends(get_current_user)):
+    return {"items": global_live_coordinator.exit_diagnostics()}
+
+
 class ReviewResolution(BaseModel):
     basket_id: str | None = Field(default=None, min_length=1, max_length=40)
 
@@ -906,6 +911,12 @@ def process_status(user=Depends(get_current_user)):
                 row.tracking_status in {"IDENTITY_HOLD", "LIFO_HOLD"}
                 for row in active_baskets
             ),
+            "baskets_on_hold_count": len({
+                row.basket_id for row in rows
+                if row.status in {"IDENTITY_HOLD", "LIFO_HOLD", "HOLD"}
+                or row.tracking_status in {"IDENTITY_HOLD", "LIFO_HOLD", "HOLD"}
+                or bool(row.review_required)
+            }),
             "total_elapsed_s": total_elapsed_s,
             "active_elapsed_s": active_elapsed_s,
             "identity_review_count": db.scalar(
@@ -2496,11 +2507,28 @@ def operational_alerts(
 
     historical_count = sum(1 for item in deduped if item.get("is_historical"))
     visible = deduped if include_historical else [item for item in deduped if not item.get("is_historical")]
+    items_out = visible[:max(1, min(limit, 100))]
+    active_items = [
+        item for item in items_out
+        if not item.get("is_historical") and str(item.get("status") or "").upper() not in {"RESOLVED", "HISTORICAL"}
+    ]
+    critical_count = sum(
+        1 for item in active_items if str(item.get("severity") or "").upper() in {"ERROR", "CRITICAL"}
+    )
+    warning_count = sum(
+        1 for item in active_items if str(item.get("severity") or "").upper() == "WARNING"
+    )
 
     return {
-        "items": visible[:max(1, min(limit, 100))],
+        "items": items_out,
         "historical_count": historical_count,
         "include_historical": include_historical,
+        "summary": {
+            "critical": critical_count,
+            "warning": warning_count,
+            "active": len(active_items),
+            "total_visible": len(items_out),
+        },
     }
 
 

@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 from .auth import get_current_user
 from ..core.runtime_settings import get_setting
 from ..database.models import Anomaly, Batch
+from ..database.global_live_models import GlobalBasket, GlobalZoneVisit
 from ..database.models_ext import Shift
 from ..database.session import session_scope
 from .shifts import shift_of
@@ -92,6 +93,59 @@ def build_summary(date_from, date_to, gran: str, shift_id: int | None):
                 z["max_s"] = v.duration_s if z["max_s"] is None else max(z["max_s"], v.duration_s)
 
         durs = [b.total_duration_s for b in batches if _effective_status(b) == "COMPLETED" and b.total_duration_s is not None]
+
+        # Also include persisted Global LIVE baskets (GlobalBasket + GlobalZoneVisit) not already in Batch
+        seen_basket_ids = {b.batch_id for b in batches if b.batch_id}
+        seen_batch_groups = {b.group_id for b in batches if b.group_id}
+        gb_rows = (
+            db.query(GlobalBasket)
+            .filter(GlobalBasket.first_seen_at >= start, GlobalBasket.first_seen_at < end)
+            .order_by(GlobalBasket.first_seen_at)
+            .all()
+        )
+        gb_rows = [gb for gb in gb_rows if gb.basket_id not in seen_basket_ids]
+        gb_ids = [gb.id for gb in gb_rows]
+        gb_visits_map: dict[int, list[GlobalZoneVisit]] = {gid: [] for gid in gb_ids}
+        if gb_ids:
+            for gv in db.query(GlobalZoneVisit).filter(GlobalZoneVisit.global_basket_id.in_(gb_ids)).all():
+                gb_visits_map.setdefault(gv.global_basket_id, []).append(gv)
+
+        included_gb: list[GlobalBasket] = []
+        for gb in gb_rows:
+            if shift_obj and shift_of(gb.first_seen_at, [shift_obj]) is None:
+                continue
+            included_gb.append(gb)
+            gb_visits = gb_visits_map.get(gb.id, [])
+            eff_st = "COMPLETED" if gb.status == "COMPLETED" else "INCOMPLETE"
+            status_counts[eff_st] += 1
+            if gb.batch_id:
+                seen_batch_groups.add(gb.batch_id)
+            k = _bucket(gb.first_seen_at, gran)
+            row = series.setdefault(k, dict(period=k, baskets=0, completed=0))
+            row["baskets"] += 1
+            row["completed"] += eff_st == "COMPLETED"
+            reached_final_count += any(v.zone_id in {"Z4", "Z5", "Z6", "Z7"} for v in gb_visits)
+            sh = shift_of(gb.first_seen_at, shifts)
+            key = sh.name if sh else "(no shift configured for this time)"
+            shift_counts[key]["baskets"] += 1
+            shift_counts[key]["completed"] += eff_st == "COMPLETED"
+            gb_total_dur = 0.0
+            for gv in gb_visits:
+                dur = gv.duration_s
+                if dur is None and gv.entry_at and gv.exit_at:
+                    dur = max(0.0, (gv.exit_at - gv.entry_at).total_seconds())
+                if dur is None:
+                    continue
+                gb_total_dur += dur
+                z = zone_stats.setdefault(gv.zone_id, dict(visits=0, total_s=0.0, min_s=None, max_s=None))
+                z["visits"] += 1
+                z["total_s"] += dur
+                z["min_s"] = dur if z["min_s"] is None else min(z["min_s"], dur)
+                z["max_s"] = dur if z["max_s"] is None else max(z["max_s"], dur)
+            if eff_st == "COMPLETED" and gb_total_dur > 0:
+                durs.append(gb_total_dur)
+
+        total_baskets_count = len(batches) + len(included_gb)
         all_occ = sum(z["total_s"] for z in zone_stats.values())
         zones = [dict(zone_id=z, zone_name=ZONE_NAME.get(z, z), visits=d["visits"],
                       occupied_s=round(d["total_s"], 1), avg_dwell_s=round(d["total_s"] / d["visits"], 1) if d["visits"] else None,
@@ -104,7 +158,7 @@ def build_summary(date_from, date_to, gran: str, shift_id: int | None):
         return dict(
             plant=get_setting("app.plant_name"), date_from=frm.isoformat(), date_to=to.isoformat(), granularity=gran,
             shift=shift_obj.name if shift_obj else None,
-            totals=dict(baskets=len(batches), batches=len({b.group_id for b in batches if b.group_id}),
+            totals=dict(baskets=total_baskets_count, batches=len(seen_batch_groups),
                         completed=status_counts.get("COMPLETED", 0), incomplete=status_counts.get("INCOMPLETE", 0),
                         active=status_counts.get("ACTIVE", 0), reached_final_tank=reached_final_count,
                         avg_duration_s=(sum(durs) / len(durs)) if durs else None),

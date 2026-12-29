@@ -1,4 +1,4 @@
-﻿"""Tests for the added production modules: auth hardening, RBAC on every new route, shifts, reports, audit,
+"""Tests for the added production modules: auth hardening, RBAC on every new route, shifts, reports, audit,
 settings, backup/restore, notifications, help, profile, live connection."""
 from datetime import datetime, date, timezone
 import pytest
@@ -221,20 +221,74 @@ def test_backup_tamper_detected(sup):
 
 # ---------- notifications ----------
 def test_notifications_from_real_events_and_read_state(sup, usr):
+    from app.api.notifications import notify
     from app.database.models import Anomaly
+    from app.database.models_ext import Notification
     from app.database.session import session_scope
+
     with session_scope() as db:
-        db.add(Anomaly(occurred_at=datetime(2026, 10, 5, 9, 0), kind="TEST_KIND", detail="d"))
+        # 1. AMBIGUOUS_IDENTITY anomaly record must remain in Anomaly table and NEVER enter Notification Center
+        ambig = Anomaly(occurred_at=datetime(2026, 10, 5, 9, 0), kind="AMBIGUOUS_IDENTITY", detail="Two baskets overlap", camera_id="CAM-01")
+        db.add(ambig)
+        db.flush()
+        ambig_id = ambig.id
+
+        # Direct notify() with ANOMALY or anomaly:* must be skipped
+        assert notify(db, "WARNING", "ANOMALY", "Anomaly: AMBIGUOUS_IDENTITY", "detail", "/alerts", dedupe_key=f"anomaly:{ambig_id}") is None
+
+        # Pre-existing legacy ANOMALY row in Notification table must be hidden by _visible()
+        legacy = Notification(severity="WARNING", category="ANOMALY", title="Legacy Anomaly", message="m", link="/alerts", audience="ALL", dedupe_key="anomaly:99999")
+        db.add(legacy)
+        db.flush()
+        legacy_id = legacy.id
+
+        # Genuine persisted notifications (REVIEW, SYSTEM backup/restore, process/camera)
+        notify(db, "WARNING", "REVIEW", "Process alert: Basket review", "BASKET-01 requires review", "/live", audience="ALL", dedupe_key="review:test-1")
+        notify(db, "INFO", "SYSTEM", "Backup created: backup_test.db", "By superadmin", "/backup", audience="SUPER_ADMIN", dedupe_key="backup:test-1")
+        notify(db, "CRITICAL", "SYSTEM", "Database restored from backup_test.db", "By superadmin", "/backup", audience="SUPER_ADMIN", dedupe_key="restore:test-1")
+        notify(db, "WARNING", "SYSTEM", "Camera CAM-02 disconnected", "Stream offline", "/camera", audience="ALL", dedupe_key="camera:test-1")
+
+    # Anomaly record is preserved in Anomaly table (never deleted)
+    with session_scope() as db:
+        assert db.get(Anomaly, ambig_id) is not None
+
+    # Regular user sees REVIEW and ALL-audience SYSTEM alerts, never ANOMALY or SUPER_ADMIN-only SYSTEM
+    for st in ("all", "unread", "read"):
+        res = usr.get(f"/api/notifications?status={st}").json()
+        assert all(i["category"] != "ANOMALY" and "AMBIGUOUS_IDENTITY" not in i["title"] for i in res["items"])
+    for sev in ("INFO", "WARNING", "CRITICAL"):
+        res = usr.get(f"/api/notifications?severity={sev}").json()
+        assert all(i["category"] != "ANOMALY" for i in res["items"])
+
+    # Legacy anomaly notification is inaccessible via mark-read
+    assert usr.post(f"/api/notifications/{legacy_id}/read").status_code == 404
+
+    # Superadmin sees backup/restore SYSTEM notifications as well
+    sup_items = sup.get("/api/notifications?status=all").json()["items"]
+    assert any("Backup created" in i["title"] for i in sup_items)
+    assert any("Database restored" in i["title"] for i in sup_items)
+    assert all(i["category"] != "ANOMALY" for i in sup_items)
+
     n = usr.get("/api/notifications?status=unread").json()
-    assert n["unread_count"] >= 1 and any(i["category"] == "ANOMALY" for i in n["items"])
-    assert all(i["category"] != "SYSTEM" for i in n["items"])                 # SUPER_ADMIN-only system events hidden
-    nid = n["items"][0]["id"]
+    assert n["unread_count"] >= 2
+    assert any(i["category"] == "REVIEW" for i in n["items"])
+    assert any("Camera CAM-02" in i["title"] for i in n["items"])
+    assert all("Backup created" not in i["title"] for i in n["items"])  # SUPER_ADMIN-only hidden from usr
+
+    nid = next(i["id"] for i in n["items"] if i["category"] == "REVIEW")
     assert usr.post(f"/api/notifications/{nid}/read").status_code == 200
     assert nid not in [i["id"] for i in usr.get("/api/notifications?status=unread").json()["items"]]
     assert nid in [i["id"] for i in sup.get("/api/notifications?status=unread").json()["items"]]   # read state per user
-    assert usr.put("/api/notifications/preferences", json=dict(muted_categories=["ANOMALY"], min_severity="INFO")).status_code == 200
-    assert all(i["category"] != "ANOMALY" for i in usr.get("/api/notifications").json()["items"])
+
+    # Preferences exclude ANOMALY and support REVIEW / SYSTEM
+    prefs = usr.get("/api/notifications/preferences").json()
+    assert "ANOMALY" not in prefs["categories"]
+    assert set(prefs["categories"]) == {"REVIEW", "SYSTEM"}
+    assert usr.put("/api/notifications/preferences", json=dict(muted_categories=["REVIEW"], min_severity="INFO")).status_code == 200
+    assert all(i["category"] != "REVIEW" for i in usr.get("/api/notifications").json()["items"])
+    assert usr.put("/api/notifications/preferences", json=dict(muted_categories=["ANOMALY"], min_severity="INFO")).status_code == 422
     assert usr.put("/api/notifications/preferences", json=dict(muted_categories=["X"], min_severity="INFO")).status_code == 422
+    assert usr.put("/api/notifications/preferences", json=dict(muted_categories=[], min_severity="INFO")).status_code == 200
     assert usr.post("/api/notifications/read-all").status_code == 200
 
 

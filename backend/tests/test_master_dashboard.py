@@ -278,3 +278,174 @@ def test_tank_duration_monitoring_exact_statuses_and_reentry():
     assert statuses[("DUR-BS-1", 1)] == "EARLY_EXIT"
     assert statuses[("DUR-BS-1", 2)] == "OVERDUE"
     assert statuses[("DUR-BS-2", 1)] == "NOT_CONFIGURED"
+
+
+def test_reports_summary_batch_report_and_excel_export():
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    app = _setup_app()
+    client = login_client(app, "md_admin")
+
+    # Seeded by previous test or fresh: ensure we test against DUR-BT-1 if present, or seed if isolated
+    resp = client.get("/api/reports/summary")
+    assert resp.status_code == 200
+    summary = resp.json()
+    assert "totals" in summary
+    assert summary["totals"]["baskets"] >= 2
+    assert summary["totals"]["batches"] >= 1
+
+    br = client.get("/api/batch-reports/DUR-BT-1")
+    assert br.status_code == 200
+    br_json = br.json()
+    assert br_json["batch_id"] == "DUR-BT-1"
+    assert br_json["summary"]["total_baskets"] >= 2
+    assert br_json["summary"]["total_tank_visits"] >= 3
+
+    missing = client.get("/api/batch-reports/DOES-NOT-EXIST-999")
+    assert missing.status_code == 404
+
+    xlsx_resp = client.get("/api/master-dashboard/tank-duration-monitoring/export")
+    assert xlsx_resp.status_code == 200
+    assert "spreadsheetml.sheet" in xlsx_resp.headers.get("content-type", "")
+    wb = load_workbook(BytesIO(xlsx_resp.content))
+    ws = wb.active
+    headers = [ws.cell(row=1, column=c).value for c in range(1, 10)]
+    assert headers == [
+        "Batch ID",
+        "Basket ID",
+        "Tank / Zone",
+        "Entry Date & Time",
+        "Exit Date & Time",
+        "Actual Duration",
+        "Configured Time Limit",
+        "Time Difference",
+        "Status",
+    ]
+    assert ws.max_row >= 4
+
+    batch_xlsx = client.get("/api/batch-reports/DUR-BT-1/xlsx")
+    assert batch_xlsx.status_code == 200
+    assert "spreadsheetml.sheet" in batch_xlsx.headers.get("content-type", "")
+
+    # Basket details endpoint for Global LIVE baskets (re-entry + ongoing visit)
+    basket_resp = client.get("/api/baskets/DUR-BS-1")
+    assert basket_resp.status_code == 200
+    basket_json = basket_resp.json()
+    assert basket_json["basket_id"] == "DUR-BS-1"
+    assert basket_json["batch_id"] == "DUR-BT-1"
+    assert basket_json["total_visits"] == 2
+    assert len(basket_json["visits"]) == 2
+    assert basket_json["visits"][0]["exit_at"] is not None
+    assert basket_json["visits"][1]["exit_at"] is None
+    assert basket_json["visits"][1]["running"] is True
+    assert any(a["batch_id"] == "DUR-BT-1" for a in basket_json["batch_assignments"])
+
+    missing_basket = client.get("/api/baskets/DOES-NOT-EXIST-999")
+    assert missing_basket.status_code == 404
+
+    from fastapi.testclient import TestClient
+    unauth_client = TestClient(app)
+    assert unauth_client.get("/api/baskets/DUR-BS-1").status_code == 401
+
+
+def test_evidence_management_pairing_timeline_verify_and_exports(tmp_path):
+    from io import BytesIO
+    from pathlib import Path
+    import zipfile
+    from datetime import timedelta
+    from PIL import Image
+    from openpyxl import load_workbook
+    from app.core.config import get_settings
+    from app.core.time_utils import utc_now
+    from app.database.global_live_models import BasketImageEvidence
+    from app.database.session import session_scope
+
+    app = _setup_app()
+    client = login_client(app, "md_admin")
+
+    data_dir = Path(get_settings().data_dir)
+    ev_dir = data_dir / "evidence" / "test_basket"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    img1_path = ev_dir / "ev_entry_z1.jpg"
+    img2_path = ev_dir / "ev_exit_z1.jpg"
+    Image.new("RGB", (64, 48), color=(252, 92, 2)).save(img1_path, format="JPEG")
+    Image.new("RGB", (64, 48), color=(23, 23, 23)).save(img2_path, format="JPEG")
+
+    t0 = utc_now().replace(tzinfo=None)
+    with session_scope() as db:
+        db.query(BasketImageEvidence).delete()
+        e1 = BasketImageEvidence(
+            basket_id="EV-BS-1", batch_id="EV-BT-1", camera_id="CAM-01", zone_id="Z1",
+            visit_no=1, event_type="ZONE_ENTER", event_key="ev-key-1",
+            captured_at=t0 - timedelta(minutes=10), file_path=str(img1_path),
+            capture_status="SAVED", width=64, height=48,
+        )
+        e2 = BasketImageEvidence(
+            basket_id="EV-BS-1", batch_id="EV-BT-1", camera_id="CAM-01", zone_id="Z1",
+            visit_no=1, event_type="ZONE_EXIT", event_key="ev-key-2",
+            captured_at=t0 - timedelta(minutes=5), file_path=str(img2_path),
+            capture_status="SAVED", width=64, height=48,
+        )
+        e3 = BasketImageEvidence(
+            basket_id="EV-BS-1", batch_id="EV-BT-1", camera_id="CAM-01", zone_id="Z2",
+            visit_no=1, event_type="ZONE_ENTER", event_key="ev-key-3",
+            captured_at=t0 - timedelta(minutes=2), file_path=str(ev_dir / "missing.jpg"),
+            capture_status="SAVED", width=64, height=48,
+        )
+        e4 = BasketImageEvidence(
+            basket_id="EV-BS-OTHER", batch_id="EV-BT-2", camera_id="CAM-02", zone_id="Z3",
+            visit_no=1, event_type="ZONE_ENTER", event_key="ev-key-4",
+            captured_at=t0 - timedelta(minutes=1), file_path=str(img1_path),
+            capture_status="SAVED", width=64, height=48,
+        )
+        db.add_all([e1, e2, e3, e4])
+        db.flush()
+        id1, id2, id3 = e1.id, e2.id, e3.id
+
+    lst = client.get("/api/global-live/evidence/list?q=EV-BS-1")
+    assert lst.status_code == 200
+    lj = lst.json()
+    assert lj["summary"]["total_images"] == 4
+    assert lj["summary"]["filtered_captures"] == 3
+    assert lj["summary"]["baskets_with_evidence"] == 2
+
+    pairs = client.get("/api/global-live/evidence/baskets/EV-BS-1/pairs")
+    assert pairs.status_code == 200
+    pj = pairs.json()["pairs"]
+    assert len(pj) == 2
+    assert pj[0]["zone_id"] == "Z1" and pj[0]["pair_status"] == "PAIRED EVIDENCE"
+    assert pj[1]["zone_id"] == "Z2" and pj[1]["pair_status"] == "EXIT EVIDENCE NOT AVAILABLE"
+    assert all(p["basket_id"] == "EV-BS-1" for p in pj)
+
+    tl = client.get("/api/global-live/evidence/baskets/EV-BS-1/timeline")
+    assert tl.status_code == 200
+    assert tl.json()["total"] == 3
+    assert [x["event_label"] for x in tl.json()["items"]] == ["ENTRY", "EXIT", "ENTRY"]
+
+    v1 = client.get(f"/api/global-live/evidence/{id1}/verify")
+    assert v1.status_code == 200
+    assert v1.json()["verification_status"] == "SAVED SUCCESSFULLY"
+    assert len(v1.json()["sha256"]) == 64
+
+    v3 = client.get(f"/api/global-live/evidence/{id3}/verify")
+    assert v3.status_code == 200
+    assert v3.json()["verification_status"] == "MISSING EVIDENCE"
+
+    img_dl = client.get(f"/api/global-live/evidence/image/{id1}?download=1")
+    assert img_dl.status_code == 200
+    assert "attachment" in img_dl.headers.get("content-disposition", "")
+
+    csv_resp = client.get("/api/global-live/evidence/export.csv?q=EV-BS-1")
+    assert csv_resp.status_code == 200
+    assert "Evidence ID,Basket ID,Batch ID" in csv_resp.text
+
+    xlsx_resp = client.get("/api/global-live/evidence/export.xlsx?q=EV-BS-1")
+    assert xlsx_resp.status_code == 200
+    wb = load_workbook(BytesIO(xlsx_resp.content))
+    assert wb.active.max_row == 4
+
+    zip_resp = client.post("/api/global-live/evidence/export.zip", json={"evidence_ids": [id1, id2]})
+    assert zip_resp.status_code == 200
+    with zipfile.ZipFile(BytesIO(zip_resp.content)) as zf:
+        assert len(zf.namelist()) == 2
