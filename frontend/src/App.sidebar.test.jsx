@@ -37,7 +37,7 @@ function renderSidebar({ role = 'SUPER_ADMIN', expanded = true, path = '/' } = {
 }
 
 describe('Restructured Sidebar', () => {
-  it('defines the exact 10 MAIN MENU items and 3 MANAGEMENT items + Administration group', () => {
+  it('defines the exact 9 MAIN MENU items and 3 MANAGEMENT items + Administration group', () => {
     expect(navigation[0].title).toBe('MAIN MENU')
     expect(navigation[0].items.map((i) => i.label)).toEqual([
       'Dashboard',
@@ -47,8 +47,7 @@ describe('Restructured Sidebar', () => {
       'Zone & Tank Setup',
       'Batch Management',
       'Basket Image Capture',
-      'Process Monitoring',
-      'Alerts & Anomalies',
+      'Notification',
       'Digital Log Sheet',
     ])
     expect(navigation[1].title).toBe('MANAGEMENT')
@@ -63,7 +62,6 @@ describe('Restructured Sidebar', () => {
       'Audit Logs',
       'Password Recovery Requests',
       'Data Backup & Recovery',
-      'Notification Center',
     ])
   })
 
@@ -80,7 +78,7 @@ describe('Restructured Sidebar', () => {
     expect(html).toContain('Audit Logs')
     expect(html).toContain('Password Recovery Requests')
     expect(html).toContain('Data Backup &amp; Recovery')
-    expect(html).toContain('Notification Center')
+    expect(html).not.toContain('Alerts &amp; Anomalies')
     // Active item has orange indicator class
     expect(html).toContain('sidebar-link-active')
     // Bottom sidebar has single Live Connection, Profile, Help & Support, Logout
@@ -111,10 +109,11 @@ describe('Restructured Sidebar', () => {
     const userHtml = renderSidebar({ role: 'USER', expanded: true, path: '/' })
     expect(userHtml).toContain('Dashboard')
     expect(userHtml).toContain('AI Process Dashboard')
-    expect(userHtml).toContain('Process Monitoring')
+    expect(userHtml).not.toContain('Process Monitoring')
     expect(userHtml).toContain('Basket Image Capture')
     expect(userHtml).toContain('Digital Log Sheet')
-    expect(userHtml).toContain('Alerts &amp; Anomalies')
+    expect(userHtml).toContain('Notification')
+    expect(userHtml).not.toContain('Alerts &amp; Anomalies')
     expect(userHtml).toContain('Reports &amp; Analytics')
     expect(userHtml).not.toContain('Video Analysis')
     expect(userHtml).not.toContain('Camera Management')
@@ -129,7 +128,7 @@ describe('Restructured Sidebar', () => {
     expect(adminHtml).toContain('Administration')
     expect(adminHtml).toContain('User &amp; Admin Logs')
     expect(adminHtml).toContain('Password Recovery Requests')
-    expect(adminHtml).toContain('Notification Center')
+    expect(adminHtml).not.toContain('Notification Center')
     expect(adminHtml).not.toContain('System Settings')
     expect(adminHtml).not.toContain('Admin Management')
     expect(adminHtml).not.toContain('Audit Logs')

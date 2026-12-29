@@ -229,7 +229,7 @@ def _encode_preview(frame, settings) -> tuple[bytes, int, int]:
     height, width = frame.shape[:2]
     if width > settings.camera_preview_width:
         target_height = max(1, round(height * settings.camera_preview_width / width))
-        frame = cv2.resize(frame, (settings.camera_preview_width, target_height), interpolation=cv2.INTER_AREA)
+        frame = cv2.resize(frame, (settings.camera_preview_width, target_height), interpolation=cv2.INTER_LINEAR)
         height, width = frame.shape[:2]
     ok, encoded = cv2.imencode(
         ".jpg",
@@ -252,6 +252,7 @@ class CameraStreamSession:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._sequence = 0
+        self._raw_seq = 0
         self._jpeg: bytes | None = None
         self._orig_frame = None
         self._width = 0          # encoded/preview frame width (what clients receive)
@@ -264,6 +265,8 @@ class CameraStreamSession:
         self._last_frame_at: datetime | None = None
         self._last_seq_at: float | None = None
         self._camera_fps: float = 0.0
+        self._source_fps: float = 0.0
+        self._reconnect_count: int = 0
         self._has_frame = False
         self._clients = 0
         self._idle_since: float | None = None
@@ -320,8 +323,12 @@ class CameraStreamSession:
                     if getter:
                         self._orig_width = int(getter(cv2.CAP_PROP_FRAME_WIDTH) or 0)
                         self._orig_height = int(getter(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                        reported_fps = float(getter(cv2.CAP_PROP_FPS) or 0.0)
+                        self._source_fps = reported_fps if 1.0 <= reported_fps <= 60.0 else 0.0
                     last_encoded_at = 0.0
-                    frame_interval = 1.0 / settings.camera_preview_fps
+                    # True 1x CCTV playback: follow the camera's reported FPS when valid, otherwise never throttle below 15 FPS.
+                    target_preview_fps = self._source_fps if self._source_fps >= 1.0 else max(float(settings.camera_preview_fps), 15.0)
+                    frame_interval = 1.0 / min(max(target_preview_fps, 1.0), 30.0)
 
                     while not self._stop.is_set():
                         with self._condition:
@@ -334,17 +341,19 @@ class CameraStreamSession:
                             raise RuntimeError("No frames received from camera")
 
                         now = time.monotonic()
+                        # Always publish the latest raw frame into the bounded 1-slot buffer for AI detection.
+                        with self._condition:
+                            self._orig_frame = frame
+                            self._raw_seq += 1
+
                         remaining = frame_interval - (now - last_encoded_at)
-                        # --- 1x playback fix ---
-                        # Inga sleep panna koodadhu: camera frames buffer-la serndhu video slow aagum.
-                        # Ella frame-um padichu, preview time varaadha frame-a mattum skip pannrom.
+                        # Never sleep here: drain camera buffer continuously and only throttle JPEG encoding.
                         if remaining > 0:
                             continue
 
                         jpeg, width, height = _encode_preview(frame, settings)
                         with self._condition:
                             self._jpeg = jpeg
-                            self._orig_frame = frame
                             self._width = width
                             self._height = height
                             self._sequence += 1
@@ -386,6 +395,8 @@ class CameraStreamSession:
                 if idle_exit:
                     break
                 if not self._stop.wait(retry_delay):
+                    with self._condition:
+                        self._reconnect_count += 1
                     retry_delay = min(retry_delay * 2, settings.camera_reconnect_max_s)
         except Exception as exc:
             logger.warning("Camera stream %s could not initialize (%s)", self.camera_id, type(exc).__name__)
@@ -399,6 +410,16 @@ class CameraStreamSession:
                 self._condition.notify_all()
                 if restart:
                     self._start_locked()
+
+    def latest_raw_frame(self, last_seq: int = 0) -> tuple[object | None, int, dict]:
+        """Non-blocking latest-frame read for AI detection (zero JPEG decode, minimal lock hold)."""
+        with self._condition:
+            frame = self._orig_frame
+            raw_seq = self._raw_seq
+        status = self.status()
+        if frame is None or raw_seq == last_seq:
+            return None, raw_seq, status
+        return frame, raw_seq, status
 
     @property
     def original_dimensions(self) -> tuple[int, int]:
@@ -432,6 +453,10 @@ class CameraStreamSession:
                     state = "RECONNECTING"
                     error = "No recent frames received"
             orig_w, orig_h = self.original_dimensions
+            frame_age_ms = (
+                round(max(0.0, (utc_now() - last_frame_at).total_seconds() * 1000.0), 1)
+                if last_frame_at is not None else None
+            )
             return {
                 "camera_id": self.camera_id,
                 "status": state,
@@ -442,6 +467,9 @@ class CameraStreamSession:
                 "original_width": orig_w or None,
                 "original_height": orig_h or None,
                 "camera_fps": round(self._camera_fps, 2),
+                "source_fps": round(self._source_fps, 2) if self._source_fps else None,
+                "frame_age_ms": frame_age_ms,
+                "reconnect_count": self._reconnect_count,
                 "sequence": self._sequence,
             }
 

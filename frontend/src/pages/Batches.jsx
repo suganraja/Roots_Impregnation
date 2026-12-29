@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Package, Download } from 'lucide-react'
 import { api, fmtDur, usePoll, ZONE_NAMES } from '../api.jsx'
 import { ZONE_DEFINITIONS } from '../assets/zones/index.js'
-import { formatDateTime, formatIST } from '../time.js'
+import { formatDateTime, formatIST, parseTimestamp } from '../time.js'
 import { Banner, StatusBadge } from '../components/ui.jsx'
 import { PageHeader } from '../components/common.jsx'
 import BatchReportViewer from '../components/BatchReportViewer.jsx'
@@ -28,6 +28,28 @@ function formatVisitTimeDifference(row) {
     return row.diff_kind === 'overdue' ? `${fmtDur(diffS)} overdue` : `${fmtDur(diffS)} remaining`
   }
   return row.diff_kind === 'early' ? `${fmtDur(diffS)} early` : `${fmtDur(diffS)} late`
+}
+
+function computeTransitDurations(rows) {
+  const byBasket = new Map()
+  for (const row of rows) {
+    if (!row?.basket_id) continue
+    if (!byBasket.has(row.basket_id)) byBasket.set(row.basket_id, [])
+    byBasket.get(row.basket_id).push(row)
+  }
+  const transitById = new Map()
+  for (const visits of byBasket.values()) {
+    visits.sort((a, b) => String(a.entry_at_iso || '').localeCompare(String(b.entry_at_iso || '')))
+    for (let i = 1; i < visits.length; i += 1) {
+      const prevExit = visits[i - 1]?.exit_at_iso ? parseTimestamp(visits[i - 1].exit_at_iso) : null
+      const curEntry = visits[i]?.entry_at_iso ? parseTimestamp(visits[i].entry_at_iso) : null
+      if (prevExit && curEntry) {
+        const diffS = Math.max(0, Math.round((curEntry.getTime() - prevExit.getTime()) / 1000))
+        transitById.set(visits[i].id, diffS)
+      }
+    }
+  }
+  return transitById
 }
 
 export default function Batches() {
@@ -77,6 +99,7 @@ export default function Batches() {
 
   const summary = data?.summary
   const items = data?.items || []
+  const transitById = useMemo(() => computeTransitDurations(items), [items])
   const totalVisits = data?.total ?? summary?.filtered_visits ?? 0
   const totalPages = data?.pages ?? 1
   const exportHref = `/api/master-dashboard/tank-duration-monitoring/export?${exportParams}`
@@ -242,6 +265,7 @@ export default function Batches() {
                   <th>Entry Date &amp; Time</th>
                   <th>Exit Date &amp; Time</th>
                   <th>Actual Duration</th>
+                  <th>Transit Duration</th>
                   <th>Configured Time Limit</th>
                   <th>Time Difference</th>
                   <th>Status</th>
@@ -285,6 +309,7 @@ export default function Batches() {
                         {row.exit_at ? row.exit_at : <span className="font-semibold text-[#FC5C02]">In Tank</span>}
                       </td>
                       <td className="font-mono font-semibold">{fmtDur(row.actual_s)}</td>
+                      <td className="font-mono text-neutral-600">{transitById.has(row.id) ? fmtDur(transitById.get(row.id)) : '—'}</td>
                       <td className="font-mono">
                         {row.limit_s != null ? fmtDur(row.limit_s) : 'Not Configured'}
                       </td>
@@ -299,7 +324,7 @@ export default function Batches() {
                 })}
                 {items.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-sm text-neutral-500">
+                    <td colSpan={10} className="py-8 text-center text-sm text-neutral-500">
                       {err ? 'Unable to load production visit records.' : 'No confirmed tank visit records match the selected filters.'}
                     </td>
                   </tr>

@@ -50,8 +50,7 @@ export const navigation = [
       { to: '/zones', label: 'Zone & Tank Setup', icon: Layers },
       { to: '/batches', label: 'Batch Management', icon: Package },
       { to: '/basket-evidence', label: 'Basket Image Capture', icon: ImageIcon },
-      { to: '/process', label: 'Process Monitoring', icon: Activity },
-      { to: '/alerts', label: 'Alerts & Anomalies', icon: Bell },
+      { to: '/notifications', label: 'Notification', icon: BellRing },
       { to: '/digital-dashboard', label: 'Digital Log Sheet', icon: FileSpreadsheet },
     ],
   },
@@ -71,7 +70,6 @@ export const administrationItems = [
   { to: '/audit', label: 'Audit Logs', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
   { to: '/recovery-requests', label: 'Password Recovery Requests', icon: ShieldCheck, roles: ['ADMIN', 'SUPER_ADMIN'] },
   { to: '/backup', label: 'Data Backup & Recovery', icon: Database, roles: ['SUPER_ADMIN'] },
-  { to: '/notifications', label: 'Notification Center', icon: BellRing, roles: ['ADMIN', 'SUPER_ADMIN'] },
 ]
 
 const routePageMeta = {
@@ -913,8 +911,8 @@ export function Shell() {
               <Route path="/zones" element={<ZoneSetup />} />
               <Route path="/batches" element={<Batches />} />
               <Route path="/basket-evidence" element={<BasketImageCapture />} />
-              <Route path="/process" element={<ProcessMonitoring />} />
-              <Route path="/alerts" element={<Alerts />} />
+              <Route path="/process" element={<Navigate to="/live" replace />} />
+              <Route path="/alerts" element={<Navigate to="/notifications" replace />} />
               <Route path="/reports" element={<Reports />} />
               <Route path="/shifts" element={<Shifts />} />
               <Route path="/users" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><AccountManagement endpoint="/api/users/" accountRole="USER" title="User Management" description="Manage user accounts according to your account role and permissions." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />

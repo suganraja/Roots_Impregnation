@@ -156,3 +156,58 @@ class ProductionTarget(Base):
     target_cycle_time_s: Mapped[float] = mapped_column(Integer, default=900)
     updated_by: Mapped[str] = mapped_column(String(80), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+# ---------- PRODUCT & PROCESS RECIPE MASTER ----------
+class ProductMaster(Base):
+    """Permanent normalized product master for the Digital Impregnation Log Sheet."""
+    __tablename__ = "product_masters"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    part_no: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    part_name: Mapped[str] = mapped_column(String(160), index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_by: Mapped[str] = mapped_column(String(80), default="")
+    updated_by: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ProductPart(Base):
+    """Additive normalized Part Number / Part Name pairs belonging to a ProductMaster."""
+    __tablename__ = "product_parts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product_masters.id"), index=True)
+    part_no: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    part_name: Mapped[str] = mapped_column(String(160), index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ProductRecipeVersion(Base):
+    """Immutable versioned process recipe standards belonging to a ProductMaster."""
+    __tablename__ = "product_recipe_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    product_id: Mapped[int] = mapped_column(Integer, index=True)
+    recipe_name: Mapped[str] = mapped_column(String(120), default="Standard Recipe")
+    version_no: Mapped[int] = mapped_column(Integer, default=1)
+    version_label: Mapped[str] = mapped_column(String(32), default="v1")
+    effective_date: Mapped[str] = mapped_column(String(20), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(80), default="")
+    updated_by: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+# ---------- USER APPROVAL ROLE MAPPING (DIGITAL LOG SHEET) ----------
+class UserApprovalRole(Base):
+    """Additive per-user approval responsibility mapping without modifying the users table."""
+    __tablename__ = "user_approval_roles"
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    approval_roles: Mapped[list] = mapped_column(JSON, default=list)  # subset of OPERATOR, LINE_LEADER, SECTION_INCHARGE, QA
+    assigned_by: Mapped[str] = mapped_column(String(80), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

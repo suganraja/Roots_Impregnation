@@ -11,29 +11,31 @@ from openpyxl.worksheet.properties import PageSetupProperties
 # (key, label, group heading, type, width)   type: n = number, t = text, x = time (text)
 # NOTE: frontend DigitalDashboard.jsx-la irukka COLS-oda keys same-ah irukkanum
 ROW_COLS = [
-    ("time_from", "From", "Time", "x", 9),
-    ("time_to", "To", "Time", "x", 9),
-    ("part_no", "Part no", "Part", "t", 11),
-    ("part_name", "Part name", "Part", "t", 22),
-    ("planned_qty", "Planned qty", "Qty", "n", 10),
-    ("prod_qty", "Production qty", "Qty", "n", 11),
-    ("resin_ratio", "Ltr : gm", "Resin & Vazza mixing ratio", "t", 11),
-    ("dry_cycle_min", "Cycle time (min)", "Dry vacuum cycle time", "n", 10),
-    ("dry_vacuum_hg", "Vacuum pressure (Hg)", "Dry vacuum cycle time", "t", 11),
-    ("wet_resin_level", 'Resin level 1" above', "Wet vacuum cycle time", "t", 11),
-    ("wet_cycle_min", "Cycle time (min)", "Wet vacuum cycle time", "n", 10),
-    ("pressure_kgcm2", "Pressure (kg/cm²)", "Pressure cycle time", "n", 10),
-    ("pressure_cycle_min", "Cycle time (min)", "Pressure cycle time", "n", 10),
-    ("drain_curing_min", "Drain tank resin curing (min)", "Energy meter reading", "n", 12),
-    ("cold_wash_min", "Cold wash cycle (min)", "Energy meter reading", "n", 11),
-    ("hot_cure_temp", "Hot cure water temp (°C)", "Energy meter reading", "n", 11),
-    ("hot_cure_min", "Hot cure cycle (min)", "Hot cure", "n", 10),
-    ("air_cleaning_qty", "Air cleaning qty", "Final qty (nos)", "n", 10),
-    ("blue_mark_qty", "Blue mark qty", "Final qty (nos)", "n", 10),
-    ("inspection_qty", "Inspection qty", "Final qty (nos)", "n", 10),
+    ("time_from", "From Time", "Time", "x", 9),
+    ("time_to", "To Time", "Time", "x", 9),
+    ("part_no", "Part No", "Part", "t", 11),
+    ("part_name", "Part Name", "Part", "t", 22),
+    ("planned_qty", "Planned Qty", "Qty", "n", 10),
+    ("prod_qty", "Production Qty", "Qty", "n", 11),
+    ("resin_ratio_ltr", "Resin Litre", "Resin & Vazza Mixing Ratio", "n", 10),
+    ("resin_ratio_gm", "Vazza Gram", "Resin & Vazza Mixing Ratio", "n", 10),
+    ("dry_cycle_min", "Dry Vacuum Cycle Time (min)", "Dry Vacuum", "n", 11),
+    ("dry_vacuum_hg", "Vacuum Pressure (Hg)", "Dry Vacuum", "t", 11),
+    ("wet_resin_level", 'Resin Level (1" above)', "Wet Vacuum", "t", 12),
+    ("wet_cycle_min", "Wet Vacuum Cycle Time (min)", "Wet Vacuum", "n", 11),
+    ("pressure_kgcm2", "Pressure (kg/cm²)", "Pressure Cycle", "n", 10),
+    ("pressure_cycle_min", "Pressure Cycle Time (min)", "Pressure Cycle", "n", 11),
+    ("drain_curing_min", "Drain Tank Resin Curing Time (min)", "Drain / Cold Wash", "n", 12),
+    ("cold_wash_min", "Cold Wash Cycle Time (min)", "Drain / Cold Wash", "n", 11),
+    ("hot_cure_temp", "Hot Cure Water Temp (°C)", "Hot Cure", "n", 11),
+    ("hot_cure_min", "Hot Cure Cycle Time (min)", "Hot Cure", "n", 10),
+    ("energy_meter_reading", "Energy Meter Reading", "Energy", "t", 12),
+    ("air_cleaning_qty", "Air Cleaning Qty", "Final Qty (nos)", "n", 10),
+    ("blue_mark_qty", "Blue Mark Qty", "Final Qty (nos)", "n", 10),
+    ("inspection_qty", "Inspection Qty", "Final Qty (nos)", "n", 10),
 ]
-# batch_ref = detected RCPL batch id (auto-fill panna podhu), Excel-la kaattaathu
-ROW_FIELDS = [c[0] for c in ROW_COLS] + ["batch_ref"]
+# batch_ref = detected RCPL batch id; resin_ratio preserved for backward compatibility with older saved sheets
+ROW_FIELDS = [c[0] for c in ROW_COLS] + ["resin_ratio", "batch_ref"]
 
 # ---------- FOOTER + SIGNATURE KEYS ----------
 FOOTER_KEYS = ["resin_capacity", "total_batch", "running_time", "idle_time", "idle_reason", "chiller_temp", "gel_test",

@@ -90,7 +90,7 @@ app.include_router(users.router)
 app.include_router(admins.router)
 app.include_router(logs.router)
 app.include_router(recovery.router)
-for r in (uploads.router, cameras.router, sessions.router, batches.router, digital_log.router, machines.router,   # digital_log = Digital Log Sheet
+for r in (uploads.router, cameras.router, sessions.router, batches.router, digital_log.products_router, digital_log.router, machines.router,   # products_router registered strictly before digital_log.router
           shifts.router, analytics.router, audit.router, system_settings.router, backup.router,
           notifications.router, help_support.router, profile.router, connection.router, global_live.router,
           global_live_runtime.router, memory_video.router, evidence.router, water_monitoring.router,

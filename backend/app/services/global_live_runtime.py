@@ -134,19 +134,37 @@ class CameraWorker:
         zone_versions: dict[str, int] = {}
         prev_zone_by_track: dict[int, str] = {}
         previous_jpeg = None
+        last_raw_seq = 0
         tracking_lost = False
         last_seq: int | None = None
         dropped_frames = 0
         ema_inf_fps = 0.0
         last_inf_at: float | None = None
+        min_ai_interval = 1.0 / max(1.0, float(settings.camera_preview_fps))
 
         while not self._stop.is_set():
             try:
                 session = camera_stream_manager.get_or_start(self.camera_id)
-                jpeg, _, _, _, _ = session.snapshot(
-                    (settings.camera_open_timeout_ms + settings.camera_read_timeout_ms) / 1000 + 2
-                )
-                camera_status = session.status()
+                use_raw = hasattr(session, "latest_raw_frame")
+                jpeg = None
+                frame = None
+                if use_raw:
+                    raw_frame, raw_seq, camera_status = session.latest_raw_frame(last_raw_seq)
+                    if camera_status["status"] == "ONLINE":
+                        if raw_frame is None or raw_seq == last_raw_seq:
+                            self._stop.wait(0.05)
+                            continue
+                        now_ai = time.monotonic()
+                        if last_inf_at is not None and (now_ai - last_inf_at) < min_ai_interval:
+                            self._stop.wait(min(0.05, min_ai_interval - (now_ai - last_inf_at)))
+                            continue
+                        frame = raw_frame
+                        last_raw_seq = raw_seq
+                else:
+                    jpeg, _, _, _, _ = session.snapshot(
+                        (settings.camera_open_timeout_ms + settings.camera_read_timeout_ms) / 1000 + 2
+                    )
+                    camera_status = session.status()
                 if camera_status["status"] != "ONLINE":
                     if not tracking_lost:
                         tracker = None
@@ -172,14 +190,14 @@ class CameraWorker:
                         })
                     self._stop.wait(0.25)
                     continue
-                if jpeg == previous_jpeg:
-                    self._stop.wait(0.1)
-                    continue
-                previous_jpeg = jpeg
-
-                frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
                 if frame is None:
-                    raise RuntimeError("Could not decode camera preview frame")
+                    if jpeg == previous_jpeg:
+                        self._stop.wait(0.1)
+                        continue
+                    previous_jpeg = jpeg
+                    frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if frame is None:
+                        raise RuntimeError("Could not decode camera preview frame")
                 if tracker is None:
                     tracker = ByteTrackSession(settings.camera_preview_fps)
                 now = time.monotonic()
