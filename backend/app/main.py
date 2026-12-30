@@ -40,7 +40,21 @@ async def lifespan(app: FastAPI):
     runtime_lifecycle_lock = threading.Lock()
     runtime_shutting_down = False
 
+    def preconnect_cameras() -> None:
+        # Start all 5 camera streams concurrently BEFORE waiting on PyTorch/YOLO model load.
+        # Each camera owns its own independent thread and never blocks FastAPI lifespan yield.
+        for camera_no in range(1, 6):
+            with runtime_lifecycle_lock:
+                if runtime_shutting_down:
+                    return
+            cam_id = f"CAM-{camera_no:02d}"
+            try:
+                camera_stream_manager.get_or_start(cam_id).acquire()
+            except Exception:
+                pass
+
     def start_detection_runtime() -> None:
+        preconnect_cameras()
         try:
             get_model()                       # load best.pt once, verify class mapping
             with runtime_lifecycle_lock:

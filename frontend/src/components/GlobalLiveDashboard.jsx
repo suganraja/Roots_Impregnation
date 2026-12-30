@@ -105,31 +105,40 @@ export async function refreshGlobalLiveData(
   const activeRequests = includeReport
     ? requests
     : requests.filter(([key]) => key !== 'report')
-  const failures = await Promise.all(activeRequests.map(async ([key, path, transform]) => {
-    if (signal?.aborted) return null
-    onEndpointStatus?.(key, { state: 'loading', error: '' })
-    try {
-      const data = await request(path, {
-        signal,
-        timeoutMs: key === 'report' ? 20000 : 12000,
-      })
-      if (signal?.aborted) return null
-      updateState(key, transform ? transform(data) : data)
-      onEndpointStatus?.(key, {
-        state: 'ready',
-        error: '',
-        lastSuccessAt: new Date().toISOString(),
-      })
-      return null
-    } catch (error) {
-      if (signal?.aborted || error?.name === 'AbortError') return null
-      const message = formatEndpointError(error)
-      onEndpointStatus?.(key, { state: 'error', error: message })
-      return `${key}: ${message}`
+  // Bound concurrency to 2 so polling never starves the browser's 6-connection HTTP/1.1 limit
+  // while 5 persistent MJPEG camera streams are open simultaneously.
+  const failures = []
+  let nextIndex = 0
+  const workerCount = Math.min(2, activeRequests.length)
+  const runWorker = async () => {
+    while (nextIndex < activeRequests.length) {
+      const idx = nextIndex++
+      const [key, path, transform] = activeRequests[idx]
+      if (signal?.aborted) return
+      onEndpointStatus?.(key, { state: 'loading', error: '' })
+      try {
+        const data = await request(path, {
+          signal,
+          timeoutMs: key === 'report' ? 20000 : 12000,
+        })
+        if (signal?.aborted) return
+        updateState(key, transform ? transform(data) : data)
+        onEndpointStatus?.(key, {
+          state: 'ready',
+          error: '',
+          lastSuccessAt: new Date().toISOString(),
+        })
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') return
+        const message = formatEndpointError(error)
+        onEndpointStatus?.(key, { state: 'error', error: message })
+        failures.push(`${key}: ${message}`)
+      }
     }
-  }))
+  }
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
 
-  return failures.filter(Boolean)
+  return failures
 }
 
 function CameraCard({ camera, zones, zonesStatus }) {
@@ -138,13 +147,22 @@ function CameraCard({ camera, zones, zonesStatus }) {
   const height = camera.frame_height || 360
   const detections = camera.detections || []
   const lastFrame = parseTimestamp(camera.last_frame_at)
-  const frameIsStale = camera.status === 'CONNECTED'
+  const streamStatus = camera.camera_stream_status
+  const frameIsStale = (streamStatus === 'ONLINE' || camera.status === 'CONNECTED')
     && (!lastFrame || Date.now() - lastFrame.getTime() > 15000)
-  const displayStatus = frameIsStale
-    ? 'RECONNECTING'
-    : camera.status === 'CONNECTED' && !camera.last_frame_at
-      ? 'DISCONNECTED'
-      : camera.status || 'DISCONNECTED'
+  const displayStatus = streamStatus === 'STALE' || frameIsStale
+    ? 'STALE'
+    : streamStatus === 'ONLINE'
+      ? 'CONNECTED'
+      : streamStatus === 'ERROR'
+        ? 'ERROR'
+        : streamStatus === 'CONNECTING'
+          ? 'CONNECTING'
+          : streamStatus === 'RECONNECTING'
+            ? 'RECONNECTING'
+            : camera.status === 'CONNECTED' && !camera.last_frame_at
+              ? 'CONNECTING'
+              : camera.status || 'OFFLINE'
 
   return (
     <article className="rd-panel !p-0 overflow-hidden">
@@ -166,12 +184,12 @@ function CameraCard({ camera, zones, zonesStatus }) {
               : 'bg-amber-100 text-amber-800'
         }`}>{displayStatus}</span>
       </header>
-      <div className="relative overflow-hidden bg-slate-950">
+      <div className="relative aspect-video w-full overflow-hidden bg-slate-950">
         <StreamImg
           ref={imageRef}
           src={`/api/global-live/cameras/${camera.camera_id}/stream`}
           alt={`${camera.camera_id} live feed`}
-          className="block h-auto w-full"
+          className="block h-full w-full object-contain"
           onError={event => {
             event.currentTarget.dataset.streamError = 'true'
           }}
@@ -223,7 +241,7 @@ function CameraCard({ camera, zones, zonesStatus }) {
         <span>AI {camera.inference_fps != null ? `${Number(camera.inference_fps).toFixed(1)} fps` : 'NOT AVAILABLE'}</span>
         <span>{camera.inference_latency_ms != null ? `${Math.round(Number(camera.inference_latency_ms))} ms` : 'NOT AVAILABLE'}</span>
         <span>Lag {camera.ai_lag_s != null ? `${Number(camera.ai_lag_s).toFixed(1)} s` : 'NOT AVAILABLE'}</span>
-        <span>Dropped {camera.dropped_frames != null ? camera.dropped_frames : 'NOT AVAILABLE'}</span>
+        <span>AI Skipped {camera.dropped_frames != null ? camera.dropped_frames : 'NOT AVAILABLE'}</span>
         <span>Seq {camera.sequence != null ? camera.sequence : 'NOT AVAILABLE'}</span>
       </div>
     </article>
@@ -669,7 +687,11 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
                 </div>
                 <div className="flex justify-between text-[10px]">
                   <span>{ev.captured_at || '—'}</span>
-                  <span>{ev.capture_status}</span>
+                  <span title={ev.verification_error || undefined}>
+                    {ev.verification_status === 'MISSING EVIDENCE'
+                      ? 'MISSING_EVIDENCE'
+                      : ev.capture_status}
+                  </span>
                 </div>
               </div>
             </button>

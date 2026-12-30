@@ -1,15 +1,47 @@
 """Central configuration. Every value can be overridden from backend/.env or the environment."""
 from functools import lru_cache
+import os
 from pathlib import Path
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from cryptography.fernet import Fernet
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE = BACKEND_DIR / ".env"
+
+
+def _load_dotenv_stdlib(env_path: Path) -> bool:
+    """Populate os.environ from .env without requiring python-dotenv.
+
+    Real environment variables always win (os.environ.setdefault).
+    Never prints, logs, or exposes values.
+    """
+    if not env_path.is_file():
+        return False
+    for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key:
+            os.environ.setdefault(key, val)
+    return True
+
+
+_load_dotenv_stdlib(ENV_FILE)
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=str(BACKEND_DIR / ".env"), extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_FILE),
+        env_file_encoding="utf-8-sig",
+        case_sensitive=False,
+        extra="ignore",
+    )
 
     model_path: str = str(BACKEND_DIR / "models" / "best.pt")
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'RCPL_FULL.db').as_posix()}"

@@ -16,16 +16,19 @@ from ..detection.detector import ByteTrackSession, Detector, EXPECTED_CLASSES, g
 from ..services.camera_stream import camera_stream_manager
 from ..services.evidence_capture_service import evidence_capture_service
 from ..services.global_live_coordinator import global_live_coordinator
-from ..services.tank_water_observer import tank_water_observer
+from ..services.tank_water_observer import WATER_OBSERVER_INTERVAL_S, tank_water_observer
+from ..services.water_monitoring_service import WATER_MONITORED_ZONES
 from ..services.zone_config_service import get_camera_with_zones
 from ..tracking.association import appearance_signature
 from ..websocket.hub import hub
 from ..zones.geometry import Zone, ZoneSet
+from ..zones.store import CAMERA_ZONE_MAP
 
 logger = logging.getLogger(__name__)
 CAMERA_IDS = tuple(f"CAM-{index:02d}" for index in range(1, 6))
 CLASS_STABILITY_OBSERVATIONS = 3
 CLASS_STATE_TTL_SECONDS = 30.0
+WATER_OFFLINE_GRACE_S = 15.0
 
 
 def _stable_class(class_states: dict, track_id: int, class_id: int, now: float) -> int | None:
@@ -71,7 +74,12 @@ class CameraWorker:
         self.tracker_session = str(uuid.uuid4())
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._water_thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._latest_exclude_bboxes: list[list[float]] = []
+        self._has_water_zones: bool = any(
+            z in WATER_MONITORED_ZONES for z in CAMERA_ZONE_MAP.get(camera_id, [])
+        )
         self._latest: dict = {
             "camera_id": camera_id,
             "status": "DISCONNECTED",
@@ -102,17 +110,78 @@ class CameraWorker:
             self._thread = None
             self._set(status="ERROR", error=f"{type(exc).__name__}: {exc}")
             raise
+        if self._has_water_zones and (self._water_thread is None or not self._water_thread.is_alive()):
+            self._water_thread = threading.Thread(
+                target=self._water_loop, name=f"water-observer-{self.camera_id}", daemon=True
+            )
+            self._water_thread.start()
         return True
 
     def stop(self, timeout: float = 3) -> bool:
         self._stop.set()
         thread = self._thread
+        water_thread = self._water_thread
         if thread and thread is not threading.current_thread():
             thread.join(timeout=timeout)
-        stopped = thread is None or not thread.is_alive()
+        if water_thread and water_thread is not threading.current_thread():
+            water_thread.join(timeout=timeout)
+        stopped = (thread is None or not thread.is_alive()) and (
+            water_thread is None or not water_thread.is_alive()
+        )
         if stopped:
             self._set(status="DISCONNECTED", error=None)
         return stopped
+
+    def _water_loop(self) -> None:
+        """Independent tank-water observer loop — never waits for YOLO inference."""
+        last_raw_seq = 0
+        zone_refresh_at = 0.0
+        zone_set = ZoneSet([])
+        offline_since: float | None = None
+        offline_reported = False
+        poll_interval = max(0.5, float(WATER_OBSERVER_INTERVAL_S))
+
+        while not self._stop.is_set():
+            try:
+                now = time.monotonic()
+                session = camera_stream_manager.get_or_start(self.camera_id)
+                raw_frame, raw_seq, cam_status = session.latest_raw_frame(last_raw_seq)
+                if cam_status.get("status") != "ONLINE":
+                    if offline_since is None:
+                        offline_since = now
+                    elif (not offline_reported) and (now - offline_since >= WATER_OFFLINE_GRACE_S):
+                        tank_water_observer.observe_camera_offline(self.camera_id)
+                        offline_reported = True
+                    self._stop.wait(0.5)
+                    continue
+
+                offline_since = None
+                offline_reported = False
+                if raw_frame is None or raw_seq == last_raw_seq:
+                    self._stop.wait(0.25)
+                    continue
+                last_raw_seq = raw_seq
+
+                if now >= zone_refresh_at:
+                    try:
+                        zone_set, _ = _zones_for(self.camera_id)
+                    except Exception:
+                        logger.exception("Water observer could not load zones for %s", self.camera_id)
+                    zone_refresh_at = now + 5.0
+
+                if zone_set.zones:
+                    with self._lock:
+                        exclude_bboxes = list(self._latest_exclude_bboxes)
+                    tank_water_observer.observe_camera_frame(
+                        self.camera_id,
+                        raw_frame,
+                        zone_set,
+                        utc_now(),
+                        exclude_bboxes=exclude_bboxes,
+                    )
+            except Exception:
+                logger.exception("Independent water observer failed for %s", self.camera_id)
+            self._stop.wait(poll_interval)
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -173,7 +242,6 @@ class CameraWorker:
                         self.tracker_session = str(uuid.uuid4())
                         self._set(tracker_session=self.tracker_session)
                         global_live_coordinator.mark_camera_lost(self.camera_id)
-                        tank_water_observer.observe_camera_offline(self.camera_id)
                         tracking_lost = True
                     source_status = camera_status["status"]
                     worker_status = (
@@ -290,20 +358,18 @@ class CameraWorker:
                         "_identity_signature": signature.tolist() if signature is not None else None,
                     })
                 tracking_lost = False
-                if zone_set.zones:
-                    try:
-                        tank_water_observer.observe_camera_frame(
-                            self.camera_id,
-                            frame,
-                            zone_set,
-                            utc_now(),
-                            exclude_bboxes=[d["bbox"] for d in detections],
-                        )
-                    except Exception:
-                        logger.exception("Water observer failed for %s", self.camera_id)
+                # Share latest detected basket boxes with the independent water observer thread
+                # so entering/leaving baskets stay masked out without blocking water observation on YOLO.
+                with self._lock:
+                    self._latest_exclude_bboxes = [list(d["bbox"]) for d in detections]
                 events = global_live_coordinator.observe_frame(self.camera_id, detections)
                 if events:
                     hd_jpeg, hd_w, hd_h = session.encode_original_jpeg(quality=92)
+                    if hd_jpeg is None and frame is not None:
+                        ok_ev, buf_ev = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                        if ok_ev:
+                            hd_jpeg = buf_ev.tobytes()
+                            hd_h, hd_w = frame.shape[:2]
                     for ev in events:
                         evidence_capture_service.enqueue_event_image(
                             ev,

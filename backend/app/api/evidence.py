@@ -29,18 +29,89 @@ router = APIRouter(
 )
 
 
+_HISTORICAL_EVIDENCE_ROOTS: tuple[Path, ...] = (
+    Path(r"C:\Users\pc\Documents\ROOTS\Roots_Impregnation\backend\data\evidence"),
+)
+
+
+def _approved_evidence_roots() -> list[tuple[Path, Path]]:
+    """Return (data_dir, resolved_evidence_root) pairs: active first, then read-only historical."""
+    active_data_dir = Path(get_settings().data_dir).resolve()
+    roots: list[tuple[Path, Path]] = [(active_data_dir, (active_data_dir / "evidence").resolve())]
+    for hist_ev_root in _HISTORICAL_EVIDENCE_ROOTS:
+        resolved = hist_ev_root.resolve()
+        if resolved != roots[0][1]:
+            roots.append((resolved.parent, resolved))
+    return roots
+
+
 def _resolve_evidence_file(row: BasketImageEvidence) -> tuple[Path | None, str | None]:
-    """Resolve evidence file path safely within data_dir/evidence without exposing paths."""
+    """Resolve evidence file read-only inside approved evidence directories.
+
+    Checks:
+      1. Exact stored path (absolute or relative, with or without leading 'evidence/').
+      2. Constrained nested filename lookup filtered by basket_id (and batch_id if present).
+         Ambiguous (>1) matches are rejected — never serves an arbitrary basket image.
+    """
     if not row.file_path:
         return None, "No file path recorded"
     try:
-        data_dir = Path(get_settings().data_dir)
-        evidence_root = (data_dir / "evidence").resolve()
         raw_path = Path(row.file_path)
-        candidate = (raw_path if raw_path.is_absolute() else data_dir / raw_path).resolve()
-        if not candidate.is_relative_to(evidence_root):
+        approved = _approved_evidence_roots()
+        if raw_path.is_absolute():
+            candidate = raw_path.resolve()
+            if any(candidate.is_relative_to(ev_root) for _, ev_root in approved):
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate, None
+                return candidate, None
             return None, "Invalid evidence path"
-        return candidate, None
+
+        # Reject any explicit traversal segments early before probing disk.
+        if ".." in raw_path.parts:
+            return None, "Invalid evidence path"
+
+        first_valid: Path | None = None
+        for data_dir, ev_root in approved:
+            for base, rel in ((data_dir, raw_path), (ev_root, raw_path)):
+                candidate = (base / rel).resolve()
+                if not candidate.is_relative_to(ev_root):
+                    return None, "Invalid evidence path"
+                if first_valid is None:
+                    first_valid = candidate
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate, None
+
+        # Constrained nested lookup by filename + basket_id (optional batch_id tie-break)
+        filename = raw_path.name
+        if filename and row.basket_id:
+            matches: list[Path] = []
+            seen: set[Path] = set()
+            for _, ev_root in approved:
+                if not ev_root.is_dir():
+                    continue
+                for hit in ev_root.rglob(filename):
+                    try:
+                        resolved = hit.resolve()
+                    except OSError:
+                        continue
+                    if not resolved.is_relative_to(ev_root) or not resolved.is_file():
+                        continue
+                    if resolved.stat().st_size <= 0 or resolved in seen:
+                        continue
+                    if row.basket_id not in resolved.parts:
+                        continue
+                    seen.add(resolved)
+                    matches.append(resolved)
+            if len(matches) == 1:
+                return matches[0], None
+            if len(matches) > 1:
+                if row.batch_id:
+                    narrowed = [m for m in matches if row.batch_id in m.parts]
+                    if len(narrowed) == 1:
+                        return narrowed[0], None
+                return None, "Ambiguous evidence filename match"
+
+        return first_valid, None
     except Exception:
         return None, "Invalid evidence path"
 

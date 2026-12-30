@@ -199,6 +199,8 @@ class EvidenceCaptureService:
                             tmp = target.with_suffix(".tmp")
                             tmp.write_bytes(jpeg_bytes)
                             tmp.replace(target)
+                            if not target.is_file() or target.stat().st_size == 0:
+                                raise OSError("Written evidence file missing or empty")
                             rel_path = rel.as_posix()
                             status = "SAVED"
                             failure_reason = None

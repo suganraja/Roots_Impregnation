@@ -267,6 +267,10 @@ class CameraStreamSession:
         self._camera_fps: float = 0.0
         self._source_fps: float = 0.0
         self._reconnect_count: int = 0
+        self._cached_source: str | None = None
+        self._connect_started_mono: float | None = None
+        self._open_ms: float | None = None
+        self._first_frame_ms: float | None = None
         self._has_frame = False
         self._clients = 0
         self._idle_since: float | None = None
@@ -315,10 +319,24 @@ class CameraStreamSession:
                             break
                 capture = None
                 try:
-                    source = self._source_loader(self.camera_id)
+                    t_connect = time.monotonic()
+                    with self._condition:
+                        self._connect_started_mono = t_connect
+                    used_cached = self._cached_source is not None
+                    source = self._cached_source or self._source_loader(self.camera_id)
                     if self._stop.is_set():
                         break
-                    capture = self._capture_factory(source)
+                    try:
+                        capture = self._capture_factory(source)
+                    except Exception:
+                        # Clear cached URI on open failure so next retry runs fresh ONVIF discovery.
+                        if used_cached:
+                            self._cached_source = None
+                        raise
+                    self._cached_source = source
+                    open_ms = round((time.monotonic() - t_connect) * 1000.0, 1)
+                    with self._condition:
+                        self._open_ms = open_ms
                     getter = getattr(capture, "get", None)
                     if getter:
                         self._orig_width = int(getter(cv2.CAP_PROP_FRAME_WIDTH) or 0)
@@ -362,6 +380,8 @@ class CameraStreamSession:
                                 self._camera_fps = inst_fps if self._camera_fps <= 0 else (0.7 * self._camera_fps + 0.3 * inst_fps)
                             self._last_seq_at = now
                             self._last_frame_at = utc_now()
+                            if self._first_frame_ms is None and self._connect_started_mono is not None:
+                                self._first_frame_ms = round((now - self._connect_started_mono) * 1000.0, 1)
                             self._has_frame = True
                             self._state = "ONLINE"
                             self._error = None
@@ -469,6 +489,8 @@ class CameraStreamSession:
                 "camera_fps": round(self._camera_fps, 2),
                 "source_fps": round(self._source_fps, 2) if self._source_fps else None,
                 "frame_age_ms": frame_age_ms,
+                "open_ms": self._open_ms,
+                "first_frame_ms": self._first_frame_ms,
                 "reconnect_count": self._reconnect_count,
                 "sequence": self._sequence,
             }

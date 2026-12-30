@@ -629,13 +629,74 @@ def basket_detail(basket_id: str, user=Depends(get_current_user)):
             .where(GlobalBasketLink.global_basket_id == basket.id)
             .order_by(GlobalBasketLink.first_seen_at)
         ))
+        zone_config_history: list[dict] = []
+        if links:
+            from sqlalchemy import inspect as _sa_inspect, text as _sa_text
+            cam_ids = sorted({link.camera_id for link in links if link.camera_id})
+            if cam_ids:
+                hist_cols = {
+                    c["name"]
+                    for c in _sa_inspect(db.get_bind()).get_columns("global_live_zone_config_history")
+                }
+                if {"version", "archived_at", "points"}.issubset(hist_cols):
+                    zone_config_history = [{
+                        "camera_id": row.camera_id,
+                        "zone_id": row.zone_id,
+                        "version": row.version,
+                        "name": row.name,
+                        "process": row.process,
+                        "points": row.points or [],
+                        "frame_width": row.frame_width,
+                        "frame_height": row.frame_height,
+                        "created_at": row.created_at.isoformat() if row.created_at else None,
+                        "archived_at": row.archived_at.isoformat() if row.archived_at else None,
+                        "reason": row.reason,
+                    } for row in db.scalars(
+                        select(GlobalLiveZoneConfigHistory)
+                        .where(GlobalLiveZoneConfigHistory.camera_id.in_(cam_ids))
+                        .order_by(GlobalLiveZoneConfigHistory.archived_at.desc())
+                    )]
+                elif {"config_version", "current_points", "changed_at"}.issubset(hist_cols):
+                    placeholders = ", ".join(f":c{i}" for i in range(len(cam_ids)))
+                    params = {f"c{i}": cid for i, cid in enumerate(cam_ids)}
+                    rows_legacy = db.execute(
+                        _sa_text(
+                            f"SELECT camera_id, zone_id, config_version, current_points, "
+                            f"frame_width, frame_height, changed_at, change_reason, action "
+                            f"FROM global_live_zone_config_history "
+                            f"WHERE camera_id IN ({placeholders}) "
+                            f"ORDER BY changed_at DESC"
+                        ),
+                        params,
+                    ).mappings().all()
+                    for lr in rows_legacy:
+                        pts = lr["current_points"]
+                        if isinstance(pts, str):
+                            try:
+                                pts = json.loads(pts)
+                            except (ValueError, TypeError):
+                                pts = []
+                        zone_config_history.append({
+                            "camera_id": lr["camera_id"],
+                            "zone_id": lr["zone_id"],
+                            "version": lr["config_version"],
+                            "name": ZONE_DEFINITIONS.get(lr["zone_id"], {}).get("name", lr["zone_id"]),
+                            "process": ZONE_DEFINITIONS.get(lr["zone_id"], {}).get("process", ""),
+                            "points": pts or [],
+                            "frame_width": lr["frame_width"],
+                            "frame_height": lr["frame_height"],
+                            "created_at": str(lr["changed_at"]) if lr["changed_at"] else None,
+                            "archived_at": str(lr["changed_at"]) if lr["changed_at"] else None,
+                            "reason": lr["change_reason"] or lr["action"] or "",
+                        })
+
         payload.update({
             "visits": [{
                 "camera_id": row.camera_id,
                 "zone_id": row.zone_id,
                 "process_key": row.process_key,
                 "visit_no": row.visit_no,
-                "entry_at": row.entry_at.isoformat(),
+                "entry_at": row.entry_at.isoformat() if row.entry_at else None,
                 "exit_at": row.exit_at.isoformat() if row.exit_at else None,
                 "duration_s": row.duration_s,
                 "evidence": row.evidence or {},
@@ -644,7 +705,7 @@ def basket_detail(basket_id: str, user=Depends(get_current_user)):
                 "event_type": row.event_type,
                 "camera_id": row.camera_id,
                 "zone_id": row.zone_id,
-                "occurred_at": row.occurred_at.isoformat(),
+                "occurred_at": row.occurred_at.isoformat() if row.occurred_at else None,
                 "detail": row.detail or {},
             } for row in events],
             "links": [{
@@ -653,8 +714,8 @@ def basket_detail(basket_id: str, user=Depends(get_current_user)):
                 "link_generation": row.link_generation,
                 "link_status": row.link_status,
                 "confidence": row.confidence,
-                "first_seen_at": row.first_seen_at.isoformat(),
-                "last_seen_at": row.last_seen_at.isoformat(),
+                "first_seen_at": row.first_seen_at.isoformat() if row.first_seen_at else None,
+                "last_seen_at": row.last_seen_at.isoformat() if row.last_seen_at else None,
                 "evidence": row.evidence or {},
             } for row in links],
             "identity_reviews": [{
@@ -664,33 +725,13 @@ def basket_detail(basket_id: str, user=Depends(get_current_user)):
                 "candidate_basket_ids": row.candidate_basket_ids or [],
                 "reason": row.reason,
                 "resolution": row.resolution or {},
-                "created_at": row.created_at.isoformat(),
+                "created_at": row.created_at.isoformat() if row.created_at else None,
                 "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
             } for row in db.scalars(
                 select(GlobalIdentityReview)
                 .order_by(GlobalIdentityReview.created_at.desc())
             ) if basket.basket_id in (row.candidate_basket_ids or [])],
-            "zone_config_history": [{
-                "camera_id": row.camera_id,
-                "zone_id": row.zone_id,
-                "version": row.version,
-                "name": row.name,
-                "process": row.process,
-                "points": row.points or [],
-                "frame_width": row.frame_width,
-                "frame_height": row.frame_height,
-                "created_at": row.created_at.isoformat(),
-                "archived_at": row.archived_at.isoformat(),
-                "reason": row.reason,
-            } for row in db.scalars(
-                select(GlobalLiveZoneConfigHistory)
-                .where(
-                    GlobalLiveZoneConfigHistory.camera_id.in_(
-                        [link.camera_id for link in links]
-                    )
-                )
-                .order_by(GlobalLiveZoneConfigHistory.archived_at.desc())
-            )] if links else [],
+            "zone_config_history": zone_config_history,
         })
         return payload
 
@@ -2606,18 +2647,23 @@ def global_live_movement_evidence(
                     file_exists = False
                     if er.capture_status == "SAVED" and er.file_path:
                         try:
-                            data_dir = Path(get_settings().data_dir)
-                            raw_path = Path(er.file_path)
-                            candidate = (raw_path if raw_path.is_absolute() else data_dir / raw_path).resolve()
-                            file_exists = candidate.is_file()
+                            from .evidence import _resolve_evidence_file
+                            candidate, path_err = _resolve_evidence_file(er)
+                            file_exists = (not path_err) and candidate is not None and candidate.is_file()
                         except Exception:
                             file_exists = False
                     is_saved = er.capture_status == "SAVED" and file_exists
-                    is_failed = er.capture_status in {"STORAGE_ERROR", "MISSING_FRAME"} or (er.capture_status == "SAVED" and not file_exists)
+                    is_missing_file = er.capture_status == "SAVED" and not file_exists
+                    is_capture_failed = er.capture_status in {"STORAGE_ERROR", "MISSING_FRAME"}
+                    display_capture_status = (
+                        "MISSING_EVIDENCE"
+                        if is_missing_file
+                        else ("IMAGE_CAPTURE_FAILED" if is_capture_failed else er.capture_status)
+                    )
                     evidence_payload = {
                         "id": er.id,
                         "evidence_id": er.id,
-                        "capture_status": "IMAGE_CAPTURE_FAILED" if is_failed else er.capture_status,
+                        "capture_status": display_capture_status,
                         "raw_capture_status": er.capture_status,
                         "image_url": f"/api/global-live/evidence/image/{er.id}" if is_saved else None,
                         "width": er.width,
