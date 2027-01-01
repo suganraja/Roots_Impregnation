@@ -172,6 +172,18 @@ class User(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    # Additive enterprise administration metadata (all nullable/defaulted for full backward compatibility)
+    email: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    employee_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    department: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    designation: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_activity_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_password_reset_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    account_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    activate_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class ReviewHistory(Base):

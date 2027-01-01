@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..core.time_utils import utc_now
+from ..core.config import get_settings
 from ..database.global_live_models import GlobalZoneDurationLimit
 from ..zones.store import ZONE_DEFINITIONS
 
@@ -10,6 +11,10 @@ WATER_STAGES = {"COLD_WATER": ("Z4", "Z6"), "HOT_WATER": ("Z5", "Z7")}
 
 
 # ---- Routing ----
+# Hot tank -> adhoda jodi Cold tank
+PAIRED_COLD_FOR_HOT = {"Z5": "Z4", "Z7": "Z6"}
+
+
 def pending_water_stages(visited) -> list[str]:
     """Stages the basket has not yet entered."""
     seen = set(visited or [])
@@ -28,11 +33,19 @@ def route_started(required, visited) -> bool:
 
 
 def auto_route_allows(zone_id: str, visited) -> bool:
-    """Automatic route: any cold tank any time after drain; hot tank only after a cold tank."""
+    """Paired wash routes (spec section 9): Z4 -> Z5 or Z6 -> Z7."""
+    seen = set(visited or [])
+    if not get_settings().wash_route_paired:
+        # Caption: paired illana - endha Cold-um, apram endha Hot-um OK
+        return (zone_id in WATER_STAGES["COLD_WATER"]
+                or (zone_id in WATER_STAGES["HOT_WATER"]
+                    and "COLD_WATER" not in pending_water_stages(seen)))
     if zone_id in WATER_STAGES["COLD_WATER"]:
-        return True
-    if zone_id in WATER_STAGES["HOT_WATER"]:
-        return "COLD_WATER" not in pending_water_stages(visited)
+        # Caption: oru cold tank use panniyachu-na innoru cold tank kidaiyadhu
+        return not (seen & set(WATER_STAGES["COLD_WATER"]) - {zone_id})
+    if zone_id in PAIRED_COLD_FOR_HOT:
+        # Caption: Hot tank-ku adhoda jodi Cold tank mudinjirukkanum
+        return PAIRED_COLD_FOR_HOT[zone_id] in seen
     return False
 
 

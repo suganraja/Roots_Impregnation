@@ -200,36 +200,135 @@ function CameraCard({ camera, zones, zonesStatus }) {
         <LiveZoneOverlay imageRef={imageRef} zones={zones} />
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          preserveAspectRatio="none"
-          className="pointer-events-none absolute inset-0 h-full w-full"
+          preserveAspectRatio="xMidYMid meet"
+          className="pointer-events-none absolute inset-0 z-20 h-full w-full"
           aria-label={`${camera.camera_id} YOLO detections`}
         >
-          {detections.map(detection => {
-            const [x1, y1, x2, y2] = detection.bbox
-            // Colour: red = identity review, green = loaded, amber = unloaded
-            const review = detection.identity_status === 'IDENTITY_REVIEW'
-            const loaded = detection.class_name === 'loaded_basket'
-            const color = review ? '#ef4444' : loaded ? '#22c55e' : '#f59e0b'
-            // Label lines: Batch ID, Basket ID, class + confidence (tracker ID is never shown)
-            const lines = [
-              ...(review ? ['IDENTITY REVIEW']
-                : detection.basket_id ? [detection.batch_id || 'Batch pending', detection.basket_id]
-                  : ['Identity pending']),
-              `${detection.class_name} | ${Math.round(detection.confidence * 100)}%`,
-            ]
-            // Keep the label above the box, or inside it when the box touches the top
-            const top = y1 - lines.length * 15 >= 0 ? y1 - lines.length * 15 : y1 + 2
-            return (
-              <g key={`${detection.tracker_session}:${detection.tracker_id}`}>
-                <rect x={x1} y={y1} width={x2 - x1} height={y2 - y1} fill="none" stroke={color} strokeWidth="3" />
-                {lines.map((line, index) => (
-                  <text key={index} x={x1} y={top + 12 + index * 15} fill="white" stroke="#111827" strokeWidth="3" paintOrder="stroke" fontSize="13">
-                    {line}
-                  </text>
-                ))}
-              </g>
+          {(() => {
+            const placedLabels = []
+            const intersects = (a, b) => (
+              a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
             )
-          })}
+            return detections.map(detection => {
+              const bbox = detection?.bbox
+              if (!Array.isArray(bbox) || bbox.length < 4) return null
+              const [rawX1, rawY1, rawX2, rawY2] = bbox.map(Number)
+              if (![rawX1, rawY1, rawX2, rawY2].every(Number.isFinite)) return null
+              const x1 = Math.max(0, Math.min(width, rawX1))
+              const y1 = Math.max(0, Math.min(height, rawY1))
+              const x2 = Math.max(0, Math.min(width, rawX2))
+              const y2 = Math.max(0, Math.min(height, rawY2))
+              if (x2 <= x1 || y2 <= y1) return null
+
+              const review = detection.identity_status === 'IDENTITY_REVIEW'
+                || detection.identity_status === 'IDENTITY_UNCERTAIN'
+              const hasId = Boolean(detection.basket_id)
+              const loaded = detection.class_name === 'loaded_basket'
+              const boxColor = review ? '#DC2626'
+                : !hasId ? '#19E112'
+                  : loaded ? '#19E112' : '#F59E0B'
+              const panelBg = review ? '#FEE2E2'
+                : !hasId ? '#19E112'
+                  : loaded ? '#19E112' : '#FEF3C7'
+              const panelBorder = review ? '#DC2626'
+                : !hasId ? '#19E112'
+                  : loaded ? '#19E112' : '#D97706'
+              const textColor = review ? '#7F1D1D'
+                : !hasId ? '#052E16'
+                  : loaded ? '#052E16' : '#78350F'
+              const classShort = loaded ? 'LOADED' : 'EMPTY'
+              const classFull = loaded ? 'LOADED BASKET' : 'UNLOADED BASKET'
+              const secondary = detection.zone_id ? `${classShort} | ${detection.zone_id}` : classShort
+              const lines = review
+                ? [
+                  ...(hasId ? [{ text: `BATCH: ${detection.batch_id || 'PENDING'}`, bold: true }] : []),
+                  ...(hasId ? [{ text: `BASKET: ${detection.basket_id}`, bold: true }] : []),
+                  { text: hasId ? `IDENTITY UNCERTAIN | ${secondary}` : 'IDENTITY UNCERTAIN', bold: !hasId },
+                ]
+                : hasId
+                  ? [
+                    { text: `BATCH: ${detection.batch_id || 'PENDING'}`, bold: true },
+                    { text: `BASKET: ${detection.basket_id}`, bold: true },
+                    { text: secondary, bold: false },
+                  ]
+                  : [
+                    { text: 'IDENTITY PENDING', bold: true },
+                    { text: classFull, bold: false },
+                  ]
+
+              // Compact sizing: ~11 CSS px primary text, snug panel width, crisp 3 px border
+              const u = Math.max(1, width / 560)
+              const fontSize = Math.round(11 * u)
+              const smallFontSize = Math.round(9.5 * u)
+              const lineH = Math.round(13.5 * u)
+              const padX = Math.round(6 * u)
+              const padY = Math.round(4 * u)
+              const cornerR = Math.round(4 * u)
+              const gap = Math.round(3 * u)
+              const maxChars = Math.max(...lines.map(l => l.text.length))
+              const panelW = Math.min(width - 2 * gap, Math.round(maxChars * (fontSize * 0.56) + padX * 2))
+              const panelH = lines.length * lineH + padY * 2
+
+              // Candidate positions: above box, below box, inside top of box
+              const clampX = Math.max(gap, Math.min(width - panelW - gap, x1))
+              const candidatesY = [
+                y1 - panelH - gap,
+                y2 + gap,
+                y1 + gap,
+              ].map(y => Math.max(gap, Math.min(height - panelH - gap, y)))
+
+              let panelY = candidatesY[0]
+              for (const cy of candidatesY) {
+                const cand = { x: clampX, y: cy, w: panelW, h: panelH }
+                if (!placedLabels.some(prev => intersects(cand, prev))) {
+                  panelY = cy
+                  break
+                }
+              }
+              let finalBox = { x: clampX, y: panelY, w: panelW, h: panelH }
+              if (placedLabels.some(prev => intersects(finalBox, prev))) {
+                const altDown = Math.min(height - panelH - gap, panelY + panelH + gap)
+                const altUp = Math.max(gap, panelY - panelH - gap)
+                if (!placedLabels.some(prev => intersects({ ...finalBox, y: altDown }, prev))) {
+                  panelY = altDown
+                } else if (!placedLabels.some(prev => intersects({ ...finalBox, y: altUp }, prev))) {
+                  panelY = altUp
+                }
+                finalBox = { x: clampX, y: panelY, w: panelW, h: panelH }
+              }
+              placedLabels.push(finalBox)
+
+              return (
+                <g key={`${detection.tracker_session}:${detection.tracker_id}`}>
+                  <rect
+                    x={x1} y={y1} width={x2 - x1} height={y2 - y1}
+                    rx={cornerR} ry={cornerR}
+                    fill="none" stroke={boxColor} strokeWidth="4"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <rect
+                    x={clampX} y={panelY} width={panelW} height={panelH}
+                    rx={cornerR} ry={cornerR} fill={panelBg} fillOpacity="0.95"
+                    stroke={panelBorder} strokeWidth="1.5"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {lines.map((line, index) => (
+                    <text
+                      key={index}
+                      x={clampX + padX}
+                      y={panelY + padY + (index + 1) * lineH - Math.round(3 * u)}
+                      fill={textColor}
+                      fontSize={line.bold ? fontSize : smallFontSize}
+                      fontWeight={line.bold ? '700' : '600'}
+                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                    >
+                      {line.text}
+                    </text>
+                  ))}
+                </g>
+              )
+            })
+          })()}
         </svg>
       </div>
       <div className="flex flex-wrap justify-between gap-2 border-t border-slate-100 px-4 py-2 text-xs text-slate-500">

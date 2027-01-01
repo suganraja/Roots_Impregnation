@@ -107,6 +107,7 @@ export function AuthProvider({ children }) {
   const [authError, setAuthError] = useState(null)
   const [sessionCheck, setSessionCheck] = useState(0)
   const loginPromise = useRef(null)
+  const logoutPromise = useRef(null)
 
   useEffect(() => {
     let active = true
@@ -136,6 +137,19 @@ export function AuthProvider({ children }) {
     return () => { active = false }
   }, [sessionCheck])
 
+  // Sync logout across browser tabs
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (event.key === 'rcpl.auth.logout') {
+        pollSnapshotCache.clear()
+        setUser(null)
+        setAuthError(null)
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
   const retrySession = useCallback(() => {
     setSessionCheck(value => value + 1)
   }, [])
@@ -160,15 +174,34 @@ export function AuthProvider({ children }) {
     }
   }
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
+    if (logoutPromise.current) return logoutPromise.current
+    const request = (async () => {
+      try {
+        await api('/api/auth/logout', { method: 'POST', credentials: 'same-origin' })
+      } catch {
+        // Always clear client session even if the server is temporarily unreachable or the token already expired.
+      } finally {
+        pollSnapshotCache.clear()
+        setUser(null)
+        setAuthError(null)
+        try {
+          window.localStorage?.setItem('rcpl.auth.logout', String(Date.now()))
+        } catch { /* ignore storage errors */ }
+        try {
+          if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+            window.history.replaceState(null, '', '/')
+          }
+        } catch { /* ignore history errors */ }
+      }
+    })()
+    logoutPromise.current = request
     try {
-      await api('/api/auth/logout', { method: 'POST' })
+      return await request
     } finally {
-      pollSnapshotCache.clear()
-      setUser(null)
-      setAuthError(null)
+      logoutPromise.current = null
     }
-  }
+  }, [])
 
   return (
     <AuthCtx.Provider value={{ user, loading, authError, retrySession, login, logout }}>

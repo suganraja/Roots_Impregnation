@@ -20,6 +20,8 @@ import DigitalDashboard from './pages/DigitalDashboard.jsx'
 import ProcessMonitoring from './pages/ProcessMonitoring.jsx'
 import Alerts from './pages/Alerts.jsx'
 import AccountManagement from './pages/AccountManagement.jsx'
+import UsersDashboard from './pages/Users.jsx'
+import AdministrationSecurity from './pages/AdministrationSecurity.jsx'
 import ActivityLog from './pages/ActivityLog.jsx'
 import RecoveryRequests from './pages/RecoveryRequests.jsx'
 import GlobalIdentityReviews from './pages/GlobalIdentityReviews.jsx'
@@ -58,17 +60,13 @@ export const navigation = [
     title: 'MANAGEMENT',
     items: [
       { to: '/reports', label: 'Reports & Analytics', icon: BarChart3 },
-      { to: '/users', label: 'User Management', icon: Users, roles: ['ADMIN', 'SUPER_ADMIN'] },
+      { to: '/administration', label: 'Administration & Security', icon: ShieldCheck, roles: ['ADMIN', 'SUPER_ADMIN'] },
       { to: '/settings', label: 'System Settings', icon: Settings, roles: ['SUPER_ADMIN'] },
     ],
   },
 ]
 
 export const administrationItems = [
-  { to: '/admins', label: 'Admin Management', icon: Users, roles: ['SUPER_ADMIN'] },
-  { to: '/logs', label: 'User & Admin Logs', icon: Clock3, roles: ['ADMIN', 'SUPER_ADMIN'] },
-  { to: '/audit', label: 'Audit Logs', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
-  { to: '/recovery-requests', label: 'Password Recovery Requests', icon: ShieldCheck, roles: ['ADMIN', 'SUPER_ADMIN'] },
   { to: '/backup', label: 'Data Backup & Recovery', icon: Database, roles: ['SUPER_ADMIN'] },
 ]
 
@@ -87,6 +85,7 @@ const routePageMeta = {
   '/alerts': { eyebrow: 'OPERATIONS', title: 'Alerts & Anomalies', subtitle: 'Review and manage production exceptions and system alerts.', icon: Bell },
   '/reports': { eyebrow: 'ANALYTICS', title: 'Reports & Analytics', subtitle: 'Review production reports and operational performance.', icon: BarChart3 },
   '/shifts': { eyebrow: 'WORKFORCE', title: 'Shift Management', subtitle: 'Configure factory shift schedules and production targets.', icon: CalendarClock },
+  '/administration': { eyebrow: 'ADMINISTRATION & SECURITY', title: 'Administration & Security', subtitle: 'Manage users, admins, super admins, recovery requests, activity logs and audit reports.', icon: ShieldCheck },
   '/users': { eyebrow: 'ADMINISTRATION', title: 'User Management', subtitle: 'Manage application users and access permissions.', icon: Users },
   '/logs': { eyebrow: 'ADMINISTRATION', title: 'User & Admin Logs', subtitle: 'Review recorded user and administrator activity logs.', icon: ClipboardList },
   '/user-log': { eyebrow: 'ADMINISTRATION', title: 'User Log', subtitle: 'Monitor recorded activities performed by user accounts.', icon: History },
@@ -704,19 +703,19 @@ export function Sidebar({ mobile = false, onNavigate, expanded = false, onToggle
         </button>
       </div>
 
-      {logoutConfirmOpen && (
-        <ConfirmDialog
-          title="Confirm Logout"
-          body="End your current RCPL Impregnation Control System session and return to the sign-in screen?"
-          confirmText="Logout"
-          danger
-          onCancel={() => setLogoutConfirmOpen(false)}
-          onConfirm={() => {
-            setLogoutConfirmOpen(false)
-            logout()
-          }}
-        />
-      )}
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        title="Confirm Logout"
+        confirmLabel="Logout"
+        danger
+        onCancel={() => setLogoutConfirmOpen(false)}
+        onConfirm={() => {
+          setLogoutConfirmOpen(false)
+          logout()
+        }}
+      >
+        End your current RCPL Impregnation Control System session and return to the sign-in screen?
+      </ConfirmDialog>
     </div>
   )
 }
@@ -915,7 +914,8 @@ export function Shell() {
               <Route path="/alerts" element={<Navigate to="/notifications" replace />} />
               <Route path="/reports" element={<Reports />} />
               <Route path="/shifts" element={<Shifts />} />
-              <Route path="/users" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><AccountManagement endpoint="/api/users/" accountRole="USER" title="User Management" description="Manage user accounts according to your account role and permissions." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
+              <Route path="/administration" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><AdministrationSecurity /></RoleGuard>} />
+              <Route path="/users" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><UsersDashboard /></RoleGuard>} />
               <Route path="/logs" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><UserAdminLogs /></RoleGuard>} />
               <Route path="/user-log" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><ActivityLog endpoint="/api/logs/users" title="User Log" description="Monitor recorded activities performed by user accounts." accessLabel="ADMIN / SUPER ADMIN ACCESS" /></RoleGuard>} />
               <Route path="/admins" element={<RoleGuard allowedRoles={["SUPER_ADMIN"]}><AccountManagement endpoint="/api/admins/" accountRole="ADMIN" title="Admin Management" description="Create and manage Admin accounts across the system." accessLabel="SUPER ADMIN ACCESS" /></RoleGuard>} />

@@ -118,8 +118,23 @@ def get_current_user(request: Request) -> User:
         user = db.get(User, user_id)
         if user is None or not user.is_active:
             raise HTTPException(status_code=401, detail="User is inactive or unavailable")
+        if getattr(user, "is_locked", False):
+            raise HTTPException(status_code=401, detail="Account is locked")
+        exp_at = getattr(user, "account_expires_at", None)
+        if exp_at and exp_at < utc_now():
+            raise HTTPException(status_code=401, detail="Account has expired")
+        reset_at = getattr(user, "last_password_reset_at", None)
+        iat_raw = payload.get("iat")
+        if reset_at and iat_raw is not None:
+            try:
+                token_iat = datetime.fromtimestamp(int(iat_raw), timezone.utc).replace(tzinfo=None)
+                if token_iat + timedelta(seconds=2) < reset_at:
+                    raise HTTPException(status_code=401, detail="Session expired due to password reset")
+            except (TypeError, ValueError, OSError):
+                pass
         if user.role not in VALID_ROLES:
             raise HTTPException(status_code=403, detail="Account role is not permitted")
+        user.last_activity_at = utc_now()
         return user
 
 
@@ -149,23 +164,73 @@ def login(body: LoginBody, response: Response, request: Request):
             headers={"Retry-After": str(retry_seconds)},
         )
 
+    block_reason = None
     with session_scope() as db:
         user = db.query(User).filter(User.username == username).first()
+        now = utc_now()
         ok = False
         if user is not None:
-            ok = (user.is_active and user.role in VALID_ROLES
-                  and password_hasher.verify(body.password, user.password_hash))
+            if getattr(user, "is_locked", False):
+                block_reason = "LOCKED"
+                failed_user_id = user.id
+            elif getattr(user, "activate_at", None) and user.activate_at > now:
+                block_reason = "PENDING_ACTIVATION"
+                failed_user_id = user.id
+            elif getattr(user, "account_expires_at", None) and user.account_expires_at < now:
+                block_reason = "EXPIRED"
+                failed_user_id = user.id
+            else:
+                ok = (user.is_active and user.role in VALID_ROLES
+                      and password_hasher.verify(body.password, user.password_hash))
+                if not ok:
+                    failed_user_id = user.id
+                    attempts = int(getattr(user, "failed_login_attempts", 0) or 0) + 1
+                    user.failed_login_attempts = attempts
+                    configured_limit = int(get_setting("security.max_login_attempts"))
+                    lock_threshold = max(configured_limit, MINIMUM_RATE_LIMIT_ATTEMPTS)
+                    if attempts >= lock_threshold and user.role != "SUPER_ADMIN":
+                        user.is_locked = True
+                        db.add(AuditLog(
+                            actor_user_id=user.id, actor_username=user.username,
+                            action="ACCOUNT_AUTO_LOCKED", resource_type=user.role,
+                            resource_id=str(user.id), details={"failed_attempts": attempts},
+                        ))
         else:
             password_hasher.verify(body.password, _DUMMY_HASH)     # timing equalizer
+            failed_user_id = None
 
-        if not ok:
-            failed_user_id = user.id if user is not None else None
-        else:
-            user.last_login_at = utc_now()
+        if ok:
+            user.last_login_at = now
+            user.last_activity_at = now
+            user.failed_login_attempts = 0
             db.add(AuditLog(actor_user_id=user.id, actor_username=user.username, action="LOGIN",
                             resource_type="AUTH", resource_id=str(user.id), details={"role": user.role}))
             token = _create_token(user)
-            user_info = {"id": user.id, "username": user.username, "full_name": user.full_name, "role": user.role}
+            user_info = {
+                "id": user.id,
+                "username": user.username,
+                "full_name": user.full_name,
+                "role": user.role,
+                "must_change_password": bool(getattr(user, "must_change_password", False)),
+            }
+
+    if block_reason:
+        action_map = {
+            "LOCKED": "LOGIN_LOCKED_BLOCKED",
+            "PENDING_ACTIVATION": "LOGIN_PENDING_BLOCKED",
+            "EXPIRED": "LOGIN_EXPIRED_BLOCKED",
+        }
+        detail_map = {
+            "LOCKED": "This account is locked. Contact your administrator to unlock it.",
+            "PENDING_ACTIVATION": "This account is pending activation.",
+            "EXPIRED": "This account has expired. Contact your administrator.",
+        }
+        with session_scope() as db:
+            db.add(AuditLog(actor_user_id=failed_user_id, actor_username=username[:80],
+                            action=action_map[block_reason], resource_type="AUTH",
+                            resource_id=str(failed_user_id or ""),
+                            details={"ip": request.client.host if request.client else ""}))
+        raise HTTPException(status_code=403, detail=detail_map[block_reason])
 
     if not ok:
         _record_failure(key)
@@ -211,5 +276,11 @@ def logout(request: Request, response: Response):
                 db.query(RevokedToken).filter(RevokedToken.expires_at < utc_now()).delete()
         except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
             pass                                  # expired / bad token => just clear cookie
-    response.delete_cookie(key=COOKIE_NAME, path="/", httponly=True, samesite="lax")
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=_cookie_secure(request),
+        samesite="lax",
+    )
     return {"authenticated": False, "message": "Logged out"}

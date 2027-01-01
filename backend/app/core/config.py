@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     exit_fraction: float = 0.03     # share of basket box still inside zone => "completely left"
     enter_confirm_s: float = 2.0
     exit_confirm_s: float = 2.0
+    # Wash route: True = Z4->Z5 / Z6->Z7 mattum; False = endha Cold + endha Hot
+    wash_route_paired: bool = True
     max_hidden_s: float = 900.0     # hidden longer than this => record a process warning (never auto-exited)
     reassoc_max_gap_s: float = 120.0
     reassoc_max_dist_px: float = 350.0

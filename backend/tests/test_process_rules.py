@@ -7,6 +7,7 @@ import conftest  # noqa: F401  (temp DB env)
 from app.api.global_live_runtime import _duration_status, _visit_status
 from app.core.time_utils import utc_now
 from app.database.session import init_db, session_scope
+from app.core.config import get_settings
 from app.services.process_rules import (
     auto_route_allows, get_duration_limits, limit_state, pending_water_stages, set_duration_limit,
 )
@@ -32,7 +33,8 @@ def test_visit_status_open_and_closed():
 
 @pytest.mark.parametrize("cold", ["Z4", "Z6"])
 @pytest.mark.parametrize("hot", ["Z5", "Z7"])
-def test_every_cold_hot_mix(cold, hot):
+def test_every_cold_hot_mix(cold, hot, monkeypatch):
+    monkeypatch.setattr(get_settings(), "wash_route_paired", False)   # mix mode
     assert auto_route_allows(cold, ["Z1", "Z2"])
     assert not auto_route_allows(hot, ["Z1", "Z2"])            # hot before cold blocked
     assert auto_route_allows(hot, ["Z1", "Z2", cold])

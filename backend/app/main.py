@@ -11,9 +11,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import (admins, auth, batches, cameras, digital_log, evidence, global_live, global_live_runtime, logs,
-                  memory_video, recovery, sessions, uploads, users, machines, shifts, analytics, audit,
+                  memory_video, recovery, sessions, super_admins, uploads, users, machines, shifts, analytics, audit,
                   system_settings, backup, notifications, help_support, profile, connection, water_monitoring,
-                  master_dashboard)
+                  master_dashboard, video_analysis_5cam)
 from .core.config import BACKEND_DIR, get_settings
 from .database.models import User
 from .database.models_ext import RevokedToken
@@ -102,13 +102,14 @@ app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.spl
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(admins.router)
+app.include_router(super_admins.router)
 app.include_router(logs.router)
 app.include_router(recovery.router)
 for r in (uploads.router, cameras.router, sessions.router, batches.router, digital_log.products_router, digital_log.router, machines.router,   # products_router registered strictly before digital_log.router
           shifts.router, analytics.router, audit.router, system_settings.router, backup.router,
           notifications.router, help_support.router, profile.router, connection.router, global_live.router,
           global_live_runtime.router, memory_video.router, evidence.router, water_monitoring.router,
-          master_dashboard.router):
+          master_dashboard.router, video_analysis_5cam.router):
     app.include_router(r)
 
 

@@ -32,7 +32,7 @@ def _visible_request_query(db, actor: User):
             User.created_by_user_id == actor.id,
         )
 
-    return query.filter(User.role == "ADMIN")
+    return query.filter(User.role.in_(["ADMIN", "USER"]))
 
 
 def _request_is_visible(db, item: PasswordRecoveryRequest, actor: User) -> bool:
@@ -48,7 +48,7 @@ def _request_is_visible(db, item: PasswordRecoveryRequest, actor: User) -> bool:
         )
 
     if actor.role == "SUPER_ADMIN":
-        return target.role == "ADMIN"
+        return target.role in {"ADMIN", "USER"}
 
     return False
 

@@ -30,8 +30,8 @@ from ..zones.store import CAMERA_ZONE_MAP, ZONE_DEFINITIONS
 
 CONFIRM_SECONDS = 2.0
 MIN_OBSERVATIONS = 3
-# FIX: AI slow aana (frame idaiveli 1.25s mela) count reset aagi entry varaama irundhuchu
-MAX_OBSERVATION_GAP = 3.0
+# FIX: AI slow aana (5-camera CPU frame gap ~2-10s) count reset aagi entry varaama irundhuchu
+MAX_OBSERVATION_GAP = 12.0
 # Authoritative fallback constants; runtime exit confirmation reads get_settings().exit_confirm_s.
 EXIT_MIN_CONFIDENCE = 0.35
 # FIX: tracker ID maarinaalum, adhe idathula irukkura basket-ku adhe ID
@@ -47,6 +47,10 @@ TANK_DWELL_HANDOFF_MAX_SECONDS = 6 * 3600
 CROSSING_IOU = 0.30            # box overlap that counts as "baskets are crossing"
 LOOK_ALIKE_THRESHOLD = 0.90    # above this, colour cannot tell two baskets apart
 PROCESS_ZONES = {"Z4", "Z5", "Z6", "Z7"}
+# --- ARRIVAL RULE: zone-ku veliya irundhu ulla vandha track = pudhu basket ---
+ARRIVAL_MAX_IOU = 0.30         # veliya first box-um Z1 box-um ivlo kulla overlap = nagandhu vandhadhu
+# --- SEQUENCE HANDOFF: matha candidate innum tank-la theriyanum (seconds) ---
+STILL_IN_TANK_SECONDS = 10
 
 
 def _when(value: str | None) -> datetime:
@@ -66,6 +70,8 @@ class GlobalLiveCoordinator:
     """Owns confirmed identities and validated transitions; trackers remain camera-session scoped."""
 
     def __init__(self):
+        # Caption: (camera, track) -> (veliya paatha first box, frames)
+        self._outside: dict = {}
         self._lock = threading.RLock()
         self._persistence = GlobalLivePersistence()
         self._pending: dict[tuple[str, str], tuple[str | None, datetime, datetime, int]] = {}
@@ -134,6 +140,7 @@ class GlobalLiveCoordinator:
             ]
             for key in expired:
                 self._pending.pop(key, None)
+                self._outside.pop(key, None)
                 self._entry_streak.pop(key, None)
                 self._stable_zone.pop(key, None)
                 self._last_heartbeat.pop(key, None)
@@ -162,6 +169,12 @@ class GlobalLiveCoordinator:
                             zone_id=self._stable_zone.get(key),
                         )
                     continue
+                # Caption: track endha zone-kum veliya irundha, first box + count nyabagam
+                if zone_id is None and self._stable_zone.get(key) is None and detection.get("bbox"):
+                    first_box, seen = self._outside.get(key, (detection["bbox"], 0))
+                    self._outside[key] = (first_box, seen + 1)
+                if zone_id == "Z1":
+                    detection["_arrived_from_outside"] = self._arrived(key, detection)
                 pending = self._pending.get(key)
                 if pending and pending[0] == zone_id and (at - pending[2]).total_seconds() <= MAX_OBSERVATION_GAP:
                     zone, started, _, count = pending
@@ -251,6 +264,14 @@ class GlobalLiveCoordinator:
         for event in events:
             hub.publish(event)
         return events
+
+    # ===== ARRIVAL: veliya irundhu ulla nagandhu vandha basket-a? =====
+    def _arrived(self, key: tuple, detection: dict) -> bool:
+        first_box, seen = self._outside.get(key, (None, 0))
+        box = detection.get("bbox")
+        if not first_box or not box or seen < MIN_OBSERVATIONS:
+            return False
+        return iou(first_box, box) < ARRIVAL_MAX_IOU
 
     # ===== CROSSING GUARD: two baskets crossing must never silently swap IDs =====
     def _guard_identities(self, camera_id: str, detections: list[dict]) -> list[dict]:
@@ -518,10 +539,19 @@ class GlobalLiveCoordinator:
                 db, camera_id, track_ref, "Z1"
             )
             matched = None
+            # Caption: veliya irundhu vandha track-a pazhaya basket-oda serkka koodadhu
+            arrived = (bool(detection.get("_arrived_from_outside"))
+                       and len(occupying) < int(ZONE_DEFINITIONS["Z1"]["capacity"]))
+            if arrived:
+                eligible_candidates, uncertain_candidates = [], []
             if not pending_review:
                 # Caption: mudhal-la idam (position) paaru, apram colour
                 matched = (
-                    self._same_spot_match(eligible_candidates, detection, at)
+                    # Caption: colour muzhusa vera-na same idam irundhaalum adhe basket illa
+                    self._same_spot_match(
+                        [b for b in eligible_candidates
+                         if not self._clearly_distinct([b], detection)],
+                        detection, at)
                     or self._best_identity_match(eligible_candidates, detection, at)
                 )
             if pending_review:
@@ -739,12 +769,16 @@ class GlobalLiveCoordinator:
             pending_review = self._pending_identity_review(
                 db, camera_id, track_ref, zone_id
             )
-            matched = (
-                None if pending_review
-                else self._best_identity_match(
-                    candidates, detection, at, active_visit_basket_ids=active_visit_basket_ids
-                )
-            )
+            matched, how = None, "unique appearance match"
+            if not pending_review:
+                matched = self._sequence_match(candidates, active_visit_basket_ids, at)
+                if matched is not None:
+                    how = "unique process sequence (only basket in transit)"
+                else:
+                    matched = self._best_identity_match(
+                        candidates, detection, at,
+                        active_visit_basket_ids=active_visit_basket_ids,
+                    )
             if matched is not None:
                 state = dict(matched.process_state or {})
                 self._remember_detection(state, detection)
@@ -759,7 +793,7 @@ class GlobalLiveCoordinator:
                     db, matched.id,
                     f"IDENTITY_LINK:{camera_id}:{_safe_key(track_ref)}",
                     "IDENTITY_LINK_CONFIRMED", camera_id, zone_id, at,
-                    {"tracker": track_ref, "resolution": "unique appearance match", **detection},
+                    {"tracker": track_ref, "resolution": how, **detection},
                 )
                 matched_id = matched.id
             elif candidates or pending_review:
@@ -778,6 +812,23 @@ class GlobalLiveCoordinator:
         if review_event:
             hub.publish(review_event)
         return matched_id
+
+    # ===== SEQUENCE: ore colour baskets-ku process order dhaan proof =====
+    @staticmethod
+    def _sequence_match(candidates, active_visit_basket_ids: set[int], at: datetime):
+        """Pick a basket only when exactly ONE eligible basket has left its tank
+        and every other eligible basket is still being seen inside its own tank."""
+        # Caption: current_zone None = exit confirm aana basket mattum
+        in_transit = [b for b in candidates
+                      if b.id not in active_visit_basket_ids and b.current_zone is None]
+        others = [b for b in candidates if b.id in active_visit_basket_ids]
+        if len(in_transit) != 1:
+            return None
+        if any(b.last_seen_at is None
+               or (at - b.last_seen_at).total_seconds() > STILL_IN_TANK_SECONDS
+               for b in others):
+            return None
+        return in_transit[0]
 
     @staticmethod
     def _identity_handoff_possible(

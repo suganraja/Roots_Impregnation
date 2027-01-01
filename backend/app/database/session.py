@@ -7,6 +7,7 @@ from ..core.config import get_settings
 from .models import Base
 from . import models_ext  # noqa: F401  (registers the additive module tables on Base)
 from . import global_live_models  # noqa: F401 (registers Global LIVE tables on Base)
+from . import video_analysis_models  # noqa: F401 (registers isolated 5-cam Video Analysis tables on Base)
 
 _log = logging.getLogger("roots_impregnation.db")
 _engine = None
@@ -89,6 +90,27 @@ def _migrate(engine):
             for column, sql_type in glz_additions.items():
                 if column not in glz_cols:
                     c.execute(text(f"ALTER TABLE global_live_zone_configs ADD COLUMN {column} {sql_type}"))
+
+    # Users table: additive enterprise administration metadata (preserves all existing users, hashes, roles).
+    if "users" in tables:
+        user_cols = {c["name"] for c in insp.get_columns("users")}
+        user_additions = {
+            "email": "VARCHAR(160)",
+            "employee_id": "VARCHAR(80)",
+            "department": "VARCHAR(120)",
+            "designation": "VARCHAR(120)",
+            "must_change_password": "INTEGER DEFAULT 0",
+            "is_locked": "INTEGER DEFAULT 0",
+            "failed_login_attempts": "INTEGER DEFAULT 0",
+            "last_activity_at": "DATETIME",
+            "last_password_reset_at": "DATETIME",
+            "account_expires_at": "DATETIME",
+            "activate_at": "DATETIME",
+        }
+        with engine.begin() as c:
+            for column, sql_type in user_additions.items():
+                if column not in user_cols:
+                    c.execute(text(f"ALTER TABLE users ADD COLUMN {column} {sql_type}"))
 
     if "batches" not in tables:
         return

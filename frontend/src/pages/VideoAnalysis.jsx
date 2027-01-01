@@ -1,448 +1,185 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from '../api.jsx'
-import { Banner } from '../components/ui.jsx'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Archive, BarChart3, CheckCircle2, Clock3, Copy, Download,
+  FileSpreadsheet, FileText, FolderOpen, Layers, Maximize2, Minimize2,
+  Pause, Play, RefreshCw, Search, Square, Trash2, Upload, Video, X, AlertTriangle,
+} from 'lucide-react'
+import { api, fmtDur } from '../api.jsx'
 import { PageHeader } from '../components/common.jsx'
-import VideoZoneEditor, { VideoZoneOverlaySvg } from '../components/VideoZoneEditor.jsx'
-import VideoTrackingReportModal from '../components/VideoTrackingReportModal.jsx'
-import { formatDateTime } from '../time.js'
-import './VideoAnalysis.css'
+import { Banner, StatusBadge } from '../components/ui.jsx'
 
-const MAX_MEMORY_BYTES = 2 * 1024 * 1024 * 1024 // 2 GiB exact limit
-const ALLOWED_EXTS = ['.mp4', '.mov', '.avi', '.mkv', '.webm']
+const CAMERAS = [
+  { id: 'CAM-01', title: 'CAM-01 – VIDEO UPLOAD', zones: 'Z1 (VIP Tank), Z2 (Drain Tank 1)' },
+  { id: 'CAM-02', title: 'CAM-02 – VIDEO UPLOAD', zones: 'Z3 (Drain Tank 2)' },
+  { id: 'CAM-03', title: 'CAM-03 – VIDEO UPLOAD', zones: 'Z4 (Cold Water Washing 1)' },
+  { id: 'CAM-04', title: 'CAM-04 – VIDEO UPLOAD', zones: 'Z5 (Hot Water Washing 1)' },
+  { id: 'CAM-05', title: 'CAM-05 – VIDEO UPLOAD', zones: 'Z6 (Cold Water 2), Z7 (Hot Water 2)' },
+]
 
-function makeRequestId() {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID()
-  }
-  return `va-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+const CAMERA_ZONE_TEMPLATES = {
+  'CAM-01': [
+    { zone_id: 'Z1', name: 'VIP Tank', color: '#EF4444', seq: 1 },
+    { zone_id: 'Z2', name: 'Drain Tank 1', color: '#F97316', seq: 2 },
+  ],
+  'CAM-02': [
+    { zone_id: 'Z3', name: 'Drain Tank 2', color: '#EAB308', seq: 3 },
+  ],
+  'CAM-03': [
+    { zone_id: 'Z4', name: 'Cold Water Washing 1', color: '#22C55E', seq: 4 },
+  ],
+  'CAM-04': [
+    { zone_id: 'Z5', name: 'Hot Water Washing 1', color: '#3B82F6', seq: 5 },
+  ],
+  'CAM-05': [
+    { zone_id: 'Z6', name: 'Cold Water Washing 2', color: '#A855F7', seq: 6 },
+    { zone_id: 'Z7', name: 'Hot Water Washing 2', color: '#EC4899', seq: 7 },
+  ],
 }
 
-function hasAllowedExtension(name) {
-  const lower = String(name || '').toLowerCase()
-  return ALLOWED_EXTS.some((ext) => lower.endsWith(ext))
+const TABS = [
+  { id: 'upload', label: 'Overview & Upload', icon: Upload },
+  { id: 'playback', label: 'Playback', icon: Video },
+  { id: 'identity', label: 'Identity & Batches', icon: Layers },
+  { id: 'analytics', label: 'Timeline & Analytics', icon: BarChart3 },
+  { id: 'reports', label: 'Reports', icon: FileSpreadsheet },
+  { id: 'sessions', label: 'Sessions', icon: FolderOpen },
+]
+
+const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB per camera
+const CHUNK_BYTES = 8 * 1024 * 1024 // 8 MB streaming chunks
+
+const TABLE_COLS = [
+  'Batch ID', 'Basket ID', 'Camera', 'Current Zone',
+  'Entry Time', 'Exit Time', 'Actual Time / Duration',
+  'Duration Limit', 'Process Status', 'Tracking Status',
+]
+
+function fmtBytes(bytes) {
+  if (!bytes) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let i = 0
+  let v = bytes
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
+  return `${v.toFixed(1)} ${units[i]}`
 }
 
-function formatFileSize(bytes) {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-  return `${(bytes / 1024 ** 2).toFixed(2)} MB`
-}
+const BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAAAAACw='
 
-function formatVideoClock(sec) {
-  const total = Math.max(0, Math.round(Number(sec) || 0))
-  const hrs = Math.floor(total / 3600)
-  const mins = Math.floor((total % 3600) / 60)
-  const secs = total % 60
-  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-}
-
-export function formatAnalyzeError(status, detail) {
-  const msg = typeof detail === 'string' && detail.trim() ? detail.trim() : ''
-  if (status === 401 || status === 403) return msg || 'Authentication required or permission denied. Please sign in again.'
-  if (status === 404) return 'Video analysis endpoint unavailable (404) — backend service may need restart.'
-  if (status === 413) return msg || 'Video exceeds the 2 GB (2 GiB) memory-only upload limit.'
-  if (status === 415) return msg || 'Unsupported video format.'
-  if (status === 422) return msg || 'Invalid or unreadable video stream.'
-  if (status === 429) return msg || 'Another video analysis is already in progress. Please retry shortly.'
-  if (status === 504) return msg || 'Video analysis timed out.'
-  if (status === 507) return msg || 'Insufficient server memory available for in-memory video processing.'
-  if (status >= 500) return msg || `Backend processing failure (${status}).`
-  return msg || `Video analysis failed (${status}).`
-}
-
-export function formatReportsLoadError(err) {
-  if (err?.status === 404) {
-    return 'Video analysis report history endpoint unavailable (404) — backend service may need restart.'
-  }
-  if (err?.status === 401 || err?.status === 403) {
-    return 'Authentication required to load video analysis reports.'
-  }
-  return err?.message || 'Could not load video analysis reports'
-}
-
-export function findSynchronizedDetections(buffer, currentTimeSec, toleranceSec = 0.25) {
-  if (!Array.isArray(buffer) || buffer.length === 0) return null
-  let best = null
-  let bestDiff = Infinity
-  for (let i = 0; i < buffer.length; i++) {
-    const diff = Math.abs(buffer[i].video_timestamp_s - currentTimeSec)
-    if (diff < bestDiff) {
-      bestDiff = diff
-      best = buffer[i]
-    }
-  }
-  return bestDiff <= toleranceSec ? best : null
-}
-
-export function noReportReason(report) {
-  if (!report) return 'No report available'
-  if (report.unregistered_review_events?.length) {
-    return 'No report available: baskets were seen only in later tanks, never confirmed in Tank 1.'
-  }
-  if (!report.detection_summary?.loaded_basket_count) {
-    return 'No report available: no loaded basket was detected.'
-  }
-  return 'No report available: no loaded basket was confirmed in Tank 1 (2 s at 80% confidence or more). Check the Tank 1 polygon.'
-}
-
-export const MIN_PLAYBACK_RATE = 0.25   // slower than this is unwatchable; AI lag is shown instead
-const MAX_RATE_STEP = 0.1                // per progress update, so the speed never jumps
-const AI_SPEED_WINDOW_MS = 10000
-const AI_SPEED_MIN_SPAN_MS = 3000
-
-// AI speed in video-seconds per second over the recent samples; null until measurable.
-export function measureAiSpeed(samples) {
-  if (!samples || samples.length < 2) return null
-  const first = samples[0]
-  const last = samples[samples.length - 1]
-  const span = last.at - first.at
-  if (span < AI_SPEED_MIN_SPAN_MS || last.done <= first.done) return null
-  return ((last.done - first.done) / span) * 1000
-}
-
-// Speed that makes the video and the AI finish together. Only the speed changes: never pause or seek.
-export function syncPlaybackRate(videoTime, aiTime, duration, aiSpeed, currentRate = 1) {
-  if (!aiSpeed || !duration) return currentRate   // neutral until AI speed is measured
-  const aiSecondsLeft = (duration - aiTime) / aiSpeed
-  const target = aiSecondsLeft > 0
-    ? Math.min(1, Math.max(MIN_PLAYBACK_RATE, (duration - videoTime) / aiSecondsLeft))
-    : 1
-  const step = Math.max(-MAX_RATE_STEP, Math.min(MAX_RATE_STEP, target - currentRate))
-  return Math.round((currentRate + step) * 100) / 100
-}
-
-const DIAGNOSTIC_LABELS = {
-  IDENTITY_RECOVERED: 'Identity recovered',
-  IDENTITY_UNRESOLVED: 'Identity unresolved',
-  IDENTITY_CONFLICT: 'Suspected identity conflict',
-  TRACK_LOST: 'Track lost / occluded',
-  EXIT_NOT_CONFIRMED: 'Exit not confirmed',
-  CONFIRMED_MOVEMENT: 'Confirmed movement',
-  CAPACITY_BLOCKED: 'Z1 capacity blocked',
-}
-
-const videoFileKey = (file) => `${file.name}|${file.size}|${file.lastModified}`
-
-export function batchOccupancy(rows) {
-  const counts = new Map()
-  for (const r of rows || []) counts.set(r['Batch ID'], (counts.get(r['Batch ID']) || 0) + 1)
-  return Array.from(counts, ([id, n]) => `${id}: ${n}/2`)
-}
-
-const DEFAULT_TRACKING_FILTERS = {
-  batchId: '',
-  basketId: '',
-  zone: 'all',
-  processStatus: 'all',
-  trackingStatus: 'all',
-  visitStatus: 'all',
-  sort: 'Entry Time',
-  direction: 'desc',
-}
-
-export function filterAndSortTrackingRows(rows, filters) {
-  const f = filters || DEFAULT_TRACKING_FILTERS
-  const bq = (f.batchId || '').trim().toLowerCase()
-  const kq = (f.basketId || '').trim().toLowerCase()
-  const zq = (f.zone || 'all').toLowerCase()
-  const pq = (f.processStatus || 'all').toLowerCase()
-  const tq = (f.trackingStatus || 'all').toLowerCase()
-  const vq = (f.visitStatus || 'all').toLowerCase()
-
-  const filtered = (rows || []).filter((row) => {
-    if (bq && !String(row['Batch ID'] || '').toLowerCase().includes(bq)) return false
-    if (kq && !String(row['Basket ID'] || '').toLowerCase().includes(kq)) return false
-    if (zq !== 'all' && !String(row['Current Zone'] || '').toLowerCase().includes(zq)) return false
-    if (pq !== 'all' && String(row['Process Status'] || '').toLowerCase() !== pq) return false
-    if (tq !== 'all' && String(row['Tracking Status'] || '').toLowerCase() !== tq) return false
-    if (vq === 'open' && row['Exit Time'] !== 'In Progress') return false
-    if (vq === 'closed' && row['Exit Time'] === 'In Progress') return false
-    return true
-  })
-
-  const sortCol = f.sort || 'Entry Time'
-  const dir = f.direction === 'asc' ? 1 : -1
-  return [...filtered].sort((a, b) => String(a[sortCol] || '').localeCompare(String(b[sortCol] || '')) * dir)
-}
-
-export default function VideoAnalysis() {
-  const [selectedFile, setSelectedFile] = useState(null)
-  const [videoSessionId, setVideoSessionId] = useState('')
-  const [objectUrl, setObjectUrl] = useState(null)
-  const [playbackError, setPlaybackError] = useState(null)
-  const [isPlaying, setIsPlaying] = useState(false)
-  const [currentTime, setCurrentTime] = useState(0)
-  const [duration, setDuration] = useState(0)
-  const [videoDims, setVideoDims] = useState({ width: 0, height: 0 })
-
-  const [zones, setZones] = useState([])
-  const [drawingMode, setDrawingMode] = useState(false)
-  const [draftPoints, setDraftPoints] = useState([])
-  const [showOverlays, setShowOverlays] = useState(true)
-  const [detailSelection, setDetailSelection] = useState(null)
-
-  const [analyzing, setAnalyzing] = useState(false)
-  const [uploadPct, setUploadPct] = useState(null)
-  const [stageProgress, setStageProgress] = useState(null)
-  const [liveTrackingRows, setLiveTrackingRows] = useState([])
-  const [liveUnregisteredEvents, setLiveUnregisteredEvents] = useState([])
-  const [msg, setMsg] = useState(null)
-  const [drag, setDrag] = useState(false)
-  const [report, setReport] = useState(null)
-  const [reportOpen, setReportOpen] = useState(false)
-
-  const [draftFilters, setDraftFilters] = useState(DEFAULT_TRACKING_FILTERS)
-  const [appliedFilters, setAppliedFilters] = useState(DEFAULT_TRACKING_FILTERS)
-  const [tablePage, setTablePage] = useState(1)
-  const tablePageSize = 25
-  const [serverRecords, setServerRecords] = useState(null)
-
-  const [reports, setReports] = useState([])
-  const [reportsLoading, setReportsLoading] = useState(false)
-  const [reportsError, setReportsError] = useState(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
-
-  const inputRef = useRef(null)
+function VideoOverlayPlayer({ upload, zones, detections, playbackRate = 1, registerRef }) {
   const videoRef = useRef(null)
-  const canvasRef = useRef(null)
-  const xhrRef = useRef(null)
-  const esRef = useRef(null)
-  const pollRef = useRef(null)
-  const reconnectTimerRef = useRef(null)
-  const reqIdRef = useRef('')
-  const objectUrlRef = useRef(null)
-  const detectionsBufferRef = useRef([])
-  const aiSamplesRef = useRef([])   // recent AI progress samples, used to measure AI speed
-  const sessionIdsRef = useRef(new Map())   // same file selected again keeps its session
-  const zonesCacheRef = useRef(new Map())   // ...and its analysed zones, so replay is recognised
-  const boxCacheRef = useRef(new Map())     // report ID -> its detection boxes, for replay
-  const [playbackRate, setPlaybackRate] = useState(1)
-  const [historyReport, setHistoryReport] = useState(null)   // saved report being viewed only
-  const [liveDiagnostics, setLiveDiagnostics] = useState([])
-  const [liveOccupancy, setLiveOccupancy] = useState(null)
-  const [syncWithAi, setSyncWithAi] = useState(false)
+  const mjpegImgRef = useRef(null)
+  const containerRef = useRef(null)
+  const [playTime, setPlayTime] = useState(0)
+  const [nativeDuration, setNativeDuration] = useState(0)
+  const [useMjpeg, setUseMjpeg] = useState(false)
+  const [mjpegError, setMjpegError] = useState(false)
+  const [streamErrorDetail, setStreamErrorDetail] = useState('')
+  const [frameFailed, setFrameFailed] = useState(false)
+  const [posterFailed, setPosterFailed] = useState(false)
+  const [loadingVideo, setLoadingVideo] = useState(true)
+  const [isPlaying, setIsPlaying] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [mjpegSeekS, setMjpegSeekS] = useState(0)
+  const [mjpegKey, setMjpegKey] = useState(0)
+  const [localSpeed, setLocalSpeed] = useState(playbackRate)
 
-  const stopStreams = useCallback(() => {
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current)
-      reconnectTimerRef.current = null
-    }
-    if (pollRef.current) {
-      clearInterval(pollRef.current)
-      pollRef.current = null
-    }
-    if (esRef.current) {
-      try {
-        esRef.current.close()
-      } catch {
-        // ignore
-      }
-      esRef.current = null
-    }
-  }, [])
+  const effectiveSpeed = localSpeed || 1
+  const videoSrc = upload.preview_url || upload.stream_url
+  const durationS = useMjpeg
+    ? Number(upload.duration_s || 0)
+    : Number(nativeDuration || upload.duration_s || 0)
+  const mjpegSrc = `/api/video-analysis-5cam/sessions/${upload.session_id}/uploads/${upload.camera_id}/mjpeg?start_s=${mjpegSeekS.toFixed(1)}&speed=${effectiveSpeed}&k=${mjpegKey}`
+  const frameSrc = `/api/video-analysis-5cam/sessions/${upload.session_id}/uploads/${upload.camera_id}/frame?t=${playTime.toFixed(1)}&max_width=960`
 
-  const revokeObjectUrl = useCallback(() => {
-    if (objectUrlRef.current) {
-      try {
-        URL.revokeObjectURL(objectUrlRef.current)
-      } catch {
-        // ignore
-      }
-      objectUrlRef.current = null
-    }
-    setObjectUrl(null)
-  }, [])
+  useEffect(() => {
+    setLocalSpeed(playbackRate)
+  }, [playbackRate])
 
-  const clearCanvas = useCallback(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
-    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height)
-  }, [])
-
-  const clearSelectedVideo = useCallback(() => {
-    stopStreams()
-    revokeObjectUrl()
-    setReport(null)
-    setHistoryReport(null)
-    setReportOpen(false)
-    setDetailSelection(null)
-    setServerRecords(null)
-    setStageProgress(null)
-    setUploadPct(null)
-    setTablePage(1)
-    setLiveDiagnostics([])
-    setLiveOccupancy(null)
-    setPlaybackRate(1)
-    setSelectedFile(null)
-    setVideoSessionId('')
-    setPlaybackError(null)
+  useEffect(() => {
+    setUseMjpeg(false)
+    setMjpegError(false)
+    setStreamErrorDetail('')
+    setFrameFailed(false)
+    setPosterFailed(false)
+    setLoadingVideo(true)
     setIsPlaying(false)
-    setCurrentTime(0)
-    setDuration(0)
-    setVideoDims({ width: 0, height: 0 })
-    setZones([])
-    setDrawingMode(false)
-    setDraftPoints([])
-    detectionsBufferRef.current = []
-    setLiveTrackingRows([])
-    setLiveUnregisteredEvents([])
-    clearCanvas()
-    if (inputRef.current) {
-      inputRef.current.value = ''
+    setPlayTime(0)
+    setNativeDuration(0)
+    setMjpegSeekS(0)
+    if (videoRef.current) {
+      try { videoRef.current.load() } catch { /* ignore */ }
     }
-  }, [stopStreams, revokeObjectUrl, clearCanvas])
+  }, [videoSrc])
 
-  const drawOverlayForTime = useCallback((tSec) => {
-    const canvas = canvasRef.current
-    const video = videoRef.current
-    if (!canvas || !video) return
-    const w = video.clientWidth || video.videoWidth || 640
-    const h = video.clientHeight || video.videoHeight || 360
-    if (canvas.width !== w) canvas.width = w
-    if (canvas.height !== h) canvas.height = h
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.clearRect(0, 0, w, h)
-
-    const match = findSynchronizedDetections(detectionsBufferRef.current, tSec)
-    if (!match || !Array.isArray(match.boxes)) return
-
-    const sx = w / (match.frame_width || w)
-    const sy = h / (match.frame_height || h)
-    for (const box of match.boxes) {
-      if (!Array.isArray(box.bbox) || box.bbox.length < 4) continue
-      const [x1, y1, x2, y2] = box.bbox
-      const rx = x1 * sx
-      const ry = y1 * sy
-      const rw = (x2 - x1) * sx
-      const rh = (y2 - y1) * sy
-      const isRejected = Boolean(box.rejected)
-      const isUnreg = Boolean(box.unregistered_review)
-      const color = (isRejected || isUnreg) ? '#f59e0b' : (box.class_name === 'loaded_basket' ? '#22c55e' : '#3b82f6')
-
-      ctx.save()
-      ctx.strokeStyle = color
-      ctx.lineWidth = 2.5
-      if (isRejected || isUnreg) ctx.setLineDash([6, 4])
-      ctx.strokeRect(rx, ry, rw, rh)
-      const unknownTag = box.identity_unresolved ? 'IDENTITY UNRESOLVED · ' : 'UNREGISTERED (REVIEW) · '
-      const idTag = box.basket_id ? `${box.basket_id} · ` : (isUnreg ? unknownTag : '')
-      const zoneTag = box.zone_id ? ` [${box.zone_id}]` : ''
-      const label = `${isRejected ? 'REJECTED: ' : idTag}${box.class_name} (${Math.round((box.confidence || 0) * 100)}%)${zoneTag}`
-      ctx.font = '12px sans-serif'
-      const textW = ctx.measureText(label).width + 10
-      ctx.fillStyle = color
-      ctx.fillRect(rx, Math.max(0, ry - 20), textW, 20)
-      ctx.fillStyle = '#ffffff'
-      ctx.fillText(label, rx + 5, Math.max(14, ry - 6))
-      ctx.restore()
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = effectiveSpeed
     }
+  }, [effectiveSpeed])
+
+  useEffect(() => {
+    if (!useMjpeg || !isPlaying) return undefined
+    const timer = setInterval(() => {
+      setPlayTime(t => (durationS > 0 ? Math.min(durationS, t + 0.5 * effectiveSpeed) : t + 0.5 * effectiveSpeed))
+    }, 500)
+    return () => clearInterval(timer)
+  }, [useMjpeg, isPlaying, durationS, effectiveSpeed])
+
+  const activeImgSrc = isPlaying
+    ? mjpegSrc
+    : (!frameFailed ? frameSrc : (upload.has_poster && !posterFailed ? upload.poster_url : mjpegSrc))
+
+  async function probeStreamError() {
+    try {
+      const res = await fetch(frameSrc, { credentials: 'include' })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        const detail = typeof body?.detail === 'string' ? body.detail : res.statusText
+        setStreamErrorDetail(`HTTP ${res.status}: ${detail}`)
+      } else {
+        setStreamErrorDetail('Frame endpoint returned 200 OK; check /mjpeg stream or codec.')
+      }
+    } catch (e) {
+      setStreamErrorDetail(e?.message || 'Network error')
+    }
+  }
+
+  // Manage MJPEG / poster img.src imperatively (matches StreamImg.jsx) so React StrictMode
+  // cleanup (BLANK_GIF) never leaves the stream stuck blank, and open HTTP streams abort cleanly.
+  useEffect(() => {
+    if (!useMjpeg) return undefined
+    const img = mjpegImgRef.current
+    if (!img) return undefined
+    if (img.getAttribute('src') !== activeImgSrc) {
+      img.src = activeImgSrc
+    }
+    return () => {
+      img.src = BLANK_GIF
+    }
+  }, [useMjpeg, activeImgSrc])
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(document.fullscreenElement === containerRef.current)
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => document.removeEventListener('fullscreenchange', onFsChange)
   }, [])
 
-  const loadReports = async (qVal = searchQuery, statusVal = statusFilter) => {
-    setReportsLoading(true)
-    setReportsError(null)
-    try {
-      const params = new URLSearchParams({ page: '1', page_size: '50' })
-      if (qVal.trim()) params.set('q', qVal.trim())
-      if (statusVal) params.set('status', statusVal)
-      const data = await api(`/api/video-analysis/reports?${params.toString()}`)
-      setReports(Array.isArray(data?.items) ? data.items : [])
-    } catch (e) {
-      setReportsError(formatReportsLoadError(e))
-    } finally {
-      setReportsLoading(false)
-    }
-  }
-
   useEffect(() => {
-    loadReports('', '').catch(() => {})
-    return () => {
-      stopStreams()
-      revokeObjectUrl()
-      detectionsBufferRef.current = []
-      if (xhrRef.current) {
-        try {
-          xhrRef.current.abort()
-        } catch {
-          // ignore
-        }
-        xhrRef.current = null
+    if (registerRef) registerRef(videoRef.current)
+    return () => { if (registerRef) registerRef(null) }
+  }, [registerRef])
+
+  function handleTogglePlay() {
+    if (useMjpeg) {
+      if (isPlaying) {
+        setIsPlaying(false)
+      } else {
+        setMjpegSeekS(playTime)
+        setMjpegKey(k => k + 1)
+        setIsPlaying(true)
       }
-    }
-  }, [stopStreams, revokeObjectUrl])
-
-  useEffect(() => {
-    if (!isPlaying) return undefined
-    let rafId = 0
-    const tick = () => {
-      if (videoRef.current) {
-        drawOverlayForTime(videoRef.current.currentTime)
-      }
-      rafId = requestAnimationFrame(tick)
-    }
-    rafId = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(rafId)
-  }, [isPlaying, drawOverlayForTime])
-
-
-  useEffect(() => {
-    const v = videoRef.current
-    if (!v) return
-    if (!analyzing || !syncWithAi) {
-      v.playbackRate = 1
-      setPlaybackRate(1)
       return
     }
-    const done = stageProgress?.processed_duration_s || 0
-    if (done > 0) {
-      const now = Date.now()
-      const samples = aiSamplesRef.current
-      samples.push({ at: now, done })
-      while (samples.length > 2 && now - samples[0].at > AI_SPEED_WINDOW_MS) samples.shift()
-    }
-    const rate = syncPlaybackRate(
-      v.currentTime, done, v.duration || 0, measureAiSpeed(aiSamplesRef.current), v.playbackRate || 1,
-    )
-    v.playbackRate = rate
-    setPlaybackRate(rate)
-  }, [analyzing, syncWithAi, stageProgress])
-
-  const handleSelectFile = (files) => {
-    const file = files && files[0]
-    if (!file || analyzing) return   // a running analysis must be stopped first
-    setMsg(null)
-    if (!hasAllowedExtension(file.name)) {
-      clearSelectedVideo()
-      setMsg({ kind: 'error', text: `Unsupported file type. Accepted formats: ${ALLOWED_EXTS.join(', ')}` })
-      return
-    }
-    if (file.size === 0) {
-      clearSelectedVideo()
-      setMsg({ kind: 'error', text: 'Selected video file is empty.' })
-      return
-    }
-    if (file.size > MAX_MEMORY_BYTES) {
-      clearSelectedVideo()
-      setMsg({
-        kind: 'error',
-        text: `File (${formatFileSize(file.size)}) exceeds the 2 GB (2 GiB) memory-only upload limit.`,
-      })
-      return
-    }
-    clearSelectedVideo()
-    const url = URL.createObjectURL(file)
-    objectUrlRef.current = url
-    setObjectUrl(url)
-    const fileKey = videoFileKey(file)
-    setZones(zonesCacheRef.current.get(fileKey) || [])
-    if (!sessionIdsRef.current.has(fileKey)) sessionIdsRef.current.set(fileKey, makeRequestId())
-    setVideoSessionId(sessionIdsRef.current.get(fileKey))
-    setSelectedFile(file)
-  }
-
-  const togglePlayPause = () => {
     const v = videoRef.current
     if (!v) return
     if (v.paused || v.ended) {
@@ -452,1184 +189,1634 @@ export default function VideoAnalysis() {
     }
   }
 
-  const replayVideo = () => {
+  function handleSeek(nextTime) {
+    const clamped = Math.max(0, durationS > 0 ? Math.min(durationS, nextTime) : nextTime)
+    setPlayTime(clamped)
+    if (useMjpeg) {
+      setMjpegSeekS(clamped)
+      setMjpegKey(k => k + 1)
+      setIsPlaying(true)
+      return
+    }
     const v = videoRef.current
-    if (!v) return
-    v.currentTime = 0
-    drawOverlayForTime(0)
-    v.play().catch(() => {})
-  }
-
-  const [stopping, setStopping] = useState(false)
-
-  const openSseStream = useCallback((requestId) => {
-    if (typeof EventSource === 'undefined') return
-    if (esRef.current) {
-      try {
-        esRef.current.close()
-      } catch {
-        // ignore
-      }
-      esRef.current = null
-    }
-    const es = new EventSource(`/api/video-analysis/stream/${encodeURIComponent(requestId)}`, { withCredentials: true })
-    esRef.current = es
-    es.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data)
-        if (data.type === 'detections') {
-          const last = detectionsBufferRef.current[detectionsBufferRef.current.length - 1]
-          if (last && data.frame_index <= last.frame_index) return   // re-sent after a reconnect
-          detectionsBufferRef.current.push(data)
-          if (videoRef.current) {
-            drawOverlayForTime(videoRef.current.currentTime)
-          }
-        } else if (data.type === 'tracking_update') {
-          if (Array.isArray(data.tracking_rows)) {
-            setLiveTrackingRows(data.tracking_rows)
-          }
-          if (Array.isArray(data.unregistered_review_events)) {
-            setLiveUnregisteredEvents(data.unregistered_review_events)
-          }
-          if (Array.isArray(data.identity_diagnostics)) setLiveDiagnostics(data.identity_diagnostics)
-          if (data.occupancy) setLiveOccupancy(data.occupancy)
-        } else if (data.type === 'progress') {
-          setStageProgress(data)
-        } else if (data.type === 'complete' || data.type === 'error') {
-          stopStreams()
-        }
-      } catch {
-        // ignore malformed SSE chunk
-      }
-    }
-    es.onerror = () => {
-      try {
-        es.close()
-      } catch {
-        // ignore
-      }
-      esRef.current = null
-      if (xhrRef.current && !reconnectTimerRef.current) {
-        reconnectTimerRef.current = setTimeout(() => {
-          reconnectTimerRef.current = null
-          if (xhrRef.current) {
-            openSseStream(requestId)
-          }
-        }, 1500)
-      }
-    }
-  }, [drawOverlayForTime, stopStreams])
-
-  const startLiveListeners = (requestId) => {
-    stopStreams()
-    openSseStream(requestId)
-
-    pollRef.current = setInterval(async () => {
-      try {
-        const prog = await api(`/api/video-analysis/progress/${encodeURIComponent(requestId)}`)
-        if (prog && prog.stage) {
-          setStageProgress(prog)
-        }
-      } catch {
-        // ignore transient polling errors
-      }
-    }, 750)
-  }
-
-  const startAnalysis = () => {
-    if (!selectedFile || analyzing) return
-    if (zones.length === 0) {
-      setMsg({ kind: 'error', text: 'Draw and save at least one tank zone on the video before starting analysis.' })
-      return
-    }
-    setMsg(null)
-    setReport(null)
-    setDrawingMode(false)
-    setAnalyzing(true)
-    setUploadPct(0)
-    detectionsBufferRef.current = []
-    setReportOpen(false)
-    setHistoryReport(null)
-    aiSamplesRef.current = []
-    zonesCacheRef.current.set(videoFileKey(selectedFile), zones)
-    setLiveDiagnostics([])
-    setLiveOccupancy(null)
-    setLiveTrackingRows([])
-    setLiveUnregisteredEvents([])
-    clearCanvas()
-    setStageProgress({ stage: 'uploading', decode_pct: 0, inference_pct: 0, processed_frames: 0 })
-
-    const requestId = makeRequestId()
-    reqIdRef.current = requestId
-    startLiveListeners(requestId)
-
-    if (videoRef.current && !playbackError) {
-      videoRef.current.currentTime = 0
-      Promise.resolve(videoRef.current.play()).catch(() => {})
-    }
-
-    const form = new FormData()
-    form.append('file', selectedFile)
-    form.append('client_request_id', requestId)
-    form.append('video_session_id', videoSessionId || requestId)
-    form.append('zones_json', JSON.stringify(zones))
-
-    const xhr = new XMLHttpRequest()
-    xhrRef.current = xhr
-    xhr.open('POST', `/api/video-analysis/analyze?client_request_id=${encodeURIComponent(requestId)}`)
-    xhr.withCredentials = true
-    xhr.timeout = 0
-
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && ev.total > 0) {
-        setUploadPct(Math.min(100, Math.round((ev.loaded / ev.total) * 100)))
-      }
-    }
-
-    xhr.onload = () => {
-      // Keep the event stream open: it closes itself on "complete", after the last boxes arrive.
-      if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
-      if (!(xhr.status >= 200 && xhr.status < 300)) stopStreams()
-      xhrRef.current = null
-      setAnalyzing(false)
-      setStopping(false)
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const parsed = JSON.parse(xhr.responseText)
-          const isPartial = parsed.status === 'PARTIAL'
-          const pctDone = parsed.ai_details?.percent_processed ?? (isPartial ? 0 : 100)
-          setUploadPct(100)
-          setStageProgress({
-            stage: isPartial ? 'partial' : 'completed',
-            decode_pct: pctDone,
-            inference_pct: pctDone,
-            video_duration_s: parsed.video_metadata?.duration_s,
-            processed_duration_s: parsed.ai_details?.last_processed_timestamp_s ?? parsed.video_metadata?.duration_s,
-            processed_frames: parsed.ai_details?.frames_analyzed,
-            total_frames: parsed.ai_details?.total_frames_estimated ?? ((parsed.ai_details?.frames_analyzed ?? 0) + (parsed.ai_details?.frames_skipped ?? 0)),
-            effective_inference_fps: parsed.ai_details?.effective_inference_fps,
-            elapsed_s: parsed.ai_details?.processing_duration_s,
-            frames_decoded: parsed.ai_details?.frames_decoded,
-            frames_inferred: parsed.ai_details?.frames_inferred,
-            frames_skipped: parsed.ai_details?.frames_skipped,
-            frames_failed: parsed.ai_details?.frames_without_inference,
-            basket_detections: parsed.detection_summary?.total_detections,
-            confirmed_entries: parsed.movement_events?.filter((e) => e.type === 'zone_entry').length,
-            confirmed_exits: parsed.movement_events?.filter((e) => e.type === 'zone_exit').length,
-          })
-          setReport(parsed)
-          if (parsed.replayed) {
-            detectionsBufferRef.current = boxCacheRef.current.get(parsed.report_id) || []
-          } else {
-            if (boxCacheRef.current.size >= 3) boxCacheRef.current.clear()
-            boxCacheRef.current.set(parsed.report_id, detectionsBufferRef.current)
-          }
-          setMsg({
-            kind: 'ok',
-            text: isPartial
-              ? `Analysis Stopped (${parsed.report_id}, ${pctDone}% processed). Click Report to view.`
-              : `Analysis Completed (${parsed.report_id}). Click Report to view.`,
-            ...(parsed.tracking_rows?.length ? {} : { text: `Analysis finished. ${noReportReason(parsed)}` }),
-            ...(parsed.replayed ? { text: `Same video and zones: showing the saved result ${parsed.report_id}. No new IDs created.` } : {}),
-          })
-          loadReports().catch(() => {})
-        } catch {
-          setUploadPct(null)
-          setStageProgress(null)
-          clearSelectedVideo()
-          setMsg({ kind: 'error', text: 'Invalid JSON response from memory-only analysis endpoint.' })
-        }
-      } else {
-        setUploadPct(null)
-        setStageProgress(null)
-        clearSelectedVideo()
-        let detail = ''
-        try {
-          const errJson = JSON.parse(xhr.responseText)
-          if (typeof errJson.detail === 'string') detail = errJson.detail
-        } catch {
-          // ignore
-        }
-        setMsg({ kind: 'error', text: formatAnalyzeError(xhr.status, detail) })
-      }
-    }
-
-    xhr.onerror = () => {
-      stopStreams()
-      xhrRef.current = null
-      setAnalyzing(false)
-      setUploadPct(null)
-      setStageProgress(null)
-      clearSelectedVideo()
-      setMsg({
-        kind: 'error',
-        text: 'Network or proxy connection failure while uploading to the backend. Verify the backend service is running.',
-      })
-    }
-
-    xhr.ontimeout = () => {
-      stopStreams()
-      xhrRef.current = null
-      setAnalyzing(false)
-      setUploadPct(null)
-      setStageProgress(null)
-      clearSelectedVideo()
-      setMsg({ kind: 'error', text: 'Upload timed out before the server responded.' })
-    }
-
-    xhr.onabort = () => {
-      stopStreams()
-      xhrRef.current = null
-      setAnalyzing(false)
-      setUploadPct(null)
-      setStageProgress(null)
-      clearSelectedVideo()
-      setMsg({ kind: 'info', text: 'Video analysis cancelled. All buffers were released and no video was saved.' })
-    }
-
-    xhr.send(form)
-  }
-
-  const cancelAnalysis = async () => {
-    const reqId = reqIdRef.current
-    setStopping(true)
-    if (reqId) {
-      try {
-        const res = await api(`/api/video-analysis/cancel/${encodeURIComponent(reqId)}`, { method: 'POST' })
-        // If backend job was already active, keep XHR open so it returns the finalized PARTIAL report JSON
-        if (res?.cancelled && xhrRef.current) {
-          return
-        }
-      } catch {
-        // fall through to abort if cancel call failed
-      }
-    }
-    if (xhrRef.current) {
-      xhrRef.current.abort()
+    if (v && Number.isFinite(clamped)) {
+      v.currentTime = clamped
     }
   }
 
-  const openReport = async (reportId) => {
-    setMsg(null)
+  function handleToggleFullscreen() {
+    if (document.fullscreenElement === containerRef.current) {
+      document.exitFullscreen?.().catch(() => {})
+    } else {
+      containerRef.current?.requestFullscreen?.().catch(() => {})
+    }
+  }
+
+  const activeDets = useMemo(() => {
+    if (!detections?.length) return []
+    const t = playTime + Number(upload?.start_offset_s || 0)
+    return detections.filter(d => Math.abs(d.video_time_s - t) <= 0.6)
+  }, [detections, playTime, upload?.start_offset_s])
+
+  const viewW = upload?.width || 640
+  const viewH = upload?.height || 360
+  const sliderMax = Math.max(1, Math.round(durationS))
+  const sliderVal = Math.min(Math.round(playTime), sliderMax)
+
+  return (
+    <div ref={containerRef} className="group relative aspect-video w-full overflow-hidden rounded-lg bg-slate-950">
+      {!useMjpeg ? (
+        <video
+          key={videoSrc}
+          ref={videoRef}
+          src={videoSrc}
+          poster={upload.has_poster ? upload.poster_url : undefined}
+          preload="metadata"
+          playsInline
+          onClick={handleTogglePlay}
+          className="h-full w-full cursor-pointer object-contain"
+          onLoadStart={() => setLoadingVideo(true)}
+          onWaiting={() => setLoadingVideo(true)}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          onTimeUpdate={e => setPlayTime(e.currentTarget.currentTime)}
+          onLoadedMetadata={e => {
+            const el = e.currentTarget
+            if (!el.videoWidth || !el.videoHeight) {
+              // Chromium decoded metadata with zero video track (unsupported CCTV codec -> black screen)
+              setUseMjpeg(true)
+              setLoadingVideo(false)
+              setIsPlaying(false)
+              return
+            }
+            setNativeDuration(el.duration || 0)
+            setUseMjpeg(false)
+            setLoadingVideo(false)
+          }}
+          onCanPlay={e => {
+            const el = e.currentTarget
+            if (!el.videoWidth || !el.videoHeight) {
+              setUseMjpeg(true)
+              setLoadingVideo(false)
+              setIsPlaying(false)
+              return
+            }
+            setUseMjpeg(false)
+            setLoadingVideo(false)
+          }}
+          onError={() => {
+            setUseMjpeg(true)
+            setLoadingVideo(false)
+            setIsPlaying(false)
+          }}
+        />
+      ) : (
+        <img
+          ref={mjpegImgRef}
+          alt={`${upload.camera_id} stream`}
+          onClick={() => { setMjpegError(false); handleTogglePlay() }}
+          onLoad={() => { setMjpegError(false); setStreamErrorDetail('') }}
+          onError={() => {
+            if (!isPlaying && !frameFailed) {
+              setFrameFailed(true)
+              return
+            }
+            if (!isPlaying && upload.has_poster && !posterFailed) {
+              setPosterFailed(true)
+              return
+            }
+            setMjpegError(true)
+            probeStreamError()
+          }}
+          className="h-full w-full cursor-pointer object-contain bg-slate-950"
+        />
+      )}
+
+      {mjpegError && useMjpeg && (
+        <div className="absolute inset-x-2 top-2 flex items-center justify-between gap-2 rounded bg-red-900/90 px-2.5 py-1.5 text-[10px] font-medium text-white">
+          <span className="truncate">
+            Stream failed for {upload.camera_id}{streamErrorDetail ? ` (${streamErrorDetail})` : '.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setMjpegError(false)
+              setStreamErrorDetail('')
+              setFrameFailed(false)
+              setPosterFailed(false)
+              setMjpegSeekS(playTime)
+              setMjpegKey(k => k + 1)
+              setIsPlaying(true)
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-white/20 px-2 py-0.5 text-[10px] font-semibold hover:bg-white/30"
+          >
+            <RefreshCw size={10} /> Retry
+          </button>
+        </div>
+      )}
+
+      {loadingVideo && !useMjpeg && (
+        <div className="pointer-events-none absolute top-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[10px] font-medium text-white">
+          Loading video…
+        </div>
+      )}
+
+      <svg
+        viewBox={`0 0 ${viewW} ${viewH}`}
+        preserveAspectRatio="xMidYMid meet"
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      >
+        {(zones || []).map(z => (
+          <polygon
+            key={z.zone_id}
+            points={(z.points || []).map(p => `${p[0]},${p[1]}`).join(' ')}
+            fill="none"
+            stroke={z.color || '#22c55e'}
+            strokeWidth={Math.max(2, viewW / 320)}
+          />
+        ))}
+        {activeDets.map((d, idx) => {
+          const [x1, y1, x2, y2] = d.bbox
+          const isLoaded = d.class_name === 'loaded_basket'
+          return (
+            <g key={`${d.tracker_id}-${idx}`}>
+              <rect
+                x={x1} y={y1} width={Math.max(2, x2 - x1)} height={Math.max(2, y2 - y1)}
+                fill="none" stroke={isLoaded ? '#00DC00' : '#f59e0b'}
+                strokeWidth={Math.max(2, viewW / 240)}
+              />
+              <text
+                x={x1} y={Math.max(14, y1 - 4)}
+                fill="#fff" stroke="#000" strokeWidth="2" paintOrder="stroke"
+                fontSize={Math.max(11, Math.round(viewW / 48))}
+              >
+                {d.basket_id || `T${d.tracker_id}`} · {isLoaded ? 'LOADED' : 'EMPTY'} {Math.round(d.confidence * 100)}%
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+
+      {/* Identical custom player control bar for ALL five cameras (MP4 & MJPEG) */}
+      <div className="absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-black/90 via-black/75 to-transparent px-2.5 py-2 text-white">
+        <button
+          type="button"
+          onClick={handleTogglePlay}
+          title={isPlaying ? 'Pause' : 'Play'}
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#FC5C02] text-white transition hover:bg-orange-600"
+        >
+          {isPlaying ? <Pause size={12} /> : <Play size={12} />}
+        </button>
+
+        <input
+          type="range"
+          min={0}
+          max={sliderMax}
+          step={1}
+          value={sliderVal}
+          onChange={e => handleSeek(Number(e.target.value))}
+          className="h-1.5 flex-1 cursor-pointer accent-[#FC5C02]"
+        />
+
+        <span className="shrink-0 font-mono text-[10px] text-slate-100 tabular-nums">
+          {fmtDur(playTime)} / {durationS > 0 ? fmtDur(durationS) : '00:00:00'}
+        </span>
+
+        <select
+          value={effectiveSpeed}
+          onChange={e => {
+            const next = Number(e.target.value)
+            setLocalSpeed(next)
+            if (useMjpeg && isPlaying) {
+              setMjpegSeekS(playTime)
+              setMjpegKey(k => k + 1)
+            }
+          }}
+          title="Playback speed"
+          className="h-6 shrink-0 rounded bg-white/15 px-1 text-[10px] font-mono text-white outline-none hover:bg-white/25"
+        >
+          {[0.5, 1, 2, 4].map(r => (
+            <option key={r} value={r} className="bg-slate-900 text-white">{r}x</option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          onClick={handleToggleFullscreen}
+          title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-white/15 text-white transition hover:bg-white/25"
+        >
+          {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ZoneDrawModal({ cameraId, upload, initialZones, onSave, onClose }) {
+  const templates = CAMERA_ZONE_TEMPLATES[cameraId] || []
+  const [selectedZoneId, setSelectedZoneId] = useState(templates[0]?.zone_id || '')
+  const [drafts, setDrafts] = useState(() => {
+    const map = {}
+    for (const t of templates) {
+      const found = (initialZones || []).find(z => z.zone_id === t.zone_id)
+      map[t.zone_id] = found?.points ? found.points.map(p => [...p]) : []
+    }
+    return map
+  })
+  const [saving, setSaving] = useState(false)
+  const svgRef = useRef(null)
+  const viewW = upload?.width || 640
+  const viewH = upload?.height || 360
+
+  function handleCanvasClick(e) {
+    if (!selectedZoneId || !svgRef.current) return
+    const rect = svgRef.current.getBoundingClientRect()
+    const scale = Math.min(rect.width / viewW, rect.height / viewH)
+    const offsetX = (rect.width - viewW * scale) / 2
+    const offsetY = (rect.height - viewH * scale) / 2
+    const x = (e.clientX - rect.left - offsetX) / scale
+    const y = (e.clientY - rect.top - offsetY) / scale
+    if (x < 0 || y < 0 || x > viewW || y > viewH) return
+    setDrafts(prev => ({
+      ...prev,
+      [selectedZoneId]: [...(prev[selectedZoneId] || []), [Math.round(x), Math.round(y)]],
+    }))
+  }
+
+  function handleUndo() {
+    if (!selectedZoneId) return
+    setDrafts(prev => ({ ...prev, [selectedZoneId]: (prev[selectedZoneId] || []).slice(0, -1) }))
+  }
+
+  function handleClearZone() {
+    if (!selectedZoneId) return
+    setDrafts(prev => ({ ...prev, [selectedZoneId]: [] }))
+  }
+
+  async function handleSave() {
+    setSaving(true)
     try {
-      const data = await api(`/api/video-analysis/reports/${encodeURIComponent(reportId)}`)
-      setHistoryReport(data)
-      setReportOpen(true)
-    } catch (e) {
-      setMsg({ kind: 'error', text: `Could not load report ${reportId}: ${e.message}` })
+      const zones = templates
+        .filter(t => (drafts[t.zone_id] || []).length >= 3)
+        .map(t => ({
+          zone_id: t.zone_id,
+          name: t.name,
+          process: t.name,
+          seq: t.seq,
+          color: t.color,
+          points: drafts[t.zone_id],
+          frame_width: viewW,
+          frame_height: viewH,
+        }))
+      await onSave(cameraId, { frame_width: viewW, frame_height: viewH, zones })
+    } finally {
+      setSaving(false)
     }
-  }
-
-  useEffect(() => {
-    if (!report?.report_id || analyzing) {
-      setServerRecords(null)
-      return
-    }
-    let cancelled = false
-    const qs = new URLSearchParams()
-    if (appliedFilters.batchId.trim()) qs.set('batch_id', appliedFilters.batchId.trim())
-    if (appliedFilters.basketId.trim()) qs.set('basket_id', appliedFilters.basketId.trim())
-    if (appliedFilters.zone !== 'all') qs.set('zone', appliedFilters.zone)
-    if (appliedFilters.processStatus !== 'all') qs.set('process_status', appliedFilters.processStatus)
-    if (appliedFilters.trackingStatus !== 'all') qs.set('tracking_status', appliedFilters.trackingStatus)
-    if (appliedFilters.visitStatus !== 'all') qs.set('visit_status', appliedFilters.visitStatus)
-    qs.set('sort', appliedFilters.sort)
-    qs.set('direction', appliedFilters.direction)
-    qs.set('page', String(tablePage))
-    qs.set('page_size', String(tablePageSize))
-
-    api(`/api/video-analysis/reports/${encodeURIComponent(report.report_id)}/records?${qs.toString()}`)
-      .then((res) => {
-        if (!cancelled && Array.isArray(res?.rows)) {
-          setServerRecords(res)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setServerRecords(null)
-      })
-    return () => { cancelled = true }
-  }, [report?.report_id, analyzing, appliedFilters, tablePage])
-
-  const exportUrl = (reportId, ext) => `/api/video-analysis/reports/${encodeURIComponent(reportId)}.${ext}`
-
-  const modalReport = historyReport || report
-  const closeReport = () => { setReportOpen(false); setHistoryReport(null) }
-  const occupancy = analyzing ? liveOccupancy : report?.occupancy
-  const diagnostics = (analyzing ? liveDiagnostics : report?.identity_diagnostics) || []
-
-  const stageLabelMap = {
-    uploading: 'Running live AI basket detection...',
-    decoding: 'Running live AI basket detection...',
-    inference: 'Running live AI basket detection...',
-    report: 'Running live AI basket detection...',
-    partial: 'Analysis Stopped',
-    completed: 'Analysis Completed',
-    cancelled: 'Analysis Stopped',
-    error: 'Analysis failed',
   }
 
   return (
-    <div className="video-analysis-page">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+      <div className="w-full max-w-4xl rounded-xl bg-white p-5 shadow-2xl space-y-4 max-h-[95vh] overflow-auto">
+        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Draw Zones — {cameraId}</h3>
+            <p className="text-xs text-slate-500">Pause the video on a clear frame, select a zone, and click to place polygon points.</p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded p-1 hover:bg-slate-100"><X size={18} /></button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {templates.map(t => (
+            <button
+              key={t.zone_id}
+              type="button"
+              onClick={() => setSelectedZoneId(t.zone_id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                selectedZoneId === t.zone_id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-700'
+              }`}
+            >
+              <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: t.color }} />
+              {t.zone_id} – {t.name} ({(drafts[t.zone_id] || []).length} pts)
+            </button>
+          ))}
+          <button type="button" onClick={handleUndo} className="ml-auto rounded border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50">
+            Undo Point
+          </button>
+          <button type="button" onClick={handleClearZone} className="rounded border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50">
+            Clear {selectedZoneId}
+          </button>
+        </div>
+
+        <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-slate-950">
+          <video
+            src={upload.preview_url || upload.stream_url}
+            poster={upload.has_poster ? upload.poster_url : undefined}
+            controls
+            preload="metadata"
+            className="h-full w-full object-contain"
+          />
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${viewW} ${viewH}`}
+            preserveAspectRatio="xMidYMid meet"
+            onClick={handleCanvasClick}
+            className="absolute inset-0 h-full w-full cursor-crosshair"
+            style={{ pointerEvents: 'all', bottom: '42px', height: 'calc(100% - 42px)' }}
+          >
+            {templates.map(t => {
+              const pts = drafts[t.zone_id] || []
+              if (!pts.length) return null
+              return (
+                <g key={t.zone_id}>
+                  <polygon
+                    points={pts.map(p => `${p[0]},${p[1]}`).join(' ')}
+                    fill={`${t.color}33`}
+                    stroke={t.color}
+                    strokeWidth={Math.max(2, viewW / 280)}
+                  />
+                  {pts.map((p, idx) => (
+                    <circle key={idx} cx={p[0]} cy={p[1]} r={Math.max(5, viewW / 140)} fill={t.color} stroke="#fff" strokeWidth={2} />
+                  ))}
+                  {pts.length >= 1 && (
+                    <text x={pts[0][0] + 8} y={pts[0][1] - 6} fill="#fff" stroke="#000" strokeWidth="2" paintOrder="stroke" fontSize={Math.max(14, Math.round(viewW / 44))}>
+                      {t.zone_id}
+                    </text>
+                  )}
+                </g>
+              )
+            })}
+          </svg>
+        </div>
+
+        <div className="flex items-center justify-between pt-2">
+          <span className="text-xs text-slate-500">Resolution: {viewW}×{viewH} · Saved independently inside this analysis session.</span>
+          <div className="flex gap-2">
+            <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700">
+              Cancel
+            </button>
+            <button type="button" disabled={saving} onClick={handleSave}
+              className="rounded-lg bg-[#FC5C02] px-4 py-1.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50">
+              {saving ? 'Saving…' : 'Save Zones'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function CameraUploadPanel({
+  cam, upload, zones, hasSavedZones, detections, offsetValue, onOffsetChange,
+  onUpload, onRemove, onCancelUpload, onOpenZoneDrawer, onGeneratePreview, generatingPreview, disabled, uploading, stats,
+}) {
+  const inputRef = useRef(null)
+  const [dragging, setDragging] = useState(false)
+
+  const badgeLabel = uploading
+    ? 'UPLOADING'
+    : generatingPreview
+      ? 'CONVERTING'
+      : upload?.status === 'PROCESSING'
+        ? 'PROCESSING'
+        : upload?.status === 'COMPLETED'
+          ? 'COMPLETED'
+          : upload?.status === 'FAILED'
+            ? 'FAILED'
+            : upload?.has_preview_proxy
+              ? 'PREVIEW READY'
+              : (upload?.status || 'EMPTY')
+
+  const isProcessingCard = upload?.status === 'PROCESSING'
+
+  return (
+    <article
+      className={`rounded-xl border bg-white p-4 shadow-sm transition ${
+        dragging
+          ? 'border-orange-500 ring-2 ring-orange-200'
+          : isProcessingCard
+            ? 'border-[#FC5C02] ring-2 ring-orange-200'
+            : 'border-slate-200'
+      }`}
+      onDragOver={e => { e.preventDefault(); if (!disabled) setDragging(true) }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={e => {
+        e.preventDefault()
+        setDragging(false)
+        if (disabled) return
+        const f = e.dataTransfer.files?.[0]
+        if (f) onUpload(cam.id, f)
+      }}
+    >
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900">{cam.title}</h3>
+          <p className="text-xs text-slate-500">{cam.zones}</p>
+        </div>
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+          badgeLabel === 'COMPLETED' || badgeLabel === 'PREVIEW READY' ? 'bg-emerald-100 text-emerald-800'
+            : badgeLabel === 'PROCESSING' || badgeLabel === 'CONVERTING' ? 'bg-amber-100 text-amber-800'
+              : badgeLabel === 'FAILED' ? 'bg-red-100 text-red-800'
+                : badgeLabel === 'UPLOADING' ? 'bg-orange-100 text-orange-800'
+                  : upload ? 'bg-blue-100 text-blue-800'
+                    : 'bg-slate-100 text-slate-500'
+        }`}>
+          {badgeLabel}
+        </span>
+      </div>
+
+      {uploading && stats && (
+        <div className="mb-3 space-y-1.5 rounded-lg border border-orange-200 bg-orange-50 p-2.5 text-xs">
+          <div className="flex items-center justify-between text-orange-900">
+            <span className="font-semibold">Uploading… {stats.pct}%</span>
+            <button
+              type="button"
+              onClick={() => onCancelUpload(cam.id)}
+              className="inline-flex items-center gap-1 rounded border border-orange-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-50"
+            >
+              <X size={11} /> Cancel
+            </button>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-orange-100">
+            <div className="h-full bg-[#FC5C02] transition-all" style={{ width: `${stats.pct}%` }} />
+          </div>
+          <div className="flex justify-between text-[11px] text-orange-800">
+            <span>{stats.speedMBs} MB/s</span>
+            <span>ETA: {stats.etaS}s</span>
+          </div>
+        </div>
+      )}
+
+      {upload ? (
+        <div className="space-y-2.5">
+          <VideoOverlayPlayer
+            upload={upload}
+            zones={zones}
+            detections={detections}
+            onGeneratePreview={onGeneratePreview}
+            generatingPreview={generatingPreview}
+          />
+
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">
+            <div className="col-span-2 truncate font-medium text-slate-800" title={upload.filename}>
+              {upload.filename}
+            </div>
+            <span>Duration: <strong>{fmtDur(upload.duration_s)}</strong></span>
+            <span>Res: <strong>{upload.width}×{upload.height}</strong></span>
+            <span>Size: <strong>{fmtBytes(upload.size_bytes)}</strong></span>
+            <span>FPS: <strong>{upload.fps || '—'}</strong></span>
+            <span>
+              Frames:{' '}
+              <strong>
+                {upload.frames_processed > 0
+                  ? `${upload.frames_processed} / ${upload.total_frames || '?'}`
+                  : (upload.total_frames > 0 ? `0 / ${upload.total_frames}` : 'Pending')}
+              </strong>
+            </span>
+            <span>Codec: <strong>{upload.codec || (upload.has_preview_proxy ? 'H.264 proxy' : 'MP4')}</strong></span>
+            <span>Zones: <strong className={hasSavedZones ? 'text-emerald-700' : 'text-amber-600'}>{hasSavedZones ? `${zones.length} saved` : 'Default'}</strong></span>
+            <span>Baskets: <strong>{upload.frames_processed > 0 ? (upload.baskets_detected || 0) : '—'}</strong></span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+              Start offset (s)
+              <input
+                type="number"
+                step="0.5"
+                value={offsetValue}
+                disabled={disabled}
+                onChange={e => onOffsetChange(cam.id, e.target.value)}
+                className="w-20 rounded border border-slate-300 px-1.5 py-0.5 text-xs"
+              />
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                disabled={disabled || uploading}
+                onClick={() => onOpenZoneDrawer(cam.id)}
+                className="inline-flex items-center gap-1 rounded border border-orange-300 bg-orange-50 px-2 py-1 text-[11px] font-semibold text-orange-800 hover:bg-orange-100 disabled:opacity-50"
+              >
+                <Layers size={12} /> Draw Zones
+              </button>
+              <button
+                type="button"
+                disabled={disabled || uploading}
+                onClick={() => inputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw size={12} /> Replace
+              </button>
+              <button
+                type="button"
+                disabled={disabled || uploading}
+                onClick={() => onRemove(cam.id)}
+                className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+              >
+                <Trash2 size={12} /> Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={disabled || uploading}
+          onClick={() => inputRef.current?.click()}
+          className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 text-slate-500 transition hover:border-orange-400 hover:bg-orange-50/40 disabled:opacity-50"
+        >
+          <Upload size={22} />
+          <span className="text-xs font-semibold">
+            {uploading ? 'Uploading…' : 'Drop video or click to upload'}
+          </span>
+          <span className="text-[11px] text-slate-400">MP4, AVI, MOV, MKV · Max 2 GB</span>
+        </button>
+      )}
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".mp4,.avi,.mov,.mkv,video/*"
+        className="hidden"
+        onChange={e => {
+          const f = e.target.files?.[0]
+          if (f) onUpload(cam.id, f)
+          e.target.value = ''
+        }}
+      />
+    </article>
+  )
+}
+
+export default function VideoAnalysis() {
+  const [activeTab, setActiveTab] = useState('upload')
+  const [session, setSession] = useState(null)
+  const [results, setResults] = useState(null)
+  const [analytics, setAnalytics] = useState(null)
+  const [reportHistory, setReportHistory] = useState([])
+  const [zonesByCam, setZonesByCam] = useState({})
+  const [sessionZones, setSessionZones] = useState({})
+  const [zoneDrawerCam, setZoneDrawerCam] = useState(null)
+  const [generatingPreviewCam, setGeneratingPreviewCam] = useState('')
+  const [monitorMode, setMonitorMode] = useState('grid') // 'grid' | 'focus'
+  const [focusCamId, setFocusCamId] = useState('CAM-01')
+  const [offsets, setOffsets] = useState({})
+  const [uploadingCam, setUploadingCam] = useState('')
+  const [sessionsList, setSessionsList] = useState([])
+  const [sessionSearch, setSessionSearch] = useState('')
+  const [sessionStatusFilter, setSessionStatusFilter] = useState('')
+  const [includeArchived, setIncludeArchived] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [uploadStats, setUploadStats] = useState({})
+  const uploadAbortRef = useRef({})
+  const uploadIdRef = useRef({})
+  const playbackRefs = useRef({})
+  const [playbackRate, setPlaybackRate] = useState(1)
+  const [config, setConfig] = useState({
+    frame_stride: 3, conf_threshold: 0.35, iou_threshold: 0.5, start_time_s: 0, end_time_s: '',
+  })
+  const [banner, setBanner] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const syncConfigFromSession = useCallback((s) => {
+    if (!s) return
+    setConfig({
+      frame_stride: s.frame_stride ?? 3,
+      conf_threshold: s.conf_threshold ?? 0.35,
+      iou_threshold: s.iou_threshold ?? 0.5,
+      start_time_s: s.start_time_s ?? 0,
+      end_time_s: s.end_time_s ?? '',
+    })
+    const initOffsets = {}
+    Object.values(s.uploads || {}).forEach(u => {
+      initOffsets[u.camera_id] = String(u.start_offset_s ?? 0)
+    })
+    setOffsets(initOffsets)
+    setSessionZones((s.summary && s.summary.session_zones) || {})
+  }, [])
+
+  async function handleGeneratePreview(cameraId) {
+    if (!session?.id) return
+    setGeneratingPreviewCam(cameraId)
+    setBanner(null)
+    try {
+      const payload = await api(`/api/video-analysis-5cam/sessions/${session.id}/uploads/${cameraId}/generate-preview`, {
+        method: 'POST',
+      })
+      const updated = await api(`/api/video-analysis-5cam/sessions/${session.id}`)
+      setSession(updated)
+      if (payload?.proxy_error) {
+        setBanner({ kind: 'error', text: `${cameraId}: ${payload.proxy_error}` })
+      } else {
+        setBanner({ kind: 'success', text: `${cameraId}: Browser-compatible H.264 preview ready (codec: ${payload?.codec || 'h264'}).` })
+      }
+    } catch (err) {
+      setBanner({ kind: 'error', text: `${cameraId} preview generation failed: ${err.message}` })
+    } finally {
+      setGeneratingPreviewCam('')
+    }
+  }
+
+  async function handleSaveZones(cameraId, payload) {
+    if (!session?.id) return
+    try {
+      const res = await api(`/api/video-analysis-5cam/sessions/${session.id}/zones/${cameraId}`, {
+        method: 'PUT',
+        json: payload,
+      })
+      setSessionZones(prev => ({ ...prev, [cameraId]: res.config }))
+      setZoneDrawerCam(null)
+      setBanner({ kind: 'success', text: `${cameraId}: Saved ${payload.zones.length} zone polygon(s) (v${res.config.version}) in session ${session.id}.` })
+    } catch (err) {
+      setBanner({ kind: 'error', text: `${cameraId} zone save failed: ${err.message}` })
+    }
+  }
+
+  const loadSessionArtifacts = useCallback(async (sid) => {
+    try {
+      const [res, an, rep] = await Promise.all([
+        api(`/api/video-analysis-5cam/sessions/${sid}/results`),
+        api(`/api/video-analysis-5cam/sessions/${sid}/analytics`),
+        api(`/api/video-analysis-5cam/sessions/${sid}/reports`),
+      ])
+      setResults(res)
+      setAnalytics(an)
+      setReportHistory(rep?.items || [])
+    } catch {
+      // ignore transient error
+    }
+  }, [])
+
+  const ensureSession = useCallback(async () => {
+    if (session?.id && session.status !== 'COMPLETED' && session.status !== 'CANCELLED') {
+      return session.id
+    }
+    const created = await api('/api/video-analysis-5cam/sessions', {
+      method: 'POST',
+      json: {
+        name: `5-Camera Analysis ${new Date().toLocaleString()}`,
+        frame_stride: Number(config.frame_stride) || 3,
+        conf_threshold: Number(config.conf_threshold) || 0.35,
+        iou_threshold: Number(config.iou_threshold) || 0.5,
+        start_time_s: Number(config.start_time_s) || 0,
+        end_time_s: config.end_time_s === '' ? null : Number(config.end_time_s),
+      },
+    })
+    setSession(created)
+    setResults(null)
+    setAnalytics(null)
+    setReportHistory([])
+    return created.id
+  }, [session, config])
+
+  const loadSessions = useCallback(async () => {
+    try {
+      const params = new URLSearchParams({ limit: '50' })
+      if (sessionSearch.trim()) params.set('q', sessionSearch.trim())
+      if (sessionStatusFilter) params.set('status', sessionStatusFilter)
+      if (includeArchived) params.set('include_archived', 'true')
+      const data = await api(`/api/video-analysis-5cam/sessions?${params.toString()}`)
+      const items = data?.items || []
+      setSessionsList(items)
+      return items
+    } catch {
+      return []
+    }
+  }, [sessionSearch, sessionStatusFilter, includeArchived])
+
+  useEffect(() => {
+    api('/api/video-analysis-5cam/zones')
+      .then(data => setZonesByCam(data?.cameras || {}))
+      .catch(() => {})
+    loadSessions().then(items => {
+      const latest = items?.[0]
+      if (latest && !session) {
+        setSession(latest)
+        syncConfigFromSession(latest)
+        if (latest.status === 'COMPLETED' || latest.status === 'CANCELLED') {
+          loadSessionArtifacts(latest.id)
+        }
+      }
+    })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    loadSessions()
+  }, [loadSessions])
+
+  // Poll running/paused session progress & live identity/event artifacts
+  useEffect(() => {
+    if (!session?.id || !['RUNNING', 'PAUSED'].includes(session.status)) return undefined
+    let lastEventCount = -1
+    let inFlight = false
+    let cancelled = false
+    const timer = setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        const updated = await api(`/api/video-analysis-5cam/sessions/${session.id}`)
+        if (cancelled) return
+        setSession(updated)
+        const evCount = Number(updated?.summary?.total_events ?? 0)
+        if (
+          updated.status === 'COMPLETED' ||
+          updated.status === 'CANCELLED' ||
+          evCount !== lastEventCount
+        ) {
+          lastEventCount = evCount
+          loadSessionArtifacts(session.id)
+        }
+      } catch {
+        // ignore transient poll error
+      } finally {
+        inFlight = false
+      }
+    }, 1500)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [session?.id, session?.status, loadSessionArtifacts])
+
+  async function handleCancelUpload(cameraId) {
+    const ctrl = uploadAbortRef.current[cameraId]
+    if (ctrl) ctrl.abort()
+    const uid = uploadIdRef.current[cameraId]
+    if (session?.id && uid) {
+      api(`/api/video-analysis-5cam/sessions/${session.id}/uploads/${cameraId}/chunk?upload_id=${encodeURIComponent(uid)}`, {
+        method: 'DELETE',
+      }).catch(() => {})
+    }
+  }
+
+  async function handleUpload(cameraId, file) {
+    setBanner(null)
+    if (file.size > MAX_VIDEO_BYTES) {
+      setBanner({ kind: 'error', text: `${cameraId}: File exceeds the maximum allowed size of 2 GB (${fmtBytes(file.size)}).` })
+      return
+    }
+    setUploadingCam(cameraId)
+    const uploadId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    uploadIdRef.current[cameraId] = uploadId
+    const controller = new AbortController()
+    uploadAbortRef.current[cameraId] = controller
+    const startedAt = Date.now()
+    try {
+      const sid = await ensureSession()
+      let offset = 0
+      while (offset < file.size) {
+        if (controller.signal.aborted) throw new Error('Upload cancelled')
+        const end = Math.min(file.size, offset + CHUNK_BYTES)
+        const fd = new FormData()
+        fd.append('file', file.slice(offset, end), file.name)
+        const res = await fetch(
+          `/api/video-analysis-5cam/sessions/${sid}/uploads/${cameraId}/chunk?upload_id=${encodeURIComponent(uploadId)}&offset=${offset}&total_size=${file.size}`,
+          { method: 'POST', body: fd, credentials: 'include', signal: controller.signal },
+        )
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}))
+          throw new Error(err.detail || `Chunk upload failed (${res.status})`)
+        }
+        offset = end
+        const elapsedS = Math.max(0.1, (Date.now() - startedAt) / 1000)
+        const speedMBs = offset / (1024 * 1024) / elapsedS
+        const remainingS = speedMBs > 0 ? ((file.size - offset) / (1024 * 1024)) / speedMBs : 0
+        setUploadStats(prev => ({
+          ...prev,
+          [cameraId]: {
+            pct: Math.round((offset / file.size) * 100),
+            speedMBs: speedMBs.toFixed(1),
+            etaS: Math.ceil(remainingS),
+          },
+        }))
+      }
+      const completed = await api(`/api/video-analysis-5cam/sessions/${sid}/uploads/${cameraId}/complete`, {
+        method: 'POST',
+        json: { upload_id: uploadId, filename: file.name, total_size: file.size },
+      })
+      const updated = await api(`/api/video-analysis-5cam/sessions/${sid}`)
+      setSession(updated)
+      setOffsets(prev => ({ ...prev, [cameraId]: String(updated.uploads?.[cameraId]?.start_offset_s ?? 0) }))
+      setBanner({
+        kind: completed?.duplicate_warning ? 'warning' : 'success',
+        text: completed?.duplicate_warning
+          ? `${cameraId} uploaded. Warning: ${completed.duplicate_warning}`
+          : `${cameraId} video uploaded and validated successfully.`,
+      })
+      loadSessions()
+    } catch (err) {
+      const hint = err.status === 405
+        ? ' (Backend route not loaded — restart the Uvicorn server on port 8000 to register /api/video-analysis-5cam/*)'
+        : ''
+      setBanner({ kind: 'error', text: `${cameraId}: ${err.message}${hint}` })
+    } finally {
+      delete uploadAbortRef.current[cameraId]
+      delete uploadIdRef.current[cameraId]
+      setUploadStats(prev => { const n = { ...prev }; delete n[cameraId]; return n })
+      setUploadingCam('')
+    }
+  }
+
+  async function handleRemove(cameraId) {
+    if (!session?.id) return
+    try {
+      await api(`/api/video-analysis-5cam/sessions/${session.id}/uploads/${cameraId}`, { method: 'DELETE' })
+      const updated = await api(`/api/video-analysis-5cam/sessions/${session.id}`)
+      setSession(updated)
+    } catch (err) {
+      setBanner({ kind: 'error', text: err.message })
+    }
+  }
+
+  async function handleOffsetChange(cameraId, value) {
+    setOffsets(prev => ({ ...prev, [cameraId]: value }))
+    const num = Number(value)
+    if (!session?.id || !Number.isFinite(num)) return
+    try {
+      await api(`/api/video-analysis-5cam/sessions/${session.id}/uploads/${cameraId}/offset`, {
+        method: 'PUT',
+        json: { start_offset_s: num },
+      })
+    } catch {
+      // keep local value for editing
+    }
+  }
+
+  async function handleNewSession() {
+    setSession(null)
+    setResults(null)
+    setAnalytics(null)
+    setReportHistory([])
+    setOffsets({})
+    setBanner(null)
+  }
+
+  async function handleStart() {
+    if (!session?.id) return
+    setBusy(true)
+    setBanner(null)
+    try {
+      await api(`/api/video-analysis-5cam/sessions/${session.id}`, {
+        method: 'PUT',
+        json: {
+          frame_stride: Number(config.frame_stride) || 3,
+          conf_threshold: Number(config.conf_threshold) || 0.35,
+          iou_threshold: Number(config.iou_threshold) || 0.5,
+          start_time_s: Number(config.start_time_s) || 0,
+          end_time_s: config.end_time_s === '' ? null : Number(config.end_time_s),
+        },
+      })
+      await api(`/api/video-analysis-5cam/sessions/${session.id}/start`, { method: 'POST' })
+      const updated = await api(`/api/video-analysis-5cam/sessions/${session.id}`)
+      setSession(updated)
+    } catch (err) {
+      setBanner({ kind: 'error', text: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleControl(action) {
+    if (!session?.id) return
+    try {
+      await api(`/api/video-analysis-5cam/sessions/${session.id}/${action}`, { method: 'POST' })
+      const updated = await api(`/api/video-analysis-5cam/sessions/${session.id}`)
+      setSession(updated)
+    } catch (err) {
+      setBanner({ kind: 'error', text: err.message })
+    }
+  }
+
+  async function handleLoadSession(s) {
+    setSession(s)
+    syncConfigFromSession(s)
+    setResults(null)
+    setAnalytics(null)
+    setReportHistory([])
+    if (s.status === 'COMPLETED' || s.status === 'CANCELLED') {
+      await loadSessionArtifacts(s.id)
+    }
+    setActiveTab('upload')
+  }
+
+  async function handleDuplicateSession(sid) {
+    try {
+      const clone = await api(`/api/video-analysis-5cam/sessions/${sid}/duplicate`, { method: 'POST' })
+      setBanner({ kind: 'success', text: `Duplicated session configuration into ${clone.id}.` })
+      loadSessions()
+    } catch (err) {
+      setBanner({ kind: 'error', text: err.message })
+    }
+  }
+
+  async function handleArchiveSession(s) {
+    try {
+      await api(`/api/video-analysis-5cam/sessions/${s.id}/archive`, {
+        method: 'POST',
+        json: { archived: !s.archived },
+      })
+      setBanner({ kind: 'success', text: `Session ${s.id} ${s.archived ? 'restored' : 'archived'}.` })
+      loadSessions()
+    } catch (err) {
+      setBanner({ kind: 'error', text: err.message })
+    }
+  }
+
+  async function confirmDeleteSession() {
+    if (!deleteTarget) return
+    try {
+      await api(`/api/video-analysis-5cam/sessions/${deleteTarget.id}?confirm=true`, { method: 'DELETE' })
+      if (session?.id === deleteTarget.id) handleNewSession()
+      setBanner({ kind: 'success', text: `Deleted session ${deleteTarget.id}.` })
+      setDeleteTarget(null)
+      loadSessions()
+    } catch (err) {
+      setBanner({ kind: 'error', text: err.message })
+      setDeleteTarget(null)
+    }
+  }
+
+  function stepAllVideos(deltaS) {
+    Object.values(playbackRefs.current).forEach(v => {
+      if (v && Number.isFinite(v.currentTime)) {
+        v.currentTime = Math.max(0, Math.min(v.duration || 1e9, v.currentTime + deltaS))
+      }
+    })
+  }
+
+  function togglePlayAll(play) {
+    Object.values(playbackRefs.current).forEach(v => {
+      if (!v) return
+      if (play) v.play().catch(() => {})
+      else v.pause()
+    })
+  }
+
+  const uploads = session?.uploads || {}
+  const uploadCount = Object.keys(uploads).length
+  const isRunning = session?.status === 'RUNNING'
+  const isPaused = session?.status === 'PAUSED'
+  const summary = session?.summary || {}
+  const camProgress = summary.camera_progress || {}
+  const detsByCam = useMemo(() => {
+    const map = {}
+    for (const d of results?.detections || []) {
+      if (!map[d.camera_id]) map[d.camera_id] = []
+      map[d.camera_id].push(d)
+    }
+    return map
+  }, [results])
+
+  return (
+    <div className="space-y-5 pb-10">
       <PageHeader
-        eyebrow="RCPL INDUSTRIAL MONITOR / MEMORY-ONLY VIDEO ANALYSIS"
-        title="Video Analysis"
-        subtitle="Play recorded video locally in RAM with synchronized live AI detection overlays (up to 2 GB). Uploaded videos are never stored on disk; only structured reports are saved."
+        eyebrow="OFFLINE 5-CAMERA ANALYSIS"
+        title="5-Camera Recorded Video Analysis"
+        subtitle="Upload 1 to 5 recorded CCTV videos using the exact Live Camera YOLO, ByteTrack, zone polygon, LIFO, and Global Basket ID rules in an isolated session namespace."
+        icon={Video}
       />
 
-      <section className="va-summary-grid">
-        <div className="va-summary-card">
-          <div className="va-summary-icon"><span>01</span></div>
-          <div>
-            <div className="va-summary-label">Storage Mode</div>
-            <div className="va-summary-value va-summary-value-text">Memory-Only</div>
-            <div className="va-summary-note">Zero video persistence policy (max 2 GB)</div>
-          </div>
-        </div>
-        <div className="va-summary-card">
-          <div className="va-summary-icon"><span>02</span></div>
-          <div>
-            <div className="va-summary-label">Selected File</div>
-            <div className="va-summary-value va-summary-value-text">{selectedFile ? 'Ready' : 'None'}</div>
-            <div className="va-summary-note">{selectedFile ? selectedFile.name : 'Choose a video up to 2 GB'}</div>
-          </div>
-        </div>
-        <div className="va-summary-card">
-          <div className="va-summary-icon"><span>03</span></div>
-          <div>
-            <div className="va-summary-label">Saved Reports</div>
-            <div className="va-summary-value">{reports.length}</div>
-            <div className="va-summary-note">Structured analysis reports</div>
-          </div>
-        </div>
-      </section>
+      {banner && <Banner kind={banner.kind === 'error' ? 'error' : 'info'}>{banner.text}</Banner>}
 
-      {msg && <div className="va-message"><Banner kind={msg.kind}>{msg.text}</Banner></div>}
+      {/* Tab Navigation */}
+      <nav className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+        {TABS.map(tab => {
+          const Icon = tab.icon
+          const active = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                active ? 'bg-[#FC5C02] text-white' : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              <Icon size={14} /> {tab.label}
+            </button>
+          )
+        })}
+      </nav>
 
-      <section className="va-workspace">
-        <div className="va-panel va-upload-panel">
-          <div className="va-section-heading">
-            <div>
-              <div className="va-kicker">STEP 01</div>
-              <h2>Select video for memory-only analysis</h2>
-              <p>Video plays from browser RAM and is decoded in backend RAM via PyAV</p>
+      {/* TAB 1: Overview & Upload */}
+      {activeTab === 'upload' && (
+        <div className="space-y-5">
+          <section className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+            <div className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+              Sequential Analysis Pipeline (Persistent Global Basket ID)
             </div>
-            <div className="va-heading-mark">RAM</div>
-          </div>
-
-          <div
-            className={`va-dropzone ${drag ? 'is-dragging' : ''} ${analyzing ? 'is-uploading' : ''}`}
-            onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
-            onDragLeave={() => setDrag(false)}
-            onDrop={(e) => { e.preventDefault(); setDrag(false); handleSelectFile(e.dataTransfer.files) }}
-            onClick={() => !analyzing && inputRef.current?.click()}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => { if (!analyzing && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click() }}
-          >
-            <input
-              ref={inputRef}
-              type="file"
-              accept=".mp4,.mov,.avi,.mkv,.webm,video/*"
-              hidden
-              onChange={(e) => handleSelectFile(e.target.files)}
-            />
-            <div className="va-upload-icon"><span>↑</span></div>
-            <h3>Drag and drop your video here</h3>
-            <p>or <span className="va-browse-text">browse files</span> from your computer</p>
-            <div className="va-file-rules">
-              <span>MP4 / MOV / AVI / MKV / WEBM</span>
-              <span>Maximum 2 GB</span>
-              <span>Never saved to disk</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {CAMERAS.map((c, idx) => {
+                const u = uploads[c.id]
+                const st = u?.status || 'EMPTY'
+                const cls = st === 'COMPLETED' ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : st === 'PROCESSING' ? 'border-orange-400 bg-orange-50 text-orange-900 ring-2 ring-orange-200'
+                    : st === 'FAILED' ? 'border-red-300 bg-red-50 text-red-800'
+                      : st === 'READY' ? 'border-blue-200 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-400'
+                return (
+                  <div key={c.id} className="flex items-center gap-2">
+                    <span className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${cls}`}>
+                      {c.id} · {st}
+                    </span>
+                    {idx < CAMERAS.length - 1 && <span className="text-slate-300 font-bold">→</span>}
+                  </div>
+                )
+              })}
             </div>
+          </section>
+
+          <section className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setMonitorMode('grid')}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                  monitorMode === 'grid' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                Five-Camera Grid (3 + 2)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMonitorMode('focus')}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                  monitorMode === 'focus' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                Single Camera Focus
+              </button>
+            </div>
+            {monitorMode === 'focus' && (
+              <div className="flex flex-wrap gap-1">
+                {CAMERAS.map(c => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setFocusCamId(c.id)}
+                    className={`rounded border px-2.5 py-1 text-xs font-semibold ${
+                      focusCamId === c.id ? 'border-[#FC5C02] bg-[#FC5C02] text-white' : 'border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    {c.id}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className={monitorMode === 'grid' ? 'grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3' : 'grid gap-4 grid-cols-1'}>
+            {(monitorMode === 'focus' ? CAMERAS.filter(c => c.id === focusCamId) : CAMERAS).map(cam => {
+              const savedEntry = sessionZones[cam.id]
+              const effectiveZones = savedEntry?.zones?.length ? savedEntry.zones : (zonesByCam[cam.id] || [])
+              return (
+                <CameraUploadPanel
+                  key={cam.id}
+                  cam={cam}
+                  upload={uploads[cam.id]}
+                  zones={effectiveZones}
+                  hasSavedZones={Boolean(savedEntry?.zones?.length)}
+                  detections={detsByCam[cam.id] || []}
+                  offsetValue={offsets[cam.id] ?? '0'}
+                  onOffsetChange={handleOffsetChange}
+                  onUpload={handleUpload}
+                  onRemove={handleRemove}
+                  onCancelUpload={handleCancelUpload}
+                  onOpenZoneDrawer={setZoneDrawerCam}
+                  onGeneratePreview={handleGeneratePreview}
+                  generatingPreview={generatingPreviewCam === cam.id}
+                  disabled={isRunning || isPaused}
+                  uploading={uploadingCam === cam.id}
+                  stats={uploadStats[cam.id]}
+                />
+              )
+            })}
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="text-xs font-semibold text-slate-600">
+                  Frame Stride
+                  <input type="number" min={1} max={30} value={config.frame_stride}
+                    disabled={isRunning || isPaused}
+                    onChange={e => setConfig(c => ({ ...c, frame_stride: e.target.value }))}
+                    className="mt-1 block w-20 rounded border border-slate-300 px-2 py-1 text-sm" />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">
+                  Confidence
+                  <input type="number" min={0.05} max={0.95} step={0.05} value={config.conf_threshold}
+                    disabled={isRunning || isPaused}
+                    onChange={e => setConfig(c => ({ ...c, conf_threshold: e.target.value }))}
+                    className="mt-1 block w-20 rounded border border-slate-300 px-2 py-1 text-sm" />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">
+                  IoU
+                  <input type="number" min={0.1} max={0.95} step={0.05} value={config.iou_threshold}
+                    disabled={isRunning || isPaused}
+                    onChange={e => setConfig(c => ({ ...c, iou_threshold: e.target.value }))}
+                    className="mt-1 block w-20 rounded border border-slate-300 px-2 py-1 text-sm" />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">
+                  Range Start (s)
+                  <input type="number" min={0} step={1} value={config.start_time_s}
+                    disabled={isRunning || isPaused}
+                    onChange={e => setConfig(c => ({ ...c, start_time_s: e.target.value }))}
+                    className="mt-1 block w-24 rounded border border-slate-300 px-2 py-1 text-sm" />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">
+                  Range End (s)
+                  <input type="number" min={1} step={1} placeholder="Full" value={config.end_time_s}
+                    disabled={isRunning || isPaused}
+                    onChange={e => setConfig(c => ({ ...c, end_time_s: e.target.value }))}
+                    className="mt-1 block w-24 rounded border border-slate-300 px-2 py-1 text-sm" />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {!isRunning && !isPaused && (
+                  <button type="button" disabled={uploadCount === 0 || busy} onClick={handleStart}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#FC5C02] px-4 py-2 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50">
+                    <Play size={15} /> Start Analysis ({uploadCount}/5)
+                  </button>
+                )}
+                {isRunning && (
+                  <button type="button" onClick={() => handleControl('pause')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">
+                    <Pause size={15} /> Pause
+                  </button>
+                )}
+                {isPaused && (
+                  <button type="button" onClick={() => handleControl('resume')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">
+                    <Play size={15} /> Resume
+                  </button>
+                )}
+                {(isRunning || isPaused) && (
+                  <button type="button" onClick={() => handleControl('cancel')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">
+                    <Square size={15} /> Cancel
+                  </button>
+                )}
+                <button type="button" onClick={handleNewSession} disabled={isRunning}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                  New Session
+                </button>
+              </div>
+            </div>
+
+            {session && (
+              <div className="mt-4 space-y-2">
+                <div className="flex justify-between text-xs text-slate-600">
+                  <span>Session <strong>{session.id}</strong> · Status: <strong>{session.status}</strong></span>
+                  <span className="font-mono">{Math.round((session.progress || 0) * 100)}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-full bg-[#FC5C02] transition-all" style={{ width: `${Math.round((session.progress || 0) * 100)}%` }} />
+                </div>
+                {summary.checkpoint?.last_camera_id && (
+                  <p className="text-[11px] text-slate-500">
+                    Checkpoint: {summary.checkpoint.last_camera_id} frame #{summary.checkpoint.last_frame_idx}
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+
+          {session && (
+            <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-x-auto">
+              <div className="border-b border-slate-100 px-4 py-3 text-sm font-bold text-slate-900">
+                Camera-wise Processing Status
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 uppercase text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Camera</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Frames</th>
+                    <th className="px-3 py-2">Proc FPS</th>
+                    <th className="px-3 py-2">ETA</th>
+                    <th className="px-3 py-2">Raw Dets</th>
+                    <th className="px-3 py-2">Local Tracks</th>
+                    <th className="px-3 py-2">Confirmed Baskets</th>
+                    <th className="px-3 py-2">Loaded</th>
+                    <th className="px-3 py-2">Empty</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {CAMERAS.map(c => {
+                    const u = uploads[c.id]
+                    const cp = camProgress[c.id]
+                    return (
+                      <tr key={c.id}>
+                        <td className="px-3 py-2 font-semibold">{c.id}</td>
+                        <td className="px-3 py-2">{u?.status || 'EMPTY'}</td>
+                        <td className="px-3 py-2 font-mono">{u?.frames_processed || 0}</td>
+                        <td className="px-3 py-2 font-mono">{cp?.processing_fps ?? '—'}</td>
+                        <td className="px-3 py-2 font-mono">{cp?.eta_s != null ? `${cp.eta_s}s` : '—'}</td>
+                        <td className="px-3 py-2 font-mono">{cp?.raw_detections ?? ((u?.loaded_count || 0) + (u?.empty_count || 0))}</td>
+                        <td className="px-3 py-2 font-mono">{cp?.unique_local_tracks ?? '—'}</td>
+                        <td className="px-3 py-2 font-mono font-semibold">{cp?.confirmed_baskets ?? u?.baskets_detected ?? 0}</td>
+                        <td className="px-3 py-2 font-mono">{u?.loaded_count || 0}</td>
+                        <td className="px-3 py-2 font-mono">{u?.empty_count || 0}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          {results && (
+            <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+              {[
+                ['Total Batches', summary.total_batches ?? 0],
+                ['Global Baskets', summary.total_baskets ?? 0],
+                ['Loaded Dets', summary.loaded_detections ?? 0],
+                ['Empty Dets', summary.empty_detections ?? 0],
+                ['Identity Conflicts', summary.identity_conflicts ?? 0],
+                ['Process Violations', summary.process_violations ?? 0],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
+                  <p className="mt-1 text-2xl font-bold text-slate-900">{value}</p>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: Synchronized Playback */}
+      {activeTab === 'playback' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+            <button type="button" onClick={() => togglePlayAll(true)}
+              className="inline-flex items-center gap-1 rounded bg-[#FC5C02] px-3 py-1.5 text-xs font-semibold text-white">
+              <Play size={13} /> Play All
+            </button>
+            <button type="button" onClick={() => togglePlayAll(false)}
+              className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700">
+              <Pause size={13} /> Pause All
+            </button>
+            {[-5, -1, -0.07, 0.07, 1, 5].map(step => (
+              <button key={step} type="button" onClick={() => stepAllVideos(step)}
+                className="rounded border border-slate-300 px-2 py-1 text-xs font-mono text-slate-700 hover:bg-slate-50">
+                {step > 0 ? `+${step}s` : `${step}s`}
+              </button>
+            ))}
+            <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600">
+              Speed
+              <select value={playbackRate} onChange={e => setPlaybackRate(Number(e.target.value))}
+                className="rounded border border-slate-300 px-2 py-1 text-xs">
+                {[0.5, 1, 2, 4].map(r => <option key={r} value={r}>{r}x</option>)}
+              </select>
+            </label>
           </div>
-
-          {uploadPct !== null && (
-            <div className="va-progress-block space-y-2">
-              <div className="va-progress-heading">
-                <span>Upload progress</span>
-                <strong>{uploadPct}%</strong>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {CAMERAS.filter(c => uploads[c.id]).map(c => (
+              <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+                <div className="mb-2 flex justify-between text-xs font-bold text-slate-800">
+                  <span>{c.id}</span>
+                  <span className="font-mono text-slate-500">offset {offsets[c.id] ?? 0}s</span>
+                </div>
+                <VideoOverlayPlayer
+                  upload={uploads[c.id]}
+                  zones={zonesByCam[c.id] || []}
+                  detections={detsByCam[c.id] || []}
+                  playbackRate={playbackRate}
+                  onGeneratePreview={handleGeneratePreview}
+                  generatingPreview={generatingPreviewCam === c.id}
+                  registerRef={el => { playbackRefs.current[c.id] = el }}
+                />
               </div>
-              <div className="va-progress-track">
-                <div className="va-progress-fill" style={{ width: `${uploadPct}%` }} />
-              </div>
+            ))}
+            {uploadCount === 0 && (
+              <p className="text-sm text-slate-500">Upload at least one video in Overview & Upload to enable playback.</p>
+            )}
+          </div>
+        </div>
+      )}
 
-              {stageProgress && (
-                <div className="pt-2 border-t border-slate-200 text-xs text-slate-700 space-y-1">
-                  <div className="flex justify-between font-medium">
-                    <span data-testid="live-detection-status">
-                      {analyzing ? 'Running live AI basket detection...' : (stageLabelMap[stageProgress.stage] || stageProgress.stage)}
-                    </span>
-                    <span>{stageProgress.inference_pct ?? 0}%</span>
+      {/* TAB 3: Identity & Batches */}
+      {activeTab === 'identity' && (
+        <div className="space-y-4">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h2 className="mb-3 text-base font-bold text-slate-900">Batch Summary ({analytics?.batch_summary?.length || 0})</h2>
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {(analytics?.batch_summary || []).map(b => (
+                <div key={b.batch_id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <strong className="font-mono text-slate-900">{b.batch_id}</strong>
+                    <StatusBadge status={b.status} />
                   </div>
-                  <div className="va-progress-track">
-                    <div className="va-progress-fill" style={{ width: `${stageProgress.inference_pct ?? 0}%` }} />
+                  <p className="mt-1 text-slate-600">Baskets ({b.basket_count}/2): {b.basket_ids.join(', ')}</p>
+                  <p className="text-slate-500">Completed: {b.completed_count}/{b.basket_count}</p>
+                </div>
+              ))}
+              {!analytics?.batch_summary?.length && <p className="text-xs text-slate-400">No batches created in this session.</p>}
+            </div>
+          </section>
+          <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-x-auto">
+            <div className="border-b border-slate-100 px-4 py-3 text-sm font-bold text-slate-900">
+              Global Basket Identities ({results?.baskets?.length || 0})
+            </div>
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 uppercase text-slate-600">
+                <tr>
+                  <th className="px-3 py-2">Basket ID</th>
+                  <th className="px-3 py-2">Batch ID</th>
+                  <th className="px-3 py-2">Slot</th>
+                  <th className="px-3 py-2">Current Zone</th>
+                  <th className="px-3 py-2">Visited Zones</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2">Tracking</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(results?.baskets || []).map(b => (
+                  <tr key={b.basket_id}>
+                    <td className="px-3 py-2 font-mono font-semibold">{b.basket_id}</td>
+                    <td className="px-3 py-2 font-mono">{b.batch_id}</td>
+                    <td className="px-3 py-2">{b.slot}</td>
+                    <td className="px-3 py-2">{b.current_zone || '—'}</td>
+                    <td className="px-3 py-2">{(b.visited_zones || []).join(' → ') || '—'}</td>
+                    <td className="px-3 py-2"><StatusBadge status={b.status} /></td>
+                    <td className="px-3 py-2">{b.tracking_status}</td>
+                  </tr>
+                ))}
+                {!results?.baskets?.length && <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-400">No baskets tracked yet.</td></tr>}
+              </tbody>
+            </table>
+          </section>
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h2 className="mb-1 text-base font-bold text-slate-900">Confirmed Event Summary (Metadata Only)</h2>
+            <p className="mb-3 text-xs text-slate-500">
+              Detection image &amp; evidence snapshot saving is disabled for Recorded Video Analysis. All identities, zone transitions, and durations are persisted as database metadata.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+              {[
+                ['Total Events', results?.events?.length ?? 0],
+                ['Zone Entries', (results?.events || []).filter(e => e.event_type === 'ZONE_ENTER').length],
+                ['Zone Exits', (results?.events || []).filter(e => e.event_type === 'ZONE_EXIT').length],
+                ['Basket IDs', results?.baskets?.length ?? 0],
+                ['Batches', analytics?.batch_summary?.length ?? 0],
+                ['Conflicts', (results?.events || []).filter(e => e.event_type === 'IDENTITY_CONFLICT').length],
+                ['Violations', (results?.events || []).filter(e => e.event_type === 'LIFO_VIOLATION' || e.event_type === 'TARGET_ZONE_FULL').length],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
+                  <p className="mt-1 text-xl font-bold text-slate-900">{value}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 4: Timeline & Analytics */}
+      {activeTab === 'analytics' && (
+        <div className="space-y-4">
+          {analytics && (
+            <div className="grid gap-4 md:grid-cols-2">
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <h3 className="mb-3 text-sm font-bold text-slate-900">Loaded vs Empty Detections</h3>
+                <div className="flex gap-6 text-xs">
+                  <div><p className="text-slate-500">Loaded</p><p className="text-2xl font-bold text-emerald-700">{analytics.loaded_vs_empty.loaded}</p></div>
+                  <div><p className="text-slate-500">Empty</p><p className="text-2xl font-bold text-amber-600">{analytics.loaded_vs_empty.empty}</p></div>
+                  <div><p className="text-slate-500">Continuity</p><p className="text-2xl font-bold text-slate-900">{analytics.tracking_continuity.continuity_pct}%</p></div>
+                </div>
+              </section>
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <h3 className="mb-3 text-sm font-bold text-slate-900">Confidence Distribution</h3>
+                <div className="space-y-1.5 text-xs">
+                  {Object.entries(analytics.confidence_distribution || {}).map(([bin, cnt]) => {
+                    const max = Math.max(1, ...Object.values(analytics.confidence_distribution || {}))
+                    return (
+                      <div key={bin} className="flex items-center gap-2">
+                        <span className="w-16 font-mono text-slate-600">{bin}</span>
+                        <div className="h-2.5 flex-1 overflow-hidden rounded bg-slate-100">
+                          <div className="h-full bg-[#FC5C02]" style={{ width: `${Math.round((cnt / max) * 100)}%` }} />
+                        </div>
+                        <span className="w-10 text-right font-mono">{cnt}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            </div>
+          )}
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h2 className="mb-3 flex items-center gap-2 text-base font-bold text-slate-900">
+              <Clock3 size={17} /> Tank Process & Identity Timeline ({results?.events?.length || 0})
+            </h2>
+            <div className="max-h-80 space-y-2 overflow-auto">
+              {(results?.events || []).map((ev, i) => (
+                <div key={i} className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs ${
+                  ev.event_type === 'IDENTITY_CONFLICT' || ev.event_type === 'LIFO_VIOLATION'
+                    ? 'border-red-200 bg-red-50 text-red-900'
+                    : ev.event_type === 'BATCH_COMPLETED' || ev.event_type === 'PROCESS_COMPLETED'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}>
+                  <div className="flex items-center gap-2">
+                    {ev.event_type === 'IDENTITY_CONFLICT' || ev.event_type === 'LIFO_VIOLATION'
+                      ? <AlertTriangle size={13} />
+                      : <CheckCircle2 size={13} />}
+                    <strong className="font-mono">{ev.event_type}</strong>
+                    <span>{ev.camera_id} {ev.zone_id ? `· ${ev.zone_id}` : ''}</span>
+                    {ev.basket_id && <span className="font-mono">{ev.basket_id}</span>}
                   </div>
-                  <div className="flex flex-wrap gap-3 text-slate-600">
-                    <span data-testid="video-playback-metrics">
-                      Video: {formatVideoClock(currentTime)} / {formatVideoClock(duration || stageProgress.video_duration_s || 0)}
-                      {' '}({(duration || stageProgress.video_duration_s) ? Math.min(100, Math.round((currentTime / (duration || stageProgress.video_duration_s)) * 100)) : 0}%)
-                      {' · '}{isPlaying ? 'Playing' : 'Paused'}
-                    </span>
-                    <span>
-                      AI Processed: {formatVideoClock(stageProgress.processed_duration_s ?? 0)} / {formatVideoClock(stageProgress.video_duration_s ?? duration ?? 0)}
-                    </span>
-                    <span>
-                      Sync Lag: {formatVideoClock(Math.abs(currentTime - (stageProgress.processed_duration_s ?? 0)))}
-                    </span>
-                    {stageProgress.processed_frames != null && (
-                      <span>
-                        Frames: {stageProgress.processed_frames}
-                        {stageProgress.total_frames ? ` / ${stageProgress.total_frames}` : ''}
-                      </span>
-                    )}
-                    {stageProgress.frames_decoded != null && (
-                      <span>
-                        Decoded: {stageProgress.frames_decoded} · YOLO: {stageProgress.frames_inferred} · Skipped: {stageProgress.frames_skipped} · Failed: {stageProgress.frames_failed}
-                      </span>
-                    )}
-                    {stageProgress.confirmed_entries != null && (
-                      <span>
-                        Detections: {stageProgress.basket_detections} · Entries: {stageProgress.confirmed_entries} · Exits: {stageProgress.confirmed_exits}
-                      </span>
-                    )}
-                    {stageProgress.effective_inference_fps != null && (
-                      <span>Speed: {Math.round(stageProgress.effective_inference_fps)} inf FPS</span>
-                    )}
-                    {stageProgress.elapsed_s != null && (
-                      <span>Elapsed: {formatVideoClock(stageProgress.elapsed_s)}</span>
-                    )}
-                    {stageProgress.eta_s != null && (
-                      <span>ETA: {formatVideoClock(stageProgress.eta_s)}</span>
-                    )}
-                  </div>
+                  <span className="font-mono text-[11px]">{ev.occurred_at}</span>
+                </div>
+              ))}
+              {!results?.events?.length && <p className="text-xs text-slate-400">No events recorded.</p>}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 5: Reports */}
+      {activeTab === 'reports' && (
+        <div className="space-y-4">
+          <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Consolidated 10-Column Production Table</h2>
+                <p className="text-xs text-slate-500">
+                  {session ? `Isolated session ${session.id} — zero impact on live production records.` : 'Select or run a session to view reports.'}
+                </p>
+              </div>
+              {session && (
+                <div className="flex flex-wrap gap-2">
+                  <a className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    href={`/api/video-analysis-5cam/sessions/${session.id}/export.pdf`}>
+                    <FileText size={14} /> PDF
+                  </a>
+                  <a className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    href={`/api/video-analysis-5cam/sessions/${session.id}/export.xlsx`}>
+                    <FileSpreadsheet size={14} /> XLSX (7 Sheets)
+                  </a>
+                  <a className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    href={`/api/video-analysis-5cam/sessions/${session.id}/export.csv`}>
+                    <Download size={14} /> CSV
+                  </a>
                 </div>
               )}
             </div>
-          )}
-
-          <div className="va-upload-footnote">
-            Uploaded video files and decoded frames are never written to disk, database BLOBs, or logs.
-          </div>
-        </div>
-
-        <div className="va-panel va-config-panel">
-          <div className="va-section-heading">
-            <div>
-              <div className="va-kicker">STEP 02</div>
-              <h2>Analysis & playback controls</h2>
-              <p>Control local playback, run live AI analysis, or clear the in-memory video</p>
-            </div>
-            <div className="va-heading-mark">AI</div>
-          </div>
-
-          <div className="va-selected-file">
-            <div className="va-file-icon">VID</div>
-            <div className="va-selected-file-info">
-              <strong>{selectedFile?.name || 'No video selected'}</strong>
-              <span>
-                {selectedFile
-                  ? `${formatFileSize(selectedFile.size)} · In-memory processing only`
-                  : 'Select a video file to begin'}
-              </span>
-            </div>
-            <div className={`va-file-status ${selectedFile ? 'ready' : ''}`}>
-              {selectedFile ? 'Ready' : 'Waiting'}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2 mt-4">
-            <button
-              type="button"
-              className="va-start-button"
-              disabled={!selectedFile || analyzing || zones.length === 0}
-              onClick={startAnalysis}
-            >
-              {analyzing ? 'Analyzing in memory...' : 'Analyze video in memory'}
-              <span>→</span>
-            </button>
-            {objectUrl && !playbackError && (
-              <>
-                <button type="button" className="btn btn-ghost" onClick={togglePlayPause}>
-                  {isPlaying ? 'Pause' : 'Play'}
-                </button>
-                <button type="button" className="btn btn-ghost" onClick={replayVideo}>
-                  Replay
-                </button>
-              </>
-            )}
-            {selectedFile && !analyzing && (
-              <button type="button" className="btn btn-ghost" onClick={clearSelectedVideo}>
-                Clear selected video
-              </button>
-            )}
-            {analyzing && (
-              <button type="button" className="btn btn-danger" onClick={cancelAnalysis} disabled={stopping}>
-                {stopping ? 'Stopping & saving report...' : 'Stop Analysis'}
-              </button>
-            )}
-          </div>
-          {selectedFile && zones.length === 0 && !analyzing && (
-            <p className="text-xs text-amber-700 mt-2">
-              Step required: Draw and save at least one tank zone on the video below before starting analysis.
-            </p>
-          )}
-        </div>
-      </section>
-
-      {objectUrl && (
-        <section className="va-panel space-y-4" data-testid="live-video-playback-section">
-          <div className="va-section-heading">
-            <div>
-              <div className="va-kicker">MANUAL ZONE EDITOR & LIVE PLAYBACK</div>
-              <h2>{selectedFile?.name || 'In-memory video player'}</h2>
-              <p>
-                Time: {formatVideoClock(currentTime)} / {formatVideoClock(duration)} ·{' '}
-                {videoDims.width > 0 ? `${videoDims.width}×${videoDims.height} · ` : ''}
-                {analyzing ? 'Analysis running — live detections streaming' : (report ? 'Analysis complete — detections synchronized for replay' : 'Draw tank zones over the video, then start analysis')}
-              </p>
-              <label className="text-xs text-slate-600 flex items-center gap-2">
-                <input type="checkbox" checked={syncWithAi} onChange={(e) => setSyncWithAi(e.target.checked)} />
-                Match video speed to AI, so both finish together (slower playback, no pauses)
-              </label>
-              <p data-testid="playback-and-ai-status">
-                Mode: {syncWithAi ? 'Match AI' : 'Normal'} · Speed: {playbackRate.toFixed(2)}x · Video: {duration > 0 ? Math.round((currentTime / duration) * 100) : 0}% ·{' '}
-                {isPlaying ? 'Playing' : (duration > 0 && currentTime >= duration - 0.1 ? 'Completed' : 'Paused')}
-                {analyzing && currentTime > (stageProgress?.processed_duration_s || 0) + 0.5
-                  ? ` · AI is ${Math.round(currentTime - (stageProgress?.processed_duration_s || 0))}s behind the video (entries appear in the table; boxes appear on replay)`
-                  : ''}
-                {analyzing && syncWithAi && playbackRate <= MIN_PLAYBACK_RATE
-                  ? ' · AI is slower than the minimum playback speed, so they are not synchronized'
-                  : ''}
-              </p>
-            </div>
-          </div>
-
-          <VideoZoneEditor
-            zones={zones}
-            setZones={setZones}
-            videoDimensions={videoDims}
-            drawingMode={drawingMode}
-            setDrawingMode={setDrawingMode}
-            draftPoints={draftPoints}
-            setDraftPoints={setDraftPoints}
-            showOverlays={showOverlays}
-            setShowOverlays={setShowOverlays}
-            disabled={analyzing}
-          />
-
-          {playbackError ? (
-            <Banner kind="info">{playbackError}</Banner>
-          ) : (
-            <div className="space-y-2">
-              {/* Box has the video's own shape (no black bars), so zone points and AI boxes map 1:1 to frame pixels. */}
-              <div
-                className="relative w-full mx-auto bg-black rounded-lg overflow-hidden"
-                style={videoDims.width > 0 ? {
-                  aspectRatio: `${videoDims.width} / ${videoDims.height}`,
-                  maxWidth: `${Math.round((420 * videoDims.width) / videoDims.height)}px`,
-                } : undefined}
-              >
-                <video
-                  ref={videoRef}
-                  src={objectUrl}
-                  controls={!drawingMode}
-                  playsInline
-                  className="w-full h-full block"
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  onEnded={() => setIsPlaying(false)}
-                  onLoadedMetadata={(e) => {
-                    const v = e.currentTarget
-                    setDuration(v.duration || 0)
-                    setVideoDims({ width: v.videoWidth || 640, height: v.videoHeight || 360 })
-                  }}
-                  onTimeUpdate={(e) => {
-                    const t = e.currentTarget.currentTime || 0
-                    setCurrentTime(t)
-                    drawOverlayForTime(t)
-                  }}
-                  onSeeked={(e) => {
-                    const t = e.currentTarget.currentTime || 0
-                    setCurrentTime(t)
-                    drawOverlayForTime(t)
-                  }}
-                  onError={() => setPlaybackError('Browser cannot natively play this codec inline; memory-only backend PyAV analysis remains supported.')}
-                />
-                <VideoZoneOverlaySvg
-                  zones={zones}
-                  draftPoints={draftPoints}
-                  showOverlays={showOverlays}
-                  drawingMode={drawingMode}
-                  onAddPoint={(pt) => setDraftPoints((prev) => [...prev, pt])}
-                />
-                <canvas
-                  ref={canvasRef}
-                  data-testid="live-detection-canvas"
-                  className="absolute inset-0 w-full h-full pointer-events-none"
-                />
-              </div>
-              <div className="flex items-center gap-3 text-xs text-slate-600">
-                <span>Seek:</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={duration || 0}
-                  step={0.05}
-                  value={currentTime}
-                  onChange={(e) => {
-                    const next = Number(e.target.value)
-                    if (videoRef.current) videoRef.current.currentTime = next
-                    setCurrentTime(next)
-                    drawOverlayForTime(next)
-                  }}
-                  className="flex-1"
-                />
-                <span>{formatVideoClock(currentTime)} / {formatVideoClock(duration)}</span>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      <section className="va-panel space-y-3" data-testid="video-tracking-table-section">
-        <div className="va-section-heading">
-          <div>
-            <div className="va-kicker">
-              {analyzing ? 'LIVE TRACKING TABLE (IN PROGRESS)' : (report ? 'Report' : 'GLOBAL LIVE-STYLE TRACKING TABLE')}
-            </div>
-            <h2>Batch & Basket Tank Tracking</h2>
-            <p>Permanent Batch & Basket IDs are created in Tank 1 only and carried across all subsequent tanks. Click Batch ID or Basket ID for movement history.</p>
-          </div>
-          {(analyzing ? Boolean(stageProgress?.saved_report_id) : report?.tracking_rows?.length > 0) && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-testid="open-report-button"
-                onClick={() => {
-                  if (analyzing) { openReport(stageProgress.saved_report_id); return }
-                  setHistoryReport(null)
-                  setReportOpen(true)
-                }}
-              >
-                Report
-              </button>
-            </div>
-          )}
-        </div>
-
-        {!(report?.tracking_rows?.length > 0) && !(analyzing && liveTrackingRows.length > 0) && (
-          <div className="text-xs text-amber-700" data-testid="no-report-available">
-            {analyzing ? 'No report available' : noReportReason(report)}
-          </div>
-        )}
-
-        {batchOccupancy(analyzing ? liveTrackingRows : report?.tracking_rows).length > 0 && (
-          <div className="text-xs font-semibold text-slate-700" data-testid="batch-occupancy">
-            Batch occupancy · {batchOccupancy(analyzing ? liveTrackingRows : report?.tracking_rows).join(' · ')}
-          </div>
-        )}
-
-        {occupancy && (
-          <div
-            className={`text-xs font-semibold ${occupancy.unresolved_exit ? 'text-amber-700' : 'text-slate-700'}`}
-            data-testid="z1-occupancy"
-          >
-            {occupancy.zone_id} occupancy {occupancy.last_known}/{occupancy.capacity} · Seen now: {occupancy.confirmed}
-            {' · '}Exit not confirmed: {occupancy.unresolved_exit} · Free: {occupancy.available}
-            {' · '}Confirmed downstream: {occupancy.downstream_confirmed}
-            {occupancy.message ? ` · ${occupancy.message}` : ''}
-          </div>
-        )}
-
-        {!analyzing && report && (
-          <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3" data-testid="analysis-status-summary">
-            <span className="font-semibold text-slate-900">
-              {report.status === 'PARTIAL' ? 'Analysis Stopped' : 'Analysis Completed'}
-            </span>
-            <span>· {report.report_id}</span>
-            {report.ai_details?.percent_processed != null && (
-              <span>· Processed: {Math.round(report.ai_details.percent_processed)}% ({formatVideoClock(report.ai_details.last_processed_timestamp_s ?? report.video_metadata?.duration_s)})</span>
-            )}
-          </div>
-        )}
-
-        {(() => {
-          const sourceRows = analyzing ? liveTrackingRows : (report?.tracking_rows || [])
-          const distinctZones = Array.from(new Set(sourceRows.map((r) => r['Current Zone']).filter(Boolean)))
-          const distinctProc = Array.from(new Set(sourceRows.map((r) => r['Process Status']).filter(Boolean)))
-          const distinctTrk = Array.from(new Set(sourceRows.map((r) => r['Tracking Status']).filter(Boolean)))
-          const clientFiltered = filterAndSortTrackingRows(sourceRows, appliedFilters)
-          const useServer = !analyzing && serverRecords && Array.isArray(serverRecords.rows)
-          const totalRows = useServer ? serverRecords.total : clientFiltered.length
-          const totalPages = useServer ? serverRecords.pages : Math.max(1, Math.ceil(totalRows / tablePageSize))
-          const safePage = Math.min(tablePage, totalPages)
-          const pagedRows = useServer
-            ? serverRecords.rows
-            : clientFiltered.slice((safePage - 1) * tablePageSize, safePage * tablePageSize)
-
-          return (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2 p-3 rounded border border-slate-200 bg-slate-50 text-xs" data-testid="video-tracking-filters">
-                <input
-                  type="text"
-                  aria-label="Filter Batch ID"
-                  placeholder="Batch ID..."
-                  value={draftFilters.batchId}
-                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, batchId: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-slate-300 bg-white"
-                />
-                <input
-                  type="text"
-                  aria-label="Filter Basket ID"
-                  placeholder="Basket ID..."
-                  value={draftFilters.basketId}
-                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, basketId: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-slate-300 bg-white"
-                />
-                <select
-                  aria-label="Filter Zone"
-                  value={draftFilters.zone}
-                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, zone: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-slate-300 bg-white"
-                >
-                  <option value="all">All Zones</option>
-                  {distinctZones.map((z) => <option key={z} value={z}>{z}</option>)}
-                </select>
-                <select
-                  aria-label="Filter Process"
-                  value={draftFilters.processStatus}
-                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, processStatus: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-slate-300 bg-white"
-                >
-                  <option value="all">All Process</option>
-                  {distinctProc.map((p) => <option key={p} value={p}>{p}</option>)}
-                </select>
-                <select
-                  aria-label="Filter Tracking"
-                  value={draftFilters.trackingStatus}
-                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, trackingStatus: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-slate-300 bg-white"
-                >
-                  <option value="all">All Tracking</option>
-                  {distinctTrk.map((t) => <option key={t} value={t}>{t}</option>)}
-                </select>
-                <select
-                  aria-label="Filter Visit Status"
-                  value={draftFilters.visitStatus}
-                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, visitStatus: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-slate-300 bg-white"
-                >
-                  <option value="all">All Visits</option>
-                  <option value="open">In Progress</option>
-                  <option value="closed">Completed</option>
-                </select>
-                <select
-                  aria-label="Sort Column"
-                  value={draftFilters.sort}
-                  onChange={(e) => setDraftFilters((prev) => ({ ...prev, sort: e.target.value }))}
-                  className="px-2 py-1.5 rounded border border-slate-300 bg-white"
-                >
-                  <option value="Entry Time">Sort: Entry Time</option>
-                  <option value="Batch ID">Sort: Batch ID</option>
-                  <option value="Basket ID">Sort: Basket ID</option>
-                  <option value="Current Zone">Sort: Zone</option>
-                  <option value="Actual Time / Duration">Sort: Duration</option>
-                  <option value="Process Status">Sort: Process</option>
-                  <option value="Tracking Status">Sort: Tracking</option>
-                </select>
-                <div className="flex gap-1">
-                  <select
-                    aria-label="Sort Direction"
-                    value={draftFilters.direction}
-                    onChange={(e) => setDraftFilters((prev) => ({ ...prev, direction: e.target.value }))}
-                    className="px-2 py-1.5 rounded border border-slate-300 bg-white flex-1"
-                  >
-                    <option value="desc">Desc</option>
-                    <option value="asc">Asc</option>
-                  </select>
-                </div>
-                <div className="col-span-2 md:col-span-4 lg:col-span-8 flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => { setAppliedFilters({ ...draftFilters }); setTablePage(1) }}
-                    >
-                      Apply Filters
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => {
-                        setDraftFilters(DEFAULT_TRACKING_FILTERS)
-                        setAppliedFilters(DEFAULT_TRACKING_FILTERS)
-                        setTablePage(1)
-                      }}
-                    >
-                      Reset Filters
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-2 text-slate-600" data-testid="video-tracking-pagination">
-                    <span>Showing {pagedRows.length} of {totalRows} records</span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      disabled={safePage <= 1}
-                      onClick={() => setTablePage((p) => Math.max(1, p - 1))}
-                    >
-                      Prev
-                    </button>
-                    <span>Page {safePage} / {totalPages}</span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      disabled={safePage >= totalPages}
-                      onClick={() => setTablePage((p) => Math.min(totalPages, p + 1))}
-                    >
-                      Next
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse" data-testid="video-tracking-table">
-                  <thead>
-                    <tr className="border-b border-orange-200 bg-orange-50 text-left text-orange-950">
-                      {[
-                        'Batch ID', 'Basket ID', 'Camera', 'Current Zone', 'Entry Time',
-                        'Exit Time', 'Actual Time / Duration', 'Duration Limit',
-                        'Process Status', 'Tracking Status',
-                        'Slot', 'Occupancy', 'Identity Status', 'Exit Status',
-                      ].map((col) => (
-                        <th key={col} className="py-2 px-2 font-semibold whitespace-nowrap">{col}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagedRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={14} className="py-4 px-2 text-center text-slate-500">
-                          {sourceRows.length === 0
-                            ? (analyzing ? 'Waiting for confirmed Tank 1 Batch/Basket entry...' : 'No Batch/Basket movements recorded yet. Upload a video, draw tank zones, and start analysis.')
-                            : 'No records match the selected filters.'}
-                        </td>
-                      </tr>
-                    ) : (
-                      pagedRows.map((row, rIdx) => (
-                        <tr key={`${row['Basket ID']}-${row['Entry Time']}-${rIdx}`} className="border-b border-slate-100 hover:bg-orange-50/40">
-                          <td className="py-1.5 px-2 whitespace-nowrap">
-                            {report ? (
-                              <button
-                                type="button"
-                                className="text-blue-700 font-medium hover:underline"
-                                onClick={() => setDetailSelection({ kind: 'batch', id: row['Batch ID'] })}
-                              >
-                                {row['Batch ID']}
-                              </button>
-                            ) : (
-                              <span className="text-blue-700 font-medium">{row['Batch ID']}</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">
-                            {report ? (
-                              <button
-                                type="button"
-                                className="text-blue-700 font-medium hover:underline"
-                                onClick={() => setDetailSelection({ kind: 'basket', id: row['Basket ID'] })}
-                              >
-                                {row['Basket ID']}
-                              </button>
-                            ) : (
-                              <span className="text-blue-700 font-medium">{row['Basket ID']}</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Camera']}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Current Zone']}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Entry Time']}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Exit Time']}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Actual Time / Duration']}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Duration Limit']}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Process Status']}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">{row['Tracking Status']}</td>
-                          {['Slot', 'Occupancy', 'Identity Status', 'Exit Status'].map((col) => (
-                            <td key={col} className="py-1.5 px-2 whitespace-nowrap">{row[col] ?? '—'}</td>
-                          ))}
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )
-        })()}
-
-        {diagnostics.length > 0 && (
-          <details className="text-xs text-slate-700" data-testid="identity-diagnostics">
-            <summary className="font-semibold cursor-pointer">Identity diagnostics ({diagnostics.length})</summary>
-            {diagnostics.slice(-20).map((d, i) => (
-              <div key={`${d.type}-${d.video_timestamp_s}-${i}`}>
-                {formatVideoClock(d.video_timestamp_s)} · {DIAGNOSTIC_LABELS[d.type] || d.type}
-                {d.basket_id ? ` · ${d.basket_id}` : ''} — {d.message}
-              </div>
-            ))}
-          </details>
-        )}
-
-        {((analyzing ? liveUnregisteredEvents : report?.unregistered_review_events) || []).length > 0 && (
-          <div className="p-3 rounded border border-amber-300 bg-amber-50 text-xs text-amber-900 space-y-1">
-            <strong>Unregistered Non-First-Zone Detections (Operator Review Required):</strong>
-            {((analyzing ? liveUnregisteredEvents : report?.unregistered_review_events) || []).map((ev, idx) => (
-              <div key={idx}>
-                Frame {ev.frame_index} ({formatVideoClock(ev.video_timestamp_s)}) · {ev.tank_name} ({ev.zone_id}) · {ev.class_name} ({ev.confidence}) — {ev.reason}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="va-panel va-history-panel">
-        <div className="va-section-heading va-history-heading">
-          <div>
-            <div className="va-kicker">SAVED REPORTS</div>
-            <h2>Video analysis report history</h2>
-            <p>Only structured analysis reports are retained; original videos are never stored</p>
-          </div>
-          <div className="flex flex-wrap gap-2 items-center">
-            <input
-              type="search"
-              placeholder="Search report ID..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="px-3 py-1.5 rounded border border-slate-300 text-sm"
-            />
-            <button
-              type="button"
-              className="va-refresh-button"
-              onClick={() => loadReports(searchQuery, '')}
-              disabled={reportsLoading}
-            >
-              <span>{reportsLoading ? '↻' : '⟳'}</span>
-              {reportsLoading ? 'Loading...' : 'Refresh'}
-            </button>
-          </div>
-        </div>
-
-        {reportsError && <Banner kind="error">{reportsError}</Banner>}
-
-        {reportsLoading && reports.length === 0 ? (
-          <div className="va-history-empty">Loading saved reports...</div>
-        ) : reports.length === 0 ? (
-          <div className="va-history-empty">
-            <strong>No saved video analysis reports yet</strong>
-            <span>Run a memory-only video analysis above to generate a structured report.</span>
-          </div>
-        ) : (
-          <div className="va-history-list">
-            {reports.map((item) => (
-              <div key={item.report_id} className="va-history-row">
-                <div className="va-history-main">
-                  <div className="va-history-file-icon">RPT</div>
-                  <div className="va-history-details">
-                    <strong>{item.report_id}</strong>
-                    <span>{formatDateTime(item.generated_at)}</span>
-                    <small>
-                      Duration: {formatVideoClock(item.duration_s ?? 0)} · Detections: {item.total_detections ?? 0}
-                    </small>
-                  </div>
-                </div>
-                {item.report_available === false ? (
-                  <div className="va-history-meta"><small>No report available</small></div>
-                ) : (<>
-                <div className="va-history-meta">
-                  <span className="va-state-pill completed">
-                    Report
-                  </span>
-                </div>
-                <div className="flex gap-2">
-                  <button type="button" className="va-report-button" onClick={() => openReport(item.report_id)}>
-                    View report <span>→</span>
-                  </button>
-                </div>
-                </>)}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-      {modalReport && reportOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-black/50 flex items-center justify-center p-4"
-          data-testid="video-full-report-modal"
-        >
-          <div className="bg-white rounded-xl shadow-2xl max-w-6xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-3" data-testid="memory-video-report-preview">
-              <div>
-                <h2 className="text-xl font-bold text-slate-900">Report</h2>
-                <div className="text-xs text-slate-600 mt-1 space-x-2">
-                  <span className="font-semibold text-slate-800">{modalReport.report_id}</span>
-                  <span>· Generated: {formatDateTime(modalReport.generated_at)}</span>
-                  {modalReport.video_metadata?.filename && <span>· File: {modalReport.video_metadata.filename}</span>}
-                  {modalReport.video_metadata?.duration_s != null && <span>· Duration: {formatVideoClock(modalReport.video_metadata.duration_s)}</span>}
-                  {modalReport.ai_details?.percent_processed != null && (
-                    <span>· Processed: {Math.round(modalReport.ai_details.percent_processed)}% ({formatVideoClock(modalReport.ai_details.last_processed_timestamp_s ?? modalReport.video_metadata?.duration_s)})</span>
-                  )}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <a className="btn btn-primary" href={exportUrl(modalReport.report_id, 'pdf')} target="_blank" rel="noreferrer">
-                  Download PDF
-                </a>
-                <a className="btn btn-ghost" href={exportUrl(modalReport.report_id, 'xlsx')} target="_blank" rel="noreferrer">
-                  Download Excel
-                </a>
-                <a className="btn btn-ghost" href={exportUrl(modalReport.report_id, 'csv')} target="_blank" rel="noreferrer">
-                  Download CSV
-                </a>
-                <button type="button" className="btn btn-ghost" onClick={closeReport}>
-                  Close
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500">Batches</div>
-                <div className="text-base font-bold text-slate-900">{(modalReport.batches || []).length}</div>
-              </div>
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500">Baskets</div>
-                <div className="text-base font-bold text-slate-900">{(modalReport.baskets || []).length}</div>
-              </div>
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500">Total Detections</div>
-                <div className="text-base font-bold text-slate-900">{modalReport.detection_summary?.total_detections ?? 0}</div>
-              </div>
-              <div className="p-3 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-500">Frames Processed</div>
-                <div className="text-base font-bold text-slate-900">{modalReport.ai_details?.frames_analyzed ?? 0}</div>
-              </div>
-            </div>
-
             <div className="overflow-x-auto">
-              <div className="text-xs font-semibold text-slate-700 pb-1">
-                Batch occupancy · {batchOccupancy(modalReport.tracking_rows).join(' · ')}
-              </div>
-              <table className="w-full text-xs border-collapse" data-testid="report-tracking-table">
-                <thead>
-                  <tr className="border-b border-orange-200 bg-orange-50 text-left text-orange-950">
-                    {[
-                      'Batch ID', 'Basket ID', 'Camera', 'Current Zone', 'Entry Time',
-                      'Exit Time', 'Actual Time / Duration', 'Duration Limit',
-                      'Process Status', 'Tracking Status',
-                    ].map((col) => (
-                      <th key={col} className="py-2 px-2 font-semibold whitespace-nowrap">{col}</th>
-                    ))}
-                  </tr>
+              <table className="min-w-[1000px] w-full text-left text-xs">
+                <thead className="bg-slate-50 uppercase text-slate-600">
+                  <tr>{TABLE_COLS.map(col => <th key={col} className="px-3 py-2.5">{col}</th>)}</tr>
                 </thead>
-                <tbody>
-                  {filterAndSortTrackingRows(modalReport.tracking_rows || [], appliedFilters).length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-4 px-2 text-center text-slate-500">
-                        No Batch/Basket records in this report.
-                      </td>
+                <tbody className="divide-y divide-slate-100">
+                  {(results?.rows || []).map((row, idx) => (
+                    <tr key={idx}>
+                      <td className="px-3 py-2 font-mono font-semibold">{row['Batch ID']}</td>
+                      <td className="px-3 py-2 font-mono font-semibold">{row['Basket ID']}</td>
+                      <td className="px-3 py-2">{row.Camera}</td>
+                      <td className="px-3 py-2">{row['Current Zone']}</td>
+                      <td className="px-3 py-2 font-mono">{row['Entry Time'] || '—'}</td>
+                      <td className="px-3 py-2 font-mono">{row['Exit Time'] || 'In Progress'}</td>
+                      <td className="px-3 py-2 font-mono">{row['Actual Time / Duration'] != null ? fmtDur(row['Actual Time / Duration']) : '—'}</td>
+                      <td className="px-3 py-2">{row['Duration Limit']}</td>
+                      <td className="px-3 py-2"><StatusBadge status={row['Process Status']} /></td>
+                      <td className="px-3 py-2">{row['Tracking Status']}</td>
                     </tr>
-                  ) : (
-                    filterAndSortTrackingRows(modalReport.tracking_rows || [], appliedFilters).map((row, rIdx) => (
-                      <tr key={`rpt-${row['Basket ID']}-${rIdx}`} className="border-b border-slate-100 hover:bg-orange-50/40">
-                        <td className="py-1.5 px-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            className="text-blue-700 font-medium hover:underline"
-                            onClick={() => setDetailSelection({ kind: 'batch', id: row['Batch ID'] })}
-                          >
-                            {row['Batch ID']}
-                          </button>
-                        </td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            className="text-blue-700 font-medium hover:underline"
-                            onClick={() => setDetailSelection({ kind: 'basket', id: row['Basket ID'] })}
-                          >
-                            {row['Basket ID']}
-                          </button>
-                        </td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Camera']}</td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Current Zone']}</td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Entry Time']}</td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Exit Time']}</td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Actual Time / Duration']}</td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Duration Limit']}</td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Process Status']}</td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{row['Tracking Status']}</td>
-                      </tr>
-                    ))
+                  ))}
+                  {!results?.rows?.length && (
+                    <tr><td colSpan={10} className="px-4 py-6 text-center text-slate-400">No confirmed zone visits in this session.</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
+          </section>
 
-            {(() => {
-              const historyRows = (modalReport.baskets || []).flatMap((b) =>
-                (b.visits || []).map((v) => ({
-                  batchId: v.batch_id || b.batch_id,
-                  basketId: v.basket_id || b.basket_id,
-                  zone: `${v.tank_name} (${v.zone_id})`,
-                  entry: formatVideoClock(v.entry_timestamp_s),
-                  exit: v.exit_timestamp_s != null ? formatVideoClock(v.exit_timestamp_s) : 'In Progress',
-                  duration: v.duration_s != null ? formatVideoClock(v.duration_s) : 'In Progress',
-                  limit: v.duration_limit_s != null ? formatVideoClock(v.duration_limit_s) : 'Not Set',
-                  status: v.status,
-                }))
-              )
-              if (historyRows.length === 0) return null
-              return (
-                <div className="space-y-2 pt-2 border-t border-slate-200" data-testid="report-movement-history">
-                  <h3 className="text-sm font-semibold text-slate-900">Chronological Movement History</h3>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-left text-slate-700">
-                          <th className="py-1.5 px-2 font-semibold">Batch ID</th>
-                          <th className="py-1.5 px-2 font-semibold">Basket ID</th>
-                          <th className="py-1.5 px-2 font-semibold">Zone</th>
-                          <th className="py-1.5 px-2 font-semibold">Entry Time</th>
-                          <th className="py-1.5 px-2 font-semibold">Exit Time</th>
-                          <th className="py-1.5 px-2 font-semibold">Duration</th>
-                          <th className="py-1.5 px-2 font-semibold">Duration Limit</th>
-                          <th className="py-1.5 px-2 font-semibold">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {historyRows.map((h, i) => (
-                          <tr key={`mh-${h.basketId}-${i}`} className="border-b border-slate-100">
-                            <td className="py-1 px-2 whitespace-nowrap">{h.batchId}</td>
-                            <td className="py-1 px-2 whitespace-nowrap">{h.basketId}</td>
-                            <td className="py-1 px-2 whitespace-nowrap">{h.zone}</td>
-                            <td className="py-1 px-2 whitespace-nowrap">{h.entry}</td>
-                            <td className="py-1 px-2 whitespace-nowrap">{h.exit}</td>
-                            <td className="py-1 px-2 whitespace-nowrap">{h.duration}</td>
-                            <td className="py-1 px-2 whitespace-nowrap">{h.limit}</td>
-                            <td className="py-1 px-2 whitespace-nowrap">{h.status}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h3 className="mb-2 text-sm font-bold text-slate-900">Report Export History ({reportHistory.length})</h3>
+            <div className="space-y-1 text-xs">
+              {reportHistory.map((h, i) => (
+                <div key={i} className="flex justify-between rounded bg-slate-50 px-3 py-1.5 font-mono text-slate-700">
+                  <span>{h.format} · {h.filename}</span>
+                  <span>{h.generated_at}</span>
                 </div>
-              )
-            })()}
+              ))}
+              {!reportHistory.length && <p className="text-slate-400">No exports generated for this session yet.</p>}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 6: Sessions History */}
+      {activeTab === 'sessions' && (
+        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search by session ID or name…"
+                value={sessionSearch}
+                onChange={e => setSessionSearch(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            <select value={sessionStatusFilter} onChange={e => setSessionStatusFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs">
+              <option value="">All Statuses</option>
+              {['DRAFT', 'RUNNING', 'PAUSED', 'COMPLETED', 'CANCELLED', 'FAILED'].map(st => (
+                <option key={st} value={st}>{st}</option>
+              ))}
+            </select>
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <input type="checkbox" checked={includeArchived} onChange={e => setIncludeArchived(e.target.checked)} />
+              Show archived
+            </label>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 uppercase text-slate-600">
+                <tr>
+                  <th className="px-3 py-2">Session ID</th>
+                  <th className="px-3 py-2">Name</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2">Videos</th>
+                  <th className="px-3 py-2">Created</th>
+                  <th className="px-3 py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sessionsList.map(s => (
+                  <tr key={s.id} className={s.archived ? 'opacity-60' : ''}>
+                    <td className="px-3 py-2 font-mono font-semibold">{s.id}</td>
+                    <td className="px-3 py-2">{s.name}</td>
+                    <td className="px-3 py-2"><StatusBadge status={s.status} /></td>
+                    <td className="px-3 py-2">{Object.keys(s.uploads || {}).length}/5</td>
+                    <td className="px-3 py-2 font-mono">{s.created_at?.slice(0, 19).replace('T', ' ')}</td>
+                    <td className="px-3 py-2">
+                      <div className="flex justify-end gap-1.5">
+                        <button type="button" onClick={() => handleLoadSession(s)}
+                          className="rounded border border-slate-300 px-2 py-1 text-[11px] font-medium hover:bg-slate-50">
+                          Load
+                        </button>
+                        <button type="button" onClick={() => handleDuplicateSession(s.id)}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-50">
+                          <Copy size={11} /> Duplicate
+                        </button>
+                        <button type="button" onClick={() => handleArchiveSession(s)}
+                          className="inline-flex items-center gap-1 rounded border border-amber-200 px-2 py-1 text-[11px] text-amber-800 hover:bg-amber-50">
+                          <Archive size={11} /> {s.archived ? 'Restore' : 'Archive'}
+                        </button>
+                        <button type="button" onClick={() => setDeleteTarget(s)} disabled={s.status === 'RUNNING'}
+                          className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[11px] text-red-700 hover:bg-red-50 disabled:opacity-40">
+                          <Trash2 size={11} /> Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {!sessionsList.length && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No sessions match the current filters.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Interactive Per-Camera Zone Drawing Modal */}
+      {zoneDrawerCam && uploads[zoneDrawerCam] && (
+        <ZoneDrawModal
+          cameraId={zoneDrawerCam}
+          upload={uploads[zoneDrawerCam]}
+          initialZones={sessionZones[zoneDrawerCam]?.zones || zonesByCam[zoneDrawerCam] || []}
+          onSave={handleSaveZones}
+          onClose={() => setZoneDrawerCam(null)}
+        />
+      )}
+
+      {/* Explicit Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-slate-900">Delete Analysis Session?</h3>
+            <p className="text-xs text-slate-600">
+              Permanently delete session <strong className="font-mono">{deleteTarget.id}</strong> and all its uploaded videos and isolated results? Live production records are unaffected.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteTarget(null)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700">
+                Cancel
+              </button>
+              <button type="button" onClick={confirmDeleteSession}
+                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700">
+                Confirm Delete
+              </button>
+            </div>
           </div>
         </div>
       )}
-      <VideoTrackingReportModal
-        selection={detailSelection}
-        report={modalReport}
-        onClose={() => setDetailSelection(null)}
-      />
     </div>
   )
 }
