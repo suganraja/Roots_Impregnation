@@ -1,6 +1,7 @@
 """Authentication: Argon2 password check, signed cookie session (JWT), server-side logout revocation,
 login rate limiting / lockout and audit of login / failed login / logout.
 RBAC helper `require_roles` is UNCHANGED (roles: USER, ADMIN, SUPER_ADMIN)."""
+import hashlib
 import threading
 import time
 import uuid
@@ -125,11 +126,22 @@ def get_current_user(request: Request) -> User:
             raise HTTPException(status_code=401, detail="Account has expired")
         reset_at = getattr(user, "last_password_reset_at", None)
         iat_raw = payload.get("iat")
-        if reset_at and iat_raw is not None:
+        if iat_raw is not None:
             try:
                 token_iat = datetime.fromtimestamp(int(iat_raw), timezone.utc).replace(tzinfo=None)
-                if token_iat + timedelta(seconds=2) < reset_at:
+                if reset_at and token_iat + timedelta(seconds=2) < reset_at:
                     raise HTTPException(status_code=401, detail="Session expired due to password reset")
+                force_logout_ev = (
+                    db.query(AuditLog.created_at)
+                    .filter(
+                        AuditLog.resource_id == str(user.id),
+                        AuditLog.action.in_(["USER_FORCE_LOGOUT", "ADMIN_FORCE_LOGOUT", "SUPER_ADMIN_FORCE_LOGOUT"]),
+                    )
+                    .order_by(AuditLog.created_at.desc())
+                    .first()
+                )
+                if force_logout_ev and force_logout_ev[0] and token_iat + timedelta(seconds=2) < force_logout_ev[0]:
+                    raise HTTPException(status_code=401, detail="Session was revoked by an administrator")
             except (TypeError, ValueError, OSError):
                 pass
         if user.role not in VALID_ROLES:
@@ -203,9 +215,27 @@ def login(body: LoginBody, response: Response, request: Request):
             user.last_login_at = now
             user.last_activity_at = now
             user.failed_login_attempts = 0
-            db.add(AuditLog(actor_user_id=user.id, actor_username=user.username, action="LOGIN",
-                            resource_type="AUTH", resource_id=str(user.id), details={"role": user.role}))
             token = _create_token(user)
+            try:
+                _jti = str(decode_token(token).get("jti") or "")
+                _sref = hashlib.sha256(_jti.encode("utf-8")).hexdigest()[:12] if _jti else ""
+            except Exception:
+                _sref = ""
+            _ua = request.headers.get("user-agent", "")
+            _browser = "Edge" if "Edg/" in _ua else ("Chrome" if "Chrome/" in _ua else ("Firefox" if "Firefox/" in _ua else ("Safari" if "Safari/" in _ua else "Unknown")))
+            _os = "Windows" if "Windows" in _ua else ("macOS" if ("Mac OS X" in _ua or "Macintosh" in _ua) else ("Linux" if "Linux" in _ua else "Unknown"))
+            db.add(AuditLog(
+                actor_user_id=user.id, actor_username=user.username, action="LOGIN",
+                resource_type="AUTH", resource_id=str(user.id),
+                details={
+                    "role": user.role,
+                    "actor_role": user.role,
+                    "ip": request.client.host if request.client else "",
+                    "browser": _browser,
+                    "os": _os,
+                    "session_ref": _sref,
+                },
+            ))
             user_info = {
                 "id": user.id,
                 "username": user.username,

@@ -40,6 +40,7 @@ import Profile from './pages/Profile.jsx'
 import LiveConnection from './pages/LiveConnection.jsx'
 import BasketImageCapture from './pages/BasketImageCapture.jsx'
 import { LiveMonitoringStateProvider } from './liveMonitoringState.jsx'
+import { usePageActivityTracking } from './activityTracker.js'
 
 export const navigation = [
   {
@@ -818,6 +819,7 @@ export function Shell() {
   usePoll(signal => api('/api/notifications/unread-count', { signal }), 15000, [], 'topbar:unread')
   const headerStore = useMemo(() => createHeaderMetaStore(), [])
   const systemOnline = health?.status === 'ok'
+  usePageActivityTracking(user, location.pathname, routePageMeta[location.pathname]?.title || location.pathname)
 
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
     try {

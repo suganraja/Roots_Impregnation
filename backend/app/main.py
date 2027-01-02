@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import (admins, auth, batches, cameras, digital_log, evidence, global_live, global_live_runtime, logs,
+from .api import (activity_tracking, admins, auth, batches, cameras, digital_log, evidence, global_live, global_live_runtime, logs,
                   memory_video, recovery, sessions, super_admins, uploads, users, machines, shifts, analytics, audit,
                   system_settings, backup, notifications, help_support, profile, connection, water_monitoring,
                   master_dashboard, video_analysis_5cam)
@@ -100,6 +100,7 @@ app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.spl
                    allow_headers=["*"], expose_headers=["X-Frame-Width", "X-Frame-Height",
                                                         "X-Frame-Original-Width", "X-Frame-Original-Height"])
 app.include_router(auth.router)
+app.include_router(activity_tracking.router)
 app.include_router(users.router)
 app.include_router(admins.router)
 app.include_router(super_admins.router)
