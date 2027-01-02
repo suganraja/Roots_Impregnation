@@ -317,10 +317,12 @@ def test_hd_original_jpeg_quality_and_device_fallback(monkeypatch):
     assert evaluate_image_quality(dark_jpg)["quality_status"] == "LOW_EXPOSURE"
     assert evaluate_image_quality(b"not-a-jpeg")["valid"] is False
 
-    # CPU fallback vs GPU detection check
+    # CPU fallback vs GPU detection check (reset module cache before each simulated CUDA state)
     import torch
+    monkeypatch.setattr(det_mod, "_resolved_device", None)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert det_mod._device() == "cpu"
+    monkeypatch.setattr(det_mod, "_resolved_device", None)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert det_mod._device() == 0
 

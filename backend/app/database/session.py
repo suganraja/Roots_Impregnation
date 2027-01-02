@@ -8,6 +8,7 @@ from .models import Base
 from . import models_ext  # noqa: F401  (registers the additive module tables on Base)
 from . import global_live_models  # noqa: F401 (registers Global LIVE tables on Base)
 from . import video_analysis_models  # noqa: F401 (registers isolated 5-cam Video Analysis tables on Base)
+from . import method2_models  # noqa: F401 (registers additive Method 2 queue/route tables on Base)
 
 _log = logging.getLogger("roots_impregnation.db")
 _engine = None

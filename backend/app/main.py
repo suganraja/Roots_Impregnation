@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from .api import (activity_tracking, admins, auth, batches, cameras, digital_log, evidence, global_live, global_live_runtime, logs,
                   memory_video, recovery, sessions, super_admins, uploads, users, machines, shifts, analytics, audit,
                   system_settings, backup, notifications, help_support, profile, connection, water_monitoring,
-                  master_dashboard, video_analysis_5cam)
+                  master_dashboard, video_analysis_5cam, method2)
 from .core.config import BACKEND_DIR, get_settings
 from .database.models import User
 from .database.models_ext import RevokedToken
@@ -70,9 +70,31 @@ async def lifespan(app: FastAPI):
         daemon=True,
     )
     runtime_thread.start()
+
+    # Single lightweight Method 2 Z1 timeout scheduler (never blocks camera threads).
+    m2_stop = threading.Event()
+    m2_interval = max(10, int(os.environ.get("METHOD2_TIMEOUT_CHECK_INTERVAL_S", "60") or 60))
+
+    def _m2_timeout_loop() -> None:
+        from .services.method2_engine import handle_z1_timeouts
+        while not m2_stop.wait(m2_interval):
+            try:
+                with session_scope() as db:
+                    handle_z1_timeouts(db)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Method 2 Z1 timeout check failed")
+
+    m2_timeout_thread = threading.Thread(
+        target=_m2_timeout_loop,
+        name="method2-z1-timeout-scheduler",
+        daemon=True,
+    )
+    m2_timeout_thread.start()
     try:
         yield
     finally:
+        m2_stop.set()
         with runtime_lifecycle_lock:
             runtime_shutting_down = True
         try:
@@ -110,7 +132,7 @@ for r in (uploads.router, cameras.router, sessions.router, batches.router, digit
           shifts.router, analytics.router, audit.router, system_settings.router, backup.router,
           notifications.router, help_support.router, profile.router, connection.router, global_live.router,
           global_live_runtime.router, memory_video.router, evidence.router, water_monitoring.router,
-          master_dashboard.router, video_analysis_5cam.router):
+          master_dashboard.router, video_analysis_5cam.router, method2.router):
     app.include_router(r)
 
 

@@ -74,6 +74,14 @@ class ReviewResolution(BaseModel):
     basket_id: str | None = Field(default=None, min_length=1, max_length=40)
 
 
+class ReconcileAbsentPayload(BaseModel):
+    basket_id: str = Field(..., min_length=1, max_length=40)
+    zone_id: str = Field(default="Z1", min_length=1, max_length=20)
+    physical_verification: bool = Field(...)
+    acknowledge_no_auto_exit: bool = Field(...)
+    reason: str = Field(..., min_length=15, max_length=500)
+
+
 class AvailabilityUpdate(BaseModel):
     status: str
     reason: str = Field(default="", max_length=300)
@@ -336,6 +344,40 @@ def _main_live_records(
             "_visit": visit,
         }
         rows.append(row)
+
+    # Method 2: Include unlinked Z1 pending first-basket rows (zero fabricated permanent IDs).
+    # Automatically replaced once slot 2 confirms and sets status='CONFIRMED' / linked_batch_id.
+    try:
+        from ..database.method2_models import Method2Z1PendingBasket
+        pending_z1_rows = list(db.scalars(
+            select(Method2Z1PendingBasket).where(
+                Method2Z1PendingBasket.status.in_(["WAITING_FOR_SECOND_BASKET", "TIMEOUT_EXCEPTION"]),
+                Method2Z1PendingBasket.linked_batch_id.is_(None),
+            )
+        ))
+        for pending in pending_z1_rows:
+            p_entry = pending.original_entry_at
+            p_dur = max(0.0, (now - p_entry).total_seconds()) if p_entry and now >= p_entry else 0.0
+            rows.append({
+                "Batch ID": "PENDING",
+                "Basket ID": f"PENDING ({pending.temp_track_id})",
+                "Camera": pending.camera_id,
+                "Current Zone": _zone_label("Z1"),
+                "Entry Time": p_entry.isoformat() if p_entry else None,
+                "Exit Time": "In Progress",
+                "Actual Time / Duration": p_dur,
+                "Duration Limit": _limit_label(limits.get("Z1")),
+                "Process Status": "EXCEPTION" if pending.status == "TIMEOUT_EXCEPTION" else "WAITING",
+                "Tracking Status": pending.status,
+                "_entry_dt": p_entry,
+                "_exit_dt": None,
+                "_zone_id": "Z1",
+                "_visit_status": "In Progress",
+                "_duration_status": limit_state(p_dur, limits.get("Z1")),
+                "_visit": None,
+            })
+    except Exception:
+        _log.exception("Failed to include Method 2 pending Z1 rows in Global LIVE records")
 
     def text(value):
         return str(value or "").strip()
@@ -846,6 +888,42 @@ def reject_identity_review(
     if result is None:
         raise HTTPException(status_code=404, detail="Identity review not found")
     return result
+
+
+@router.get("/z1-occupants")
+def z1_occupants(user=Depends(get_current_user)):
+    """Read-only list of ACTIVE baskets currently occupying Z1."""
+    return {"items": global_live_coordinator.list_z1_occupants()}
+
+
+@router.post("/baskets/{basket_id}/reconcile-absent")
+def reconcile_basket_absent(
+    basket_id: str,
+    payload: ReconcileAbsentPayload,
+    user=Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+):
+    """ADMIN/SUPER_ADMIN manual reconciliation for a physically verified absent Z1 basket."""
+    if payload.basket_id != basket_id:
+        raise HTTPException(status_code=422, detail="Payload basket_id must match URL basket_id.")
+    try:
+        return global_live_coordinator.reconcile_basket_absent(
+            basket_id,
+            payload.zone_id,
+            reason=payload.reason,
+            physical_verification=payload.physical_verification,
+            acknowledge_no_auto_exit=payload.acknowledge_no_auto_exit,
+            admin_username=getattr(user, "username", None) or str(getattr(user, "id", "admin")),
+            admin_id=getattr(user, "id", None),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        detail = str(exc)
+        if detail.startswith("INVALID:"):
+            detail = detail[len("INVALID:"):]
+        raise HTTPException(status_code=422, detail=detail) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/zones/occupancy")

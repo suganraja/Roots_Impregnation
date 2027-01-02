@@ -910,6 +910,7 @@ export function Shell() {
               <Route path="/manual" element={<UserManual />} />
               <Route path="/video" element={<RoleGuard allowedRoles={["ADMIN", "SUPER_ADMIN"]}><VideoAnalysis /></RoleGuard>} />
               <Route path="/zones" element={<ZoneSetup />} />
+              <Route path="/method2" element={<Navigate to="/live" replace />} />
               <Route path="/batches" element={<Batches />} />
               <Route path="/basket-evidence" element={<BasketImageCapture />} />
               <Route path="/process" element={<Navigate to="/live" replace />} />

@@ -1,0 +1,52 @@
+{
+  "camera_id": "CAM-05",
+  "path": "C:\\Users\\pc\\AppData\\Local\\Temp\\542869a7-4c07-4acd-9c54-e4745580a9f8_session_20261230_102904.zip.9f8\\session_20261230_102904\\CAM-05.mp4",
+  "size_bytes": 346389589,
+  "width": 2560,
+  "height": 1440,
+  "fps": 5.0,
+  "frame_count": 2541,
+  "duration_s": 508.2,
+  "valid": true,
+  "is_vfr": false,
+  "missing_timestamps": 0,
+  "duplicate_timestamps": 0,
+  "decoded_frames": 2541,
+  "processed_frames": 2541,
+  "output_frames": 2541,
+  "output_frames_verified": 2541,
+  "output_fps_verified": 5.0,
+  "output_duration_s": 508.2,
+  "frame_count_match": true,
+  "failed_frames": [],
+  "failed_frame_count": 0,
+  "total_processing_time_s": 569.8,
+  "processing_fps": 4.46,
+  "stage_avg_ms": {
+    "decode": 11.73,
+    "inference": 180.9,
+    "tracking": 0.81,
+    "coordinator": 8.39,
+    "annotate_write": 21.2
+  },
+  "stable_detections": 2062,
+  "unique_track_ids": [
+    1,
+    2,
+    3,
+    4,
+    6,
+    8,
+    12,
+    14
+  ],
+  "unique_track_count": 8,
+  "events_emitted": 0,
+  "zones_configured": [
+    "Z6",
+    "Z7"
+  ],
+  "output_mp4": "C:\\Users\\pc\\Documents\\RCPL-ROOTS\\Roots_Impregnation\\validation_output\\CAM-05\\CAM-05_processed.mp4",
+  "output_events_csv": "C:\\Users\\pc\\Documents\\RCPL-ROOTS\\Roots_Impregnation\\validation_output\\CAM-05\\CAM-05_events.csv",
+  "timeline_note": "Source media timestamps anchored to playback-relative UTC start (not wall-clock processing time)."
+}

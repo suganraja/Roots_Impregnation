@@ -351,11 +351,14 @@ def test_full_runtime_pipeline_worker_to_persistence(isolated_store, monkeypatch
     monkeypatch.setattr(runtime_module, "utc_now", fake_utc_now)
     monkeypatch.setattr(coordinator_module, "utc_now", fake_utc_now)
 
-    # Ensure each frame's jpeg bytes differ slightly so `if jpeg == previous_jpeg` doesn't skip
+    # Ensure each frame's jpeg bytes are genuinely distinct (a 1-pixel tweak can be rounded away by JPEG quantization)
     def snap_varying(timeout):
         i = idx["i"]
+        if i >= len(script):
+            worker._stop.set()
+            return jpeg_bytes, 200, 200, 200, 200
         varied = img.copy()
-        varied[0, 0, 0] = i % 255
+        cv2.putText(varied, f"F{i}", (10, 190), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
         _, buf = cv2.imencode(".jpg", varied)
         return buf.tobytes(), 200, 200, 200, 200
 
@@ -364,14 +367,14 @@ def test_full_runtime_pipeline_worker_to_persistence(isolated_store, monkeypatch
     worker._run()
 
     with isolated_store() as db:
+        from app.database.method2_models import Method2Z1PendingBasket
+        # Strict Method 2 contract: a single physical basket in Z1 (even across occlusion,
+        # class flicker, exit, and ByteTrack ID churn 1 -> 9) MUST NOT create a permanent
+        # GlobalBasket or Batch ID until a second DISTINCT physical basket enters Z1.
         baskets = list(db.scalars(select(GlobalBasket)))
-        assert len(baskets) == 1  # Tracker ID change did NOT create duplicate basket
-        visits = list(db.scalars(select(GlobalZoneVisit).order_by(GlobalZoneVisit.visit_no)))
-        assert len(visits) == 2  # Separate visit records on re-entry
-        assert visits[0].visit_no == 1 and visits[0].exit_at is not None
-        assert visits[1].visit_no == 2 and visits[1].exit_at is None
-        events = list(db.scalars(select(GlobalBasketEvent)))
-        enter_events = [e for e in events if e.event_type == "ZONE_ENTER"]
-        exit_events = [e for e in events if e.event_type == "ZONE_EXIT"]
-        assert len(enter_events) == 2
-        assert len(exit_events) == 1
+        pending = list(db.scalars(select(Method2Z1PendingBasket)))
+        assert len(baskets) == 0
+        assert len(pending) == 1
+        assert pending[0].status == "WAITING_FOR_SECOND_BASKET"
+        assert pending[0].linked_batch_id is None
+        assert pending[0].linked_basket_id is None

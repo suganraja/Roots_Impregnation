@@ -145,6 +145,9 @@ class CameraWorker:
             try:
                 now = time.monotonic()
                 session = camera_stream_manager.get_or_start(self.camera_id)
+                if not hasattr(session, "latest_raw_frame"):
+                    self._stop.wait(0.5)
+                    continue
                 raw_frame, raw_seq, cam_status = session.latest_raw_frame(last_raw_seq)
                 if cam_status.get("status") != "ONLINE":
                     if offline_since is None:
@@ -223,7 +226,7 @@ class CameraWorker:
                         if raw_frame is None or raw_seq == last_raw_seq:
                             self._stop.wait(0.05)
                             continue
-                        now_ai = time.monotonic()
+                        now_ai = time.perf_counter()
                         if last_inf_at is not None and (now_ai - last_inf_at) < min_ai_interval:
                             self._stop.wait(min(0.05, min_ai_interval - (now_ai - last_inf_at)))
                             continue

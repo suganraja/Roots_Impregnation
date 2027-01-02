@@ -75,7 +75,7 @@ def _resolve_evidence_file(row: BasketImageEvidence) -> tuple[Path | None, str |
             for base, rel in ((data_dir, raw_path), (ev_root, raw_path)):
                 candidate = (base / rel).resolve()
                 if not candidate.is_relative_to(ev_root):
-                    return None, "Invalid evidence path"
+                    continue
                 if first_valid is None:
                     first_valid = candidate
                 if candidate.is_file() and candidate.stat().st_size > 0:

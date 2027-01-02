@@ -123,30 +123,50 @@ def test_real_camera_worker_runtime_path_from_frame_to_report(monkeypatch):
         + [[b1_z1, b2_z2]] * 6
     )
 
-    state = {"idx": -1, "done": threading.Event()}
+    state = {"idx": -1, "done": threading.Event(), "water_calls": 0, "ai_calls": 0, "last_ai_seq": 0}
+    state_lock = threading.RLock()
 
     class _FakeSession:
         def snapshot(self, timeout):
-            state["idx"] += 1
-            if state["idx"] >= len(step_tracks):
-                state["done"].set()
-                # Return same jpeg so worker idles until stop
-                f = _frame_for_step(len(step_tracks) - 1)
-                ok, buf = cv2.imencode(".jpg", f)
-                return buf.tobytes(), 640, 360, 2560, 1440
-            sim_clock["t"] = sim_clock["t"] + timedelta(seconds=1.1)
-            f = _frame_for_step(state["idx"])
+            with state_lock:
+                cur_idx = min(max(0, state["idx"]), len(step_tracks) - 1)
+            f = _frame_for_step(cur_idx)
             ok, buf = cv2.imencode(".jpg", f)
             return buf.tobytes(), 640, 360, 2560, 1440
 
         def status(self):
+            with state_lock:
+                seq = max(1, state["idx"] + 1)
             return {
                 "camera_id": "CAM-01",
                 "status": "ONLINE",
                 "last_frame_at": sim_clock["t"].isoformat(timespec="seconds"),
                 "camera_fps": 5.0,
-                "sequence": max(1, state["idx"] + 1),
+                "sequence": seq,
             }
+
+        def latest_raw_frame(self, last_seq: int = 0):
+            with state_lock:
+                # Independent water observer reads the latest frame passively (never advances idx).
+                if threading.current_thread().name.startswith("water-observer-"):
+                    state["water_calls"] += 1
+                    cur_idx = min(max(0, state["idx"]), len(step_tracks) - 1)
+                    raw_seq = max(1, state["idx"] + 1)
+                    if state["idx"] < 0 or raw_seq == last_seq:
+                        return None, last_seq, self.status()
+                    return _frame_for_step(cur_idx), raw_seq, self.status()
+                # AI worker thread (_run) consumes scripted frames strictly in order 0..len-1.
+                state["ai_calls"] += 1
+                state["last_ai_seq"] = last_seq
+                if state["idx"] >= 0 and last_seq < state["idx"] + 1:
+                    cur_idx = min(state["idx"], len(step_tracks) - 1)
+                    return _frame_for_step(cur_idx), state["idx"] + 1, self.status()
+                state["idx"] += 1
+                if state["idx"] >= len(step_tracks):
+                    state["done"].set()
+                    return None, len(step_tracks), self.status()
+                sim_clock["t"] = sim_clock["t"] + timedelta(seconds=1.1)
+                return _frame_for_step(state["idx"]), state["idx"] + 1, self.status()
 
         def encode_original_jpeg(self, quality: int = 92):
             ok, buf = cv2.imencode(".jpg", hd_frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -178,7 +198,18 @@ def test_real_camera_worker_runtime_path_from_frame_to_report(monkeypatch):
 
     worker = CameraWorker("CAM-01")
     worker.start()
-    assert state["done"].wait(timeout=15), "CameraWorker did not complete simulated frames"
+    finished = state["done"].wait(timeout=15)
+    if not finished:
+        snap_diag = worker.snapshot()
+        alive_diag = bool(worker._thread and worker._thread.is_alive())
+        worker.stop(timeout=3)
+        raise AssertionError(
+            f"CameraWorker did not complete simulated frames: "
+            f"idx={state['idx']}/{len(step_tracks)}, ai_calls={state['ai_calls']}, "
+            f"last_ai_seq={state['last_ai_seq']}, water_calls={state['water_calls']}, "
+            f"snap_seq={snap_diag.get('sequence')}, snap_status={snap_diag.get('status')}, "
+            f"snap_error={snap_diag.get('error')}, thread_alive={alive_diag}"
+        )
     worker.stop(timeout=3)
     evidence_capture_service._queue.join()
 
@@ -201,8 +232,13 @@ def test_real_camera_worker_runtime_path_from_frame_to_report(monkeypatch):
         assert baskets[0].batch_id == batches[0].batch_id
         assert baskets[1].batch_id == batches[0].batch_id
         assert baskets[1].current_zone == "Z2"
+        # Both baskets must have persisted Z1 visits (preserving Basket 1's original entry timestamp)
+        z1_visits = [v for v in visits if v.zone_id == "Z1"]
+        assert len(z1_visits) == 2
+        assert z1_visits[0].entry_at < z1_visits[1].entry_at
+        # Under strict Method 2 deferred IDs, only confirmed permanent-ID transitions emit live evidence
+        # (never fabricates a Basket 1 snapshot from Basket 2's arrival frame).
         assert [(e.zone_id, e.event_type, e.width, e.height) for e in ev_rows] == [
-            ("Z1", "ZONE_ENTER", 2560, 1440),
             ("Z1", "ZONE_ENTER", 2560, 1440),
             ("Z1", "ZONE_EXIT", 2560, 1440),
             ("Z2", "ZONE_ENTER", 2560, 1440),

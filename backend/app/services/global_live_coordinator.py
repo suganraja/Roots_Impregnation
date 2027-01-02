@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 import numpy as np
 from sqlalchemy import func, select
@@ -82,8 +85,48 @@ class GlobalLiveCoordinator:
         self._last_heartbeat: dict[tuple[str, str], datetime] = {}
         self._transition_retries: dict[tuple[str, str], datetime] = {}
         self._exit_diagnostics: dict[str, dict] = {}
+        self._last_diag_log: dict[tuple[str, str], str] = {}
         self._availability: dict[str, dict] = {}
         self._availability_loaded = False
+
+    def _diag_once(
+        self,
+        camera_id: str,
+        track_ref: str,
+        stage: str,
+        reason: str,
+        *,
+        zone_id: str | None = None,
+        detection: dict | None = None,
+        extra: str = "",
+    ) -> None:
+        """Emit structured pipeline diagnostics only when a track's decision/reason changes."""
+        sig = f"{stage}:{zone_id}:{reason}"
+        key = (camera_id, track_ref)
+        if self._last_diag_log.get(key) == sig:
+            return
+        self._last_diag_log[key] = sig
+        if len(self._last_diag_log) > 500:
+            self._last_diag_log.pop(next(iter(self._last_diag_log)), None)
+        det = detection or {}
+        bbox = det.get("bbox")
+        bbox_str = (
+            f"[{','.join(f'{float(v):.0f}' for v in bbox[:4])}]"
+            if isinstance(bbox, (list, tuple)) and len(bbox) >= 4
+            else "none"
+        )
+        logger.info(
+            "GL_PIPELINE stage=%s camera=%s track=%s zone=%s class=%s conf=%.2f bbox=%s reason=%s%s",
+            stage,
+            camera_id,
+            track_ref,
+            zone_id or "OUTSIDE",
+            det.get("class_name") or "unknown",
+            float(det.get("confidence") or 0.0),
+            bbox_str,
+            reason,
+            f" {extra}" if extra else "",
+        )
 
     def _record_exit_diagnostic(
         self,
@@ -237,6 +280,16 @@ class GlobalLiveCoordinator:
                     streak = self._entry_streak.get(key)
                     if (not streak or streak[2] < MIN_OBSERVATIONS
                             or (at - streak[0]).total_seconds() < CONFIRM_SECONDS):
+                        reason = (
+                            f"conf_below_{ENTRY_MIN_CONFIDENCE:.2f}"
+                            if float(detection.get("confidence") or 0.0) < ENTRY_MIN_CONFIDENCE
+                            else "z1_high_conf_streak_pending"
+                        )
+                        self._diag_once(
+                            camera_id, track_ref, "Z1_ENTRY_GATE", reason,
+                            zone_id="Z1", detection=detection,
+                            extra=f"streak={streak[2] if streak else 0}/{MIN_OBSERVATIONS}",
+                        )
                         continue
                 self._stable_zone[key] = zone
                 event = self._apply_confirmed_observation(
@@ -361,6 +414,10 @@ class GlobalLiveCoordinator:
             if zone_id is None:
                 return None
             if detection.get("class_name") != "loaded_basket":
+                self._diag_once(
+                    camera_id, track_ref, "CLASS_GATE", "unlinked_not_loaded_basket",
+                    zone_id=zone_id, detection=detection,
+                )
                 return None
             if zone_id == "Z1":
                 basket_pk = self._create_z1_basket(
@@ -505,6 +562,7 @@ class GlobalLiveCoordinator:
                           detection: dict, at: datetime,
                           visible_track_refs: set[str]) -> int | None:
         created_event = None
+        waiting_event = None
         identity_event = None
         review_event = None
         basket_pk = None
@@ -555,6 +613,11 @@ class GlobalLiveCoordinator:
                     or self._best_identity_match(eligible_candidates, detection, at)
                 )
             if pending_review:
+                self._diag_once(
+                    camera_id, track_ref, "Z1_IDENTITY", "blocked_by_pending_review",
+                    zone_id="Z1", detection=detection,
+                    extra=f"review_id={pending_review.id}",
+                )
                 review_event = self._review(
                     db,
                     camera_id,
@@ -602,6 +665,11 @@ class GlobalLiveCoordinator:
             elif eligible_candidates and not self._clearly_distinct(
                 eligible_candidates, detection
             ):
+                self._diag_once(
+                    camera_id, track_ref, "Z1_IDENTITY", "ambiguous_with_eligible_z1_basket",
+                    zone_id="Z1", detection=detection,
+                    extra=f"candidates={','.join(b.basket_id for b in eligible_candidates)}",
+                )
                 review_event = self._review(
                     db,
                     camera_id,
@@ -617,6 +685,11 @@ class GlobalLiveCoordinator:
             elif (not eligible_candidates and uncertain_candidates
                   and not self._clearly_distinct(uncertain_candidates, detection)):
                 # FIX: hold basket irundha amaidhiya vidaama, operator-ku review kaattu
+                self._diag_once(
+                    camera_id, track_ref, "Z1_IDENTITY", "blocked_by_held_z1_basket",
+                    zone_id="Z1", detection=detection,
+                    extra=f"held={','.join(b.basket_id for b in uncertain_candidates)}",
+                )
                 review_event = self._review(
                     db, camera_id, track_ref, "Z1", "AMBIGUOUS_IDENTITY",
                     uncertain_candidates,
@@ -627,6 +700,11 @@ class GlobalLiveCoordinator:
             else:
                 capacity = int(ZONE_DEFINITIONS["Z1"]["capacity"])
                 if len(occupying) >= capacity:
+                    self._diag_once(
+                        camera_id, track_ref, "Z1_CAPACITY", "z1_capacity_full",
+                        zone_id="Z1", detection=detection,
+                        extra=f"occupying={','.join(b.basket_id for b in occupying)} cap={capacity}",
+                    )
                     if occupying:
                         self._insert_event(
                             db,
@@ -660,48 +738,262 @@ class GlobalLiveCoordinator:
                         )
                     return None
 
-                basket_no, batch_id = self._next_z1_slot(db, occupying, at)
-                state = {
-                    "basket_no": basket_no,
-                    "visited_zones": ["Z1"],
-                    "route": [],
-                    "required_process_zones": [],
-                    "basket_state": detection.get("class_name"),
-                    "required_process_complete": False,
-                    "zone_config_versions": {
-                        "Z1": detection.get("zone_config_version")
-                    },
-                }
-                self._remember_detection(state, detection)
-                basket_pk, basket_id = self._persistence.create_coordinated_basket(
-                    db,
-                    at,
-                    camera_id,
-                    "Z1",
-                    float(detection["confidence"]),
-                    batch_id,
-                    basket_no,
-                    state,
-                    self._public_evidence(detection),
-                )
-                self._insert_visit(db, basket_pk, camera_id, "Z1", 1, at, detection)
-                self._insert_event(
-                    db, basket_pk, f"ZONE_ENTER:{basket_id}:Z1:1", "ZONE_ENTER",
-                    camera_id, "Z1", at,
-                    {**detection, "previous_zone": None, "current_zone": "Z1"},
-                )
-                db.flush()
-                detection["basket_id"] = basket_id
-                detection["batch_id"] = batch_id
-                self._confirm_link(db, basket_pk, camera_id, track_ref, at, detection)
-                created_event = {
-                    "type": "global_live",
-                    "event": "basket_created",
-                    "basket_id": basket_id,
-                    "batch_id": batch_id,
-                    "camera_id": camera_id,
-                    "zone_id": "Z1",
-                }
+                # STRICT METHOD 2 Z1 DEFERRED PERMANENT ID CREATION
+                # 1. If a legacy FORMING batch already occupies Z1 (historical record compatibility),
+                #    complete it via slot 2 without destructive migration.
+                legacy_slot1 = None
+                for occ in occupying:
+                    mem = db.scalar(
+                        select(GlobalLiveBatchMembership).where(
+                            GlobalLiveBatchMembership.global_basket_id == occ.id
+                        )
+                    )
+                    b_row = db.get(GlobalLiveBatch, occ.batch_id) if occ.batch_id else None
+                    if mem and mem.slot == 1 and b_row and b_row.status == "FORMING":
+                        m_count = len(list(db.scalars(
+                            select(GlobalLiveBatchMembership).where(
+                                GlobalLiveBatchMembership.batch_id == occ.batch_id
+                            )
+                        )))
+                        if m_count == 1:
+                            legacy_slot1 = occ
+                            break
+
+                if legacy_slot1 is not None:
+                    basket_no, batch_id = 2, legacy_slot1.batch_id
+                    state = {
+                        "basket_no": basket_no,
+                        "visited_zones": ["Z1"],
+                        "route": [],
+                        "required_process_zones": [],
+                        "basket_state": detection.get("class_name"),
+                        "required_process_complete": False,
+                        "zone_config_versions": {"Z1": detection.get("zone_config_version")},
+                    }
+                    self._remember_detection(state, detection)
+                    basket_pk, basket_id = self._persistence.create_coordinated_basket(
+                        db, at, camera_id, "Z1", float(detection["confidence"]),
+                        batch_id, basket_no, state, self._public_evidence(detection),
+                    )
+                    self._insert_visit(db, basket_pk, camera_id, "Z1", 1, at, detection)
+                    self._insert_event(
+                        db, basket_pk, f"ZONE_ENTER:{basket_id}:Z1:1", "ZONE_ENTER",
+                        camera_id, "Z1", at,
+                        {**detection, "previous_zone": None, "current_zone": "Z1"},
+                    )
+                    db.flush()
+                    detection["basket_id"] = basket_id
+                    detection["batch_id"] = batch_id
+                    self._confirm_link(db, basket_pk, camera_id, track_ref, at, detection)
+                    try:
+                        from .method2_engine import sync_formed_batch_to_method2
+                        sync_formed_batch_to_method2(db, batch_id)
+                    except Exception:
+                        logger.exception("Method 2 legacy slot-2 sync failed for batch=%s", batch_id)
+                    created_event = {
+                        "type": "global_live", "event": "basket_created",
+                        "basket_id": basket_id, "batch_id": batch_id,
+                        "camera_id": camera_id, "zone_id": "Z1",
+                    }
+                else:
+                    # Pure Method 2 deferred ID path: check for an unlinked WAITING_FOR_SECOND_BASKET row
+                    from ..database.method2_models import Method2Z1PendingBasket
+                    from .method2_engine import (
+                        confirm_z1_pair_and_create_batch,
+                        register_z1_first_basket,
+                    )
+                    pending_first = db.scalar(
+                        select(Method2Z1PendingBasket)
+                        .where(
+                            Method2Z1PendingBasket.status == "WAITING_FOR_SECOND_BASKET",
+                            Method2Z1PendingBasket.linked_batch_id.is_(None),
+                        )
+                        .order_by(Method2Z1PendingBasket.original_entry_at.asc())
+                        .limit(1)
+                    )
+                    first_aliases = list((pending_first.metadata_json or {}).get("relinked_track_ids") or []) if pending_first else []
+                    is_same_as_first = (
+                        pending_first is not None
+                        and (pending_first.temp_track_id == track_ref or track_ref in first_aliases)
+                    )
+                    if pending_first is None or is_same_as_first:
+                        # FIRST BASKET: record temporary pending state ONLY — NO permanent Batch or Basket ID!
+                        pending_row = register_z1_first_basket(
+                            db, camera_id, pending_first.temp_track_id if is_same_as_first else track_ref,
+                            entry_at=at,
+                            confidence=float(detection["confidence"]),
+                            metadata={
+                                "zone_config_version": detection.get("zone_config_version"),
+                                "bbox": list(detection["bbox"]) if detection.get("bbox") else None,
+                                "signature": list(detection["_identity_signature"]) if detection.get("_identity_signature") else None,
+                            },
+                        )
+                        waiting_event = {
+                            "type": "global_live",
+                            "event": "z1_first_basket_waiting",
+                            "camera_id": camera_id,
+                            "zone_id": "Z1",
+                            "temp_track_id": pending_row.temp_track_id,
+                            "original_entry_at": pending_row.original_entry_at.isoformat(),
+                            "status": pending_row.status,
+                        }
+                        self._diag_once(
+                            camera_id, track_ref, "Z1_METHOD2", "z1_first_basket_waiting",
+                            zone_id="Z1", detection=detection,
+                            extra=f"pending_id={pending_row.id}",
+                        )
+                    else:
+                        # PLAN 3: ByteTrack ID churn guard — a changed track_id alone must NOT confirm slot 2.
+                        first_meta = pending_first.metadata_json or {}
+                        first_bbox = first_meta.get("bbox")
+                        first_sig = first_meta.get("signature")
+                        curr_bbox = detection.get("bbox")
+                        curr_sig = detection.get("_identity_signature")
+                        both_visible = (
+                            pending_first.temp_track_id in visible_track_refs
+                            or any(alias in visible_track_refs for alias in first_aliases)
+                        )
+                        same_spot = bool(first_bbox and curr_bbox and iou(first_bbox, curr_bbox) >= SAME_SPOT_IOU)
+                        sig_sim = None
+                        if first_sig and curr_sig:
+                            sig_sim = float(signature_similarity(
+                                np.asarray(curr_sig, dtype=np.float32),
+                                np.asarray(first_sig, dtype=np.float32),
+                            ))
+                        # If slot 1 track vanished AND new track is in the same spot (or visually indistinguishable),
+                        # treat as ByteTrack ID churn on the SAME physical basket and re-link pending_first.
+                        if not both_visible and (same_spot or (sig_sim is not None and sig_sim >= IDENTITY_MATCH_THRESHOLD)):
+                            existing_holder = db.scalar(
+                                select(Method2Z1PendingBasket).where(
+                                    Method2Z1PendingBasket.temp_track_id == track_ref,
+                                    Method2Z1PendingBasket.id != pending_first.id,
+                                )
+                            )
+                            new_meta = dict(first_meta)
+                            if existing_holder is None:
+                                pending_first.temp_track_id = track_ref
+                            else:
+                                # Preserve the UNIQUE constraint & historical row — record alias without colliding.
+                                aliases = list(new_meta.get("relinked_track_ids") or [])
+                                if track_ref not in aliases:
+                                    aliases.append(track_ref)
+                                new_meta["relinked_track_ids"] = aliases[-20:]
+                                new_meta["relink_collision_avoided"] = True
+                            pending_first.last_seen_at = at
+                            pending_first.confidence = float(detection["confidence"])
+                            if curr_bbox:
+                                new_meta["bbox"] = list(curr_bbox)
+                            if curr_sig:
+                                new_meta["signature"] = list(curr_sig)
+                            new_meta["relinked_from_churn"] = True
+                            pending_first.metadata_json = new_meta
+                            db.flush()
+                            waiting_event = {
+                                "type": "global_live",
+                                "event": "z1_first_basket_relinked",
+                                "camera_id": camera_id,
+                                "zone_id": "Z1",
+                                "temp_track_id": pending_first.temp_track_id,
+                                "relinked_alias": track_ref,
+                                "original_entry_at": pending_first.original_entry_at.isoformat(),
+                                "status": pending_first.status,
+                            }
+                        elif not both_visible and not first_bbox:
+                            # Insufficient evidence to distinguish physical baskets -> HOLD (never force pair creation)
+                            waiting_event = {
+                                "type": "global_live",
+                                "event": "z1_second_basket_hold",
+                                "camera_id": camera_id,
+                                "zone_id": "Z1",
+                                "temp_track_id": track_ref,
+                                "reason": "Slot 1 not simultaneously visible and no reference bbox to distinguish baskets.",
+                            }
+                        else:
+                            # SECOND DISTINCT BASKET CONFIRMED: atomically create 1 Batch + 2 permanent Basket IDs
+                            t1 = pending_first.original_entry_at
+                            batch_id = self._persistence.create_batch(db, t1)
+                            state1 = {
+                                "basket_no": 1,
+                                "visited_zones": ["Z1"],
+                                "route": [],
+                                "required_process_zones": [],
+                                "basket_state": "loaded_basket",
+                                "required_process_complete": False,
+                                "zone_config_versions": {"Z1": first_meta.get("zone_config_version")},
+                            }
+                            b1_pk, b1_id = self._persistence.create_coordinated_basket(
+                                db, t1, pending_first.camera_id, "Z1",
+                                float(pending_first.confidence or 0.0),
+                                batch_id, 1, state1,
+                                {"temp_track_id": pending_first.temp_track_id, "source": "method2_deferred_z1"},
+                            )
+                            self._insert_visit(db, b1_pk, pending_first.camera_id, "Z1", 1, t1, {"temp_track_id": pending_first.temp_track_id})
+                            self._insert_event(
+                                db, b1_pk, f"ZONE_ENTER:{b1_id}:Z1:1", "ZONE_ENTER",
+                                pending_first.camera_id, "Z1", t1,
+                                {"previous_zone": None, "current_zone": "Z1", "temp_track_id": pending_first.temp_track_id},
+                            )
+                            self._confirm_link(db, b1_pk, pending_first.camera_id, pending_first.temp_track_id, t1, {"confidence": float(pending_first.confidence or 0.0)})
+
+                            state2 = {
+                                "basket_no": 2,
+                                "visited_zones": ["Z1"],
+                                "route": [],
+                                "required_process_zones": [],
+                                "basket_state": detection.get("class_name"),
+                                "required_process_complete": False,
+                                "zone_config_versions": {"Z1": detection.get("zone_config_version")},
+                            }
+                            self._remember_detection(state2, detection)
+                            basket_pk, basket_id = self._persistence.create_coordinated_basket(
+                                db, at, camera_id, "Z1", float(detection["confidence"]),
+                                batch_id, 2, state2, self._public_evidence(detection),
+                            )
+                            self._insert_visit(db, basket_pk, camera_id, "Z1", 1, at, detection)
+                            self._insert_event(
+                                db, basket_pk, f"ZONE_ENTER:{basket_id}:Z1:1", "ZONE_ENTER",
+                                camera_id, "Z1", at,
+                                {**detection, "previous_zone": None, "current_zone": "Z1"},
+                            )
+                            db.flush()
+                            detection["basket_id"] = basket_id
+                            detection["batch_id"] = batch_id
+                            self._confirm_link(db, basket_pk, camera_id, track_ref, at, detection)
+                            # PLAN 1 (HIGH Defect 1): Do NOT swallow exceptions!
+                            # Re-raising rolls back the entire session_scope() transaction atomically:
+                            # 1 Batch + 2 Baskets + 2 Memberships + Routes + Queues commit/rollback together.
+                            try:
+                                confirm_z1_pair_and_create_batch(
+                                    db,
+                                    first_temp_track_id=pending_first.temp_track_id,
+                                    second_temp_track_id=track_ref,
+                                    batch_id=batch_id,
+                                    basket1_id=b1_id,
+                                    basket2_id=basket_id,
+                                    second_entry_at=at,
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Method 2 deferred pair confirmation failed; rolling back batch=%s b1=%s b2=%s",
+                                    batch_id, b1_id, basket_id,
+                                )
+                                raise
+                            created_event = {
+                                "type": "global_live",
+                                "event": "basket_created",
+                                "basket_id": basket_id,
+                                "batch_id": batch_id,
+                                "slot1_basket_id": b1_id,
+                                "camera_id": camera_id,
+                                "zone_id": "Z1",
+                            }
+                            self._diag_once(
+                                camera_id, track_ref, "Z1_METHOD2", "z1_pair_confirmed_batch_created",
+                                zone_id="Z1", detection=detection,
+                                extra=f"batch_id={batch_id} b1={b1_id} b2={basket_id}",
+                            )
+        if waiting_event:
+            hub.publish(waiting_event)
         if review_event:
             hub.publish(review_event)
         if identity_event:
@@ -796,7 +1088,17 @@ class GlobalLiveCoordinator:
                     {"tracker": track_ref, "resolution": how, **detection},
                 )
                 matched_id = matched.id
+                self._diag_once(
+                    camera_id, track_ref, "CROSS_CAM_ID", "matched",
+                    zone_id=zone_id, detection=detection,
+                    extra=f"basket_id={matched.basket_id} batch_id={matched.batch_id} how={how}",
+                )
             elif candidates or pending_review:
+                self._diag_once(
+                    camera_id, track_ref, "CROSS_CAM_ID", "hold_ambiguous_identity",
+                    zone_id=zone_id, detection=detection,
+                    extra=f"candidates={','.join(b.basket_id for b in candidates)}",
+                )
                 review_event = self._review(
                     db,
                     camera_id,
@@ -808,6 +1110,12 @@ class GlobalLiveCoordinator:
                     at,
                     {"camera_id": camera_id, "tracker": track_ref, "zone_id": zone_id,
                      "detection": detection},
+                )
+            else:
+                self._diag_once(
+                    camera_id, track_ref, "CROSS_CAM_ID", "no_eligible_candidates",
+                    zone_id=zone_id, detection=detection,
+                    extra=f"active_baskets={len(baskets)} possible={len(possible)}",
                 )
         if review_event:
             hub.publish(review_event)
@@ -1478,6 +1786,31 @@ class GlobalLiveCoordinator:
                 )
         if not self._transition_allowed(db, basket, zone_id, at=at):
             return self._reject_transition(db, basket, camera_id, zone_id, at, detection)
+        # PLAN 2 (HIGH Defect 2): Validation-first Method 2 entry gating (preserves legacy pre-Method-2 batches).
+        if zone_id != "Z1" and basket.batch_id:
+            from ..database.method2_models import Method2ExpectedRoute
+            from .method2_engine import validate_and_activate_zone_entry
+            has_m2_route = db.scalar(
+                select(Method2ExpectedRoute.id)
+                .where(
+                    Method2ExpectedRoute.batch_id == basket.batch_id,
+                    Method2ExpectedRoute.basket_id == basket.basket_id,
+                )
+                .limit(1)
+            ) is not None
+            if has_m2_route:
+                m2_res = validate_and_activate_zone_entry(
+                    db,
+                    zone_id=zone_id,
+                    camera_id=camera_id,
+                    batch_id=basket.batch_id,
+                    basket_id=basket.basket_id,
+                    entry_at=at,
+                    temp_track_id=track_ref,
+                    confidence=float(detection["confidence"]),
+                )
+                if not m2_res.get("accepted"):
+                    return self._reject_transition(db, basket, camera_id, zone_id, at, detection)
         previous = basket.current_zone
         previous_location = previous or state.get("previous_zone")
         if previous:
@@ -1602,6 +1935,24 @@ class GlobalLiveCoordinator:
             basket.last_seen_at = at
             if was_active and basket.status == "COMPLETED":
                 self._evaluate_batch_completion(db, basket.batch_id, at)
+            # Method 2 bridge: confirm live Z2..Z7 physical exit & advance queue.
+            if zone_id != "Z1" and basket.batch_id:
+                try:
+                    from .method2_engine import confirm_zone_exit
+                    confirm_zone_exit(
+                        db,
+                        zone_id=zone_id,
+                        batch_id=basket.batch_id,
+                        basket_id=basket.basket_id,
+                        exit_at=at,
+                    )
+                except ValueError:
+                    pass  # Basket may not have a Method 2 queue row (e.g. legacy pre-Method-2 batch)
+                except Exception:
+                    logger.exception(
+                        "Method 2 exit sync failed for batch=%s basket=%s zone=%s",
+                        basket.batch_id, basket.basket_id, zone_id,
+                    )
             event = [{
                 "type": "global_live",
                 "event": "zone_exit",
@@ -2098,6 +2449,271 @@ class GlobalLiveCoordinator:
             )
         if allow_complete:
             self._evaluate_basket_completion(db, basket, at)
+
+    def list_z1_occupants(self) -> list[dict]:
+        """Read-only list of ACTIVE baskets currently occupying Z1 with slot, LIFO, review, and visual evidence."""
+        from ..database.global_live_models import BasketImageEvidence
+
+        now = utc_now()
+        with session_scope() as db:
+            baskets = list(db.scalars(
+                select(GlobalBasket)
+                .where(GlobalBasket.current_zone == "Z1", GlobalBasket.status == "ACTIVE")
+                .order_by(GlobalBasket.first_seen_at.asc())
+            ))
+            pending_reviews = list(db.scalars(
+                select(GlobalIdentityReview)
+                .where(GlobalIdentityReview.status == "PENDING")
+                .order_by(GlobalIdentityReview.created_at.desc())
+            ))
+            basket_ids = [b.basket_id for b in baskets]
+            evidence_by_basket: dict[str, list[BasketImageEvidence]] = {bid: [] for bid in basket_ids}
+            if basket_ids:
+                for ev in db.scalars(
+                    select(BasketImageEvidence)
+                    .where(BasketImageEvidence.basket_id.in_(basket_ids))
+                    .order_by(BasketImageEvidence.captured_at.desc(), BasketImageEvidence.id.desc())
+                ):
+                    evidence_by_basket.setdefault(ev.basket_id, []).append(ev)
+
+            rows = []
+            for basket in baskets:
+                visit = self._latest_z1_visit(db, basket.id)
+                entered_at = visit.entry_at if visit else basket.first_seen_at
+                age_s = max(0.0, (now - entered_at).total_seconds()) if entered_at else None
+                membership = db.scalar(
+                    select(GlobalLiveBatchMembership).where(
+                        GlobalLiveBatchMembership.global_basket_id == basket.id
+                    )
+                )
+                link = db.scalar(
+                    select(GlobalBasketLink)
+                    .where(
+                        GlobalBasketLink.global_basket_id == basket.id,
+                        GlobalBasketLink.link_status == "CONFIRMED",
+                    )
+                    .order_by(GlobalBasketLink.link_generation.desc())
+                    .limit(1)
+                )
+                review_ids = [
+                    r.id for r in pending_reviews
+                    if basket.basket_id in (r.candidate_basket_ids or [])
+                ]
+                lifo_violation = (basket.process_state or {}).get("z1_lifo_violation")
+                ev_items = []
+                for ev in evidence_by_basket.get(basket.basket_id, []):
+                    has_file = False
+                    if ev.capture_status == "SAVED" and ev.file_path:
+                        try:
+                            from ..api.evidence import _resolve_evidence_file
+                            cand, path_err = _resolve_evidence_file(ev)
+                            has_file = (not path_err) and cand is not None and cand.is_file()
+                        except Exception:
+                            has_file = False
+                    ev_items.append({
+                        "id": ev.id,
+                        "event_type": ev.event_type,
+                        "zone_id": ev.zone_id,
+                        "camera_id": ev.camera_id,
+                        "capture_status": ev.capture_status if has_file or ev.capture_status != "SAVED" else "MISSING_EVIDENCE",
+                        "captured_at": ev.captured_at.isoformat() if ev.captured_at else None,
+                        "width": ev.width,
+                        "height": ev.height,
+                        "image_url": f"/api/global-live/evidence/image/{ev.id}" if has_file else None,
+                    })
+                rows.append({
+                    "basket_id": basket.basket_id,
+                    "batch_id": basket.batch_id,
+                    "slot": membership.slot if membership else None,
+                    "zone_id": basket.current_zone,
+                    "camera_id": basket.current_camera_id,
+                    "local_track_id": link.local_track_id if link else None,
+                    "link_confidence": link.confidence if link else None,
+                    "status": basket.status,
+                    "tracking_status": basket.tracking_status,
+                    "review_required": bool(basket.review_required),
+                    "review_reason": basket.review_reason,
+                    "lifo_violation": lifo_violation,
+                    "supervisor_required": bool(basket.tracking_status == "LIFO_HOLD" or lifo_violation),
+                    "z1_exit_confirmed": bool(visit and visit.exit_at is not None),
+                    "first_seen_at": basket.first_seen_at.isoformat() if basket.first_seen_at else None,
+                    "entered_z1_at": entered_at.isoformat() if entered_at else None,
+                    "last_seen_at": basket.last_seen_at.isoformat() if basket.last_seen_at else None,
+                    "time_in_z1_s": round(age_s, 1) if age_s is not None else None,
+                    "pending_review_ids": review_ids,
+                    "evidence": ev_items,
+                })
+            return rows
+
+    def reconcile_basket_absent(
+        self,
+        basket_id: str,
+        zone_id: str,
+        *,
+        reason: str,
+        physical_verification: bool,
+        acknowledge_no_auto_exit: bool,
+        admin_username: str,
+        admin_id: int | None = None,
+    ) -> dict:
+        """Atomically mark a physically verified absent ACTIVE basket as RECONCILED_ABSENT.
+
+        Preserves GlobalBasket, GlobalLiveBatchMembership, GlobalZoneVisit, detection evidence,
+        and GlobalIdentityReview history. NEVER deletes rows, NEVER emits ZONE_EXIT, and NEVER
+        completes the basket or batch.
+        """
+        from ..database.models import AuditLog
+
+        clean_reason = (reason or "").strip()
+        if not physical_verification:
+            raise ValueError("INVALID:physical_verification must be confirmed True.")
+        if not acknowledge_no_auto_exit:
+            raise ValueError("INVALID:acknowledge_no_auto_exit must be confirmed True.")
+        if len(clean_reason) < 15:
+            raise ValueError("INVALID:Operator reason must be at least 15 characters.")
+        target_zone = (zone_id or "").strip().upper()
+        if target_zone != "Z1":
+            raise ValueError("INVALID:Safe absence reconciliation is currently scoped to Z1.")
+
+        at = utc_now()
+        with self._lock, session_scope() as db:
+            basket = db.scalar(
+                select(GlobalBasket).where(GlobalBasket.basket_id == basket_id)
+            )
+            if basket is None:
+                raise LookupError(f"Basket '{basket_id}' not found.")
+            if basket.status != "ACTIVE" or basket.current_zone != target_zone:
+                raise RuntimeError(
+                    f"Basket '{basket_id}' is not ACTIVE in {target_zone} "
+                    f"(status={basket.status}, current_zone={basket.current_zone})."
+                )
+            # Fail closed if a confirmed link for this basket was recently seen live on camera.
+            recent_link = db.scalar(
+                select(GlobalBasketLink)
+                .where(
+                    GlobalBasketLink.global_basket_id == basket.id,
+                    GlobalBasketLink.link_status == "CONFIRMED",
+                )
+                .order_by(GlobalBasketLink.last_seen_at.desc())
+                .limit(1)
+            )
+            if (
+                recent_link is not None
+                and recent_link.last_seen_at is not None
+                and (at - recent_link.last_seen_at).total_seconds() <= STILL_IN_TANK_SECONDS
+            ):
+                raise RuntimeError(
+                    f"Basket '{basket_id}' appears live in camera view "
+                    f"(seen {(at - recent_link.last_seen_at).total_seconds():.1f}s ago); "
+                    "cannot reconcile absent."
+                )
+
+            previous_status = basket.status
+            previous_zone = basket.current_zone
+            previous_tracking = basket.tracking_status
+            state = dict(basket.process_state or {})
+            reconciliation_record = {
+                "admin_username": admin_username,
+                "admin_id": admin_id,
+                "reason": clean_reason,
+                "physical_verification": True,
+                "acknowledge_no_auto_exit": True,
+                "reconciled_at": at.isoformat(),
+                "previous_status": previous_status,
+                "previous_zone": previous_zone,
+                "previous_tracking_status": previous_tracking,
+            }
+            # Preserve any existing z1_lifo_violation intact for audit history.
+            state["manual_reconciliation"] = reconciliation_record
+            basket.status = "RECONCILED_ABSENT"
+            basket.current_zone = None
+            basket.tracking_status = "RECONCILED_ABSENT"
+            basket.review_required = False
+            basket.review_reason = None
+            basket.process_state = state
+
+            self._insert_event(
+                db,
+                basket.id,
+                f"RECONCILE_ABSENT:{basket.basket_id}:{at.isoformat(timespec='microseconds')}",
+                "MANUAL_RECONCILED_ABSENT",
+                basket.current_camera_id or "CAM-01",
+                previous_zone,
+                at,
+                reconciliation_record,
+            )
+
+            # Close ONLY pending reviews where ALL candidate baskets are now RECONCILED_ABSENT
+            # (never touches any review that still references an ACTIVE basket).
+            pending_reviews = list(db.scalars(
+                select(GlobalIdentityReview).where(GlobalIdentityReview.status == "PENDING")
+            ))
+            closed_review_ids: list[int] = []
+            for rev in pending_reviews:
+                candidates = list(rev.candidate_basket_ids or [])
+                if not candidates or basket.basket_id not in candidates:
+                    continue
+                other_ids = [cid for cid in candidates if cid != basket.basket_id]
+                all_others_reconciled = True
+                if other_ids:
+                    active_others = db.scalar(
+                        select(func.count(GlobalBasket.id)).where(
+                            GlobalBasket.basket_id.in_(other_ids),
+                            GlobalBasket.status != "RECONCILED_ABSENT",
+                        )
+                    ) or 0
+                    all_others_reconciled = active_others == 0
+                if all_others_reconciled:
+                    rev.status = "REJECTED"
+                    rev.resolved_at = at
+                    rev.resolution = {
+                        "action": "RECONCILED_ABSENT",
+                        "basket_id": basket.basket_id,
+                        "all_candidates_reconciled": True,
+                        "by": admin_username,
+                        "reason": clean_reason,
+                        "reconciled_at": at.isoformat(),
+                    }
+                    closed_review_ids.append(rev.id)
+
+            db.add(AuditLog(
+                actor_user_id=admin_id,
+                actor_username=admin_username,
+                action="Z1_BASKET_RECONCILED_ABSENT",
+                resource_type="global_basket",
+                resource_id=basket.basket_id,
+                details={
+                    **reconciliation_record,
+                    "batch_id": basket.batch_id,
+                    "closed_review_ids": closed_review_ids,
+                },
+                created_at=at,
+            ))
+            db.flush()
+
+            result = {
+                "basket_id": basket.basket_id,
+                "batch_id": basket.batch_id,
+                "status": basket.status,
+                "tracking_status": basket.tracking_status,
+                "previous_status": previous_status,
+                "previous_zone": previous_zone,
+                "previous_tracking_status": previous_tracking,
+                "closed_review_ids": closed_review_ids,
+                "reconciled_at": at.isoformat(),
+                "reconciled_by": admin_username,
+            }
+
+        # Publish WebSocket notification strictly AFTER atomic DB commit succeeds.
+        hub.publish({
+            "type": "global_live",
+            "event": "basket_reconciled_absent",
+            "basket_id": result["basket_id"],
+            "batch_id": result["batch_id"],
+            "zone_id": target_zone,
+            "timestamp": result["reconciled_at"],
+        })
+        return result
 
 
 global_live_coordinator = GlobalLiveCoordinator()

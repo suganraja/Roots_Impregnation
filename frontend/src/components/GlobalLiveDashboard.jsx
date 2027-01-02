@@ -23,6 +23,23 @@ const CAMERA_IDS = ['CAM-01', 'CAM-02', 'CAM-03', 'CAM-04', 'CAM-05']
 const REFRESH_INTERVAL_MS = 2000
 const REPORT_REFRESH_INTERVAL_MS = 15000
 const MAX_RETRY_DELAY_MS = 30000
+const RECORDS_REFRESH_EVENTS = new Set([
+  'z1_first_basket_waiting',
+  'z1_first_basket_relinked',
+  'z1_second_basket_hold',
+  'basket_created',
+  'batch_created',
+  'zone_entry',
+  'zone_transition',
+  'zone_exit',
+  'process_completed',
+  'batch_completed',
+  'basket_completed',
+  'identity_review',
+  'identity_resolved',
+  'basket_route_updated',
+  'z1_timeout',
+])
 
 export function hasAlternativeRouteConflict(requiredZones = []) {
   // Z6 (Cold) + Z7 (Hot) rendum allowed; alternative conflict illa
@@ -407,6 +424,7 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
   const [recordsRefreshTick, setRecordsRefreshTick] = useState(0)
   const [exportScope, setExportScope] = useState('all')
   const refreshTimer = useRef(null)
+  const pendingRecordsRefresh = useRef(false)
   const refreshController = useRef(null)
   const canResolve = ['ADMIN', 'SUPER_ADMIN'].includes(user?.role)
   const routeUnavailable = Boolean(routeDraft?.some(zoneId => (
@@ -501,12 +519,22 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
         ))
         if (message.event === 'camera_update') return
       }
+      if (!message.event || RECORDS_REFRESH_EVENTS.has(message.event)) {
+        pendingRecordsRefresh.current = true
+      }
       clearTimeout(refreshTimer.current)
-      refreshTimer.current = setTimeout(() => refresh({ includeReport: false }), 300)
+      refreshTimer.current = setTimeout(() => {
+        refresh({ includeReport: false })
+        if (pendingRecordsRefresh.current) {
+          pendingRecordsRefresh.current = false
+          setRecordsRefreshTick(tick => tick + 1)
+        }
+      }, 300)
     })
     return () => {
       clearTimeout(refreshTimer.current)
       refreshTimer.current = null
+      pendingRecordsRefresh.current = false
       unsubscribe()
     }
   }, [refresh, subscribe, updateGlobalState])
@@ -1071,37 +1099,45 @@ export default function GlobalLiveDashboard({ showCameraPreviews = true } = {}) 
         )}
         <div className="rd-table-panel">
           <div className="overflow-x-auto">
-            <table className="min-w-[1100px] text-left text-sm">
-              <thead className="bg-neutral-50 text-xs uppercase text-neutral-600">
+            <table className="w-full min-w-[1000px] text-left text-xs">
+              <thead className="bg-neutral-50 text-[11px] uppercase text-neutral-600">
                 <tr>{[
                   'Batch ID', 'Basket ID', 'Camera', 'Current Zone', 'Entry Time',
                   'Exit Time', 'Actual Time / Duration', 'Duration Limit',
                   'Process Status', 'Tracking Status',
-                ].map(label => <th key={label} className="px-4 py-3">{label}</th>)}</tr>
+                ].map(label => <th key={label} className="whitespace-nowrap px-3 py-2.5 font-semibold">{label}</th>)}</tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {(records?.items || []).map((row, index) => (
                   <tr key={`${row['Batch ID']}-${row['Basket ID']}-${index}`}>
-                    <td className="px-4 py-3 font-semibold">
-                      <button type="button" className="text-[#111111] underline decoration-[#FC5C02] underline-offset-2 hover:text-[#FC5C02]"
-                        onClick={() => updateGlobalState('selectedBatchId', row['Batch ID'])}>
-                        {row['Batch ID']}
-                      </button>
+                    <td className="whitespace-nowrap px-3 py-2.5 font-semibold">
+                      {row['Batch ID'] && row['Batch ID'] !== 'PENDING' ? (
+                        <button type="button" className="text-[#111111] underline decoration-[#FC5C02] underline-offset-2 hover:text-[#FC5C02]"
+                          onClick={() => updateGlobalState('selectedBatchId', row['Batch ID'])}>
+                          {row['Batch ID']}
+                        </button>
+                      ) : (
+                        <span className="rounded bg-[#FFF7ED] px-1.5 py-0.5 text-[11px] font-semibold text-[#EA580C]">PENDING</span>
+                      )}
                     </td>
-                    <td className="px-4 py-3 font-semibold">
-                      <button type="button" className="text-[#111111] underline decoration-[#FC5C02] underline-offset-2 hover:text-[#FC5C02]"
-                        onClick={() => updateGlobalState('selectedBasketId', row['Basket ID'])}>
-                        {row['Basket ID']}
-                      </button>
+                    <td className="whitespace-nowrap px-3 py-2.5 font-semibold">
+                      {row['Basket ID'] && !String(row['Basket ID']).startsWith('PENDING') ? (
+                        <button type="button" className="text-[#111111] underline decoration-[#FC5C02] underline-offset-2 hover:text-[#FC5C02]"
+                          onClick={() => updateGlobalState('selectedBasketId', row['Basket ID'])}>
+                          {row['Basket ID']}
+                        </button>
+                      ) : (
+                        <span className="font-mono text-[11px] text-[#737373]">{row['Basket ID'] || 'PENDING'}</span>
+                      )}
                     </td>
-                    <td className="px-4 py-3">{row.Camera || '—'}</td>
-                    <td className="px-4 py-3">{row['Current Zone'] || 'Not Entered'}</td>
-                    <td className="px-4 py-3 tabular-nums">{row['Entry Time'] ? formatIST(row['Entry Time']) : 'Not Entered'}</td>
-                    <td className="px-4 py-3 tabular-nums">{row['Exit Time'] === 'In Progress' ? 'In Progress' : row['Exit Time'] ? formatIST(row['Exit Time']) : 'Not Entered'}</td>
-                    <td className="px-4 py-3 tabular-nums">{row['Actual Time / Duration'] == null ? '—' : formatElapsedSeconds(row['Actual Time / Duration'])}</td>
-                    <td className="px-4 py-3">{row['Duration Limit']}</td>
-                    <td className="px-4 py-3">{row['Process Status']}</td>
-                    <td className="px-4 py-3">{row['Tracking Status']}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{row.Camera || '—'}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{row['Current Zone'] || 'Not Entered'}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 tabular-nums">{row['Entry Time'] ? formatIST(row['Entry Time']) : 'Not Entered'}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 tabular-nums">{row['Exit Time'] === 'In Progress' ? 'In Progress' : row['Exit Time'] ? formatIST(row['Exit Time']) : 'Not Entered'}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 tabular-nums">{row['Actual Time / Duration'] == null ? '—' : formatElapsedSeconds(row['Actual Time / Duration'])}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{row['Duration Limit']}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{row['Process Status']}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{row['Tracking Status']}</td>
                   </tr>
                 ))}
                 {!records?.items?.length && (
